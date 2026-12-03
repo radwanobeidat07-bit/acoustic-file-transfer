@@ -72,7 +72,7 @@ export function App() {
             <label>
               Transfer engine
               <select value={settings.engine} onChange={(e) => setSettings({ ...settings, engine: e.target.value as AppSettings['engine'] })}>
-                <option value="v3">V3.1 bidirectional adaptive (default)</option>
+                <option value="v3">V3.2 bidirectional adaptive (default)</option>
                 <option value="legacy">Legacy one-way: V1 MFSK / V2 OFDM manual profiles</option>
               </select>
             </label>
@@ -104,7 +104,7 @@ export function App() {
           Version: app {APP_GENERATION} — build {BUILD_ID} ({BUILD_DATE}). Both devices should run the same app version; reload if one shows an
           older version. In engineering views, <strong>V1</strong> = MFSK modem, <strong>V2</strong> = OFDM modem with fixed profiles,{' '}
           <strong>V3</strong> = bidirectional adaptive sessions, <strong>V3.1</strong> = V3 with low-latency strategies and the speed/reliability
-          preference.
+          preference, <strong>V3.2</strong> = V3.1 with reverse-link recovery.
         </p>
         SHA-256 and CRC-32 verify integrity only: transmissions are not encrypted or authenticated, and anyone within earshot can
         receive them. Received files are offered for download only and are never opened automatically.

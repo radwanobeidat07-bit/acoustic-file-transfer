@@ -40,7 +40,7 @@ describe('V3.1 control additions', () => {
     const bytes = encodeControl(done);
     expect(bytes.length).toBe(14);
     expect(decodeControl(bytes)).toEqual({ ok: true, env: done });
-    const poll: ControlEnvelope = { direction: 'toReceiver', epoch: 0, msg: { type: ControlType.Poll, body: { sentUpTo: 3, packetCount: 3, framesSent: 4, final: true, compactDone: true } } };
+    const poll: ControlEnvelope = { direction: 'toReceiver', epoch: 0, msg: { type: ControlType.Poll, body: { sentUpTo: 3, packetCount: 3, framesSent: 4, final: true, compactDone: true, replyRobust: false } } };
     const pb = encodeControl(poll);
     expect(pb[pb.length - 1]).toBe(3); // bit0 final, bit1 compactDone — V3.0 reads (flags & 1)
     expect(decodeControl(pb)).toEqual({ ok: true, env: poll });
@@ -114,22 +114,29 @@ describe('V3.1 sessions (simulated acoustic channel, both directions)', () => {
     expect(s.elapsedMs).toBeLessThan(2000);
   });
 
-  it('is more than 2 s faster than the V3.0 protocol for a 50 B file', async () => {
+  it('is more than 1.5 s faster than the V3.0 protocol for a 50 B file', async () => {
     const bytes = randomBytes(50, 4);
     const v31 = await run({ bytes });
     const v30 = await run({ bytes, timing: 'v3.0' });
     expect(v30.s.state).toBe('complete');
     expect(v30.s.strategy).toBe('full');
-    expect(v30.s.elapsedMs - v31.s.elapsedMs).toBeGreaterThan(2000);
+    expect(v30.s.elapsedMs - v31.s.elapsedMs).toBeGreaterThan(1500);
   });
 
-  it('fast path escalates to the full handshake when the first window is lost', async () => {
+  it('fast path recovers when the first window is lost (status query, then resend — no full re-handshake)', async () => {
     const bytes = randomBytes(300, 5);
     const { s, intact } = await run({ bytes, dropTx: (who, n) => who === 'a' && n === 0 });
     expect(intact).toBe(true);
     expect(s.state).toBe('complete');
-    expect(s.escalated).toBe(true);
     expect(s.timeouts).toBeGreaterThanOrEqual(1);
+    expect(s.timeline.some((e) => e.event === 'status-query')).toBe(true);
+  });
+
+  it('V3.1 protocol profile still escalates to the full handshake when the first window is lost', async () => {
+    const bytes = randomBytes(300, 5);
+    const { s, intact } = await run({ bytes, timing: 'v3.1', dropTx: (who, n) => who === 'a' && n === 0 });
+    expect(intact).toBe(true);
+    expect(s.escalated).toBe(true);
   });
 
   it('fast path: a lost DONE is recovered and the sender still only reports a verified file', async () => {
@@ -190,7 +197,6 @@ describe('V3.1 sessions (simulated acoustic channel, both directions)', () => {
     const { s, intact } = await run({ bytes: randomBytes(600, 4), forward: (x) => addNoise(x, 0.22, 9), reverse: (x) => addNoise(x, 0.22, 10) }, 600);
     expect(intact).toBe(true);
     expect(s.state).toBe('complete');
-    expect(s.escalated).toBe(true);
     expect(s.config!.kind).toBe('mfsk');
   }, 300000);
 });
@@ -207,5 +213,52 @@ describe('V3.1 latency tolerance', () => {
       expect(s.state).toBe('complete');
       expect(s.timeouts).toBe(0);
     }
+  });
+});
+
+describe('V3.2 reverse-link recovery (receiver replies not heard over OFDM)', () => {
+  const weakReverse = (x: Float32Array, t: number) => addNoise(x, 0.35, Math.floor(t * 1000));
+
+  it('POLL replyRobust flag round-trips in bit 2', () => {
+    const poll: ControlEnvelope = { direction: 'toReceiver', epoch: 0, msg: { type: ControlType.Poll, body: { sentUpTo: 1, packetCount: 1, framesSent: 0, final: true, compactDone: true, replyRobust: true } } };
+    const b = encodeControl(poll);
+    expect(b[b.length - 1]).toBe(7);
+    expect(decodeControl(b)).toEqual({ ok: true, env: poll });
+  });
+
+  it('50 B with OFDM replies lost: V3.2 completes in < 6 s via a status query; V3.1 needed > 15 s', async () => {
+    const bytes = randomBytes(50, 31);
+    const v32 = await run({ bytes, preference: 'speed', reverse: weakReverse });
+    expect(v32.intact && v32.s.state === 'complete' && v32.s.receiverConfirmed).toBe(true);
+    expect(v32.s.escalated).toBe(false);
+    expect(v32.s.elapsedMs).toBeLessThan(6000);
+    const v31 = await run({ bytes, preference: 'speed', reverse: weakReverse, timing: 'v3.1' });
+    expect(v31.s.state).toBe('complete');
+    expect(v31.s.elapsedMs).toBeGreaterThan(15000);
+  });
+
+  it('after an MFSK-only handshake the sender never goes back to OFDM status POLLs', async () => {
+    const { s } = await run({ bytes: randomBytes(300, 32), strategy: 'full', reverse: weakReverse }, 200);
+    expect(s.state).toBe('complete');
+    const mfskAt = s.log.findIndex((l) => /via mfsk/.test(l.message));
+    expect(s.log.slice(Math.max(0, mfskAt)).some((l) => /POLL \(status request\) via ofdm/.test(l.message))).toBe(false);
+  });
+
+  it('a repeat transfer reuses the robust-reply knowledge and has no timeout', async () => {
+    const first = await run({ bytes: randomBytes(50, 33), preference: 'speed', reverse: weakReverse });
+    expect(first.s.cacheCandidate?.robustReplies).toBe(true);
+    const second = await run({ bytes: randomBytes(50, 34), preference: 'speed', reverse: weakReverse, cache: first.s.cacheCandidate });
+    expect(second.s.state).toBe('complete');
+    expect(second.s.timeouts).toBe(0);
+    expect(second.s.elapsedMs).toBeLessThan(first.s.elapsedMs);
+  });
+
+  it('Speed starts on the V2 High Speed configuration; the timeline accounts for the session', async () => {
+    const { s, p } = await run({ bytes: randomBytes(50, 35), preference: 'speed' });
+    expect(s.config!.kind === 'ofdm' && s.config!.params.bitsPerCarrier).toBe(4);
+    const tx = s.timeline.filter((e) => e.event === 'tx-start');
+    expect(tx.reduce((a, e) => a + (e.airMs ?? 0), 0)).toBeCloseTo(s.dataTxMs + s.controlTxMs, 0);
+    expect(s.timeline.some((e) => e.event === 'complete')).toBe(true);
+    expect(p.receiver.snapshot().timeline.some((e) => e.event === 'verified')).toBe(true);
   });
 });

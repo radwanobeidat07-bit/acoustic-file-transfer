@@ -55,8 +55,35 @@ export interface SenderSessionOptions {
    * slack, equal-length burst grouping, full ACK on completion) — kept for regression
    * benchmarking and as a reference.
    */
-  timing?: 'v3.1' | 'v3.0';
+  timing?: Timing;
   onUpdate?: () => void;
+}
+
+/**
+ * Protocol behaviour profiles, kept side by side for regression benchmarking:
+ *  - 'v3.0' original V3 (always handshake, 250 ms waits, equal-length bursts, full ACK)
+ *  - 'v3.1' V3.1 as released (fast/light starts, 120 ms turnaround, no reverse-link recovery)
+ *  - 'v3.2' default: V3.1 + reverse-link recovery (robust MFSK replies after an unanswered
+ *    request, status query before re-handshaking, sticky control link), 250 ms turnaround,
+ *    Speed starts on the V2 High Speed configuration.
+ */
+export type Timing = 'v3.0' | 'v3.1' | 'v3.2';
+
+/** One timestamped protocol event (monotonic ms of this device; not comparable across devices). */
+export interface TimelineEvent {
+  t: number;
+  side: 'sender' | 'receiver';
+  event: string;
+  transferId: number;
+  strategy?: string | null;
+  link?: string;
+  /** Acoustic air time of the transmission (ms, from the rendered samples). */
+  airMs?: number;
+  bytes?: number;
+  frames?: number;
+  attempt?: number;
+  timeoutMs?: number;
+  reason?: string;
 }
 
 /** Where the time of a session went (ms). The sender's own air time is measured from rendered audio. */
@@ -114,6 +141,9 @@ export interface SenderStats {
   timing: SenderTiming;
   /** Link knowledge to cache after a receiver-confirmed session (null otherwise). */
   cacheCandidate: LinkCache | null;
+  timeline: TimelineEvent[];
+  /** V3.2: the receiver was asked to reply on MFSK because an OFDM reply went unheard. */
+  robustReplies: boolean;
   log: Array<{ t: number; message: string }>;
 }
 
@@ -157,6 +187,12 @@ export class SenderSession {
   /** Timeout extensions granted for the current wait because a reply was heard starting. */
   private extensions = 0;
   private readonly legacy: boolean;
+  /** V3.2 reverse-link recovery enabled. */
+  private readonly v32: boolean;
+  /** A request went unanswered: the receiver's (OFDM) replies may not reach us — ask for robust replies. */
+  private reverseSuspect = false;
+  private statusQueried = false;
+  readonly timeline: TimelineEvent[] = [];
   private readonly postReplyGap: number;
   private readonly replySlack: number;
   private startedAt: number | null = null;
@@ -172,20 +208,33 @@ export class SenderSession {
     this.io = opts.io;
     this.plan = opts.plan;
     // V3.1: 120 ms (the POLL is the last thing in a window, so the line is already quiet).
-    this.turnaround = opts.turnaroundMs ?? (opts.timing === 'v3.0' ? 250 : 120);
+    this.turnaround = opts.turnaroundMs ?? (opts.timing === 'v3.1' ? 120 : 250);
     this.amplitude = opts.amplitude ?? 0.7;
     this.acked = new Uint8Array(opts.plan.meta.packetCount);
     this.legacy = opts.timing === 'v3.0';
+    this.v32 = !this.legacy && opts.timing !== 'v3.1';
     // V3.0 waited a full turnaround before every transmission that followed a reply. The
     // reply has already ended when we decode it, so V3.1 only leaves a short guard.
-    this.postReplyGap = this.legacy ? this.turnaround : 40;
+    // V3.2: 150 ms — the receiver has just played its reply; give its input path (and any
+    // echo suppression the browser applies despite our request) time to settle.
+    this.postReplyGap = this.legacy ? this.turnaround : this.v32 ? 150 : 40;
+    // 1.0 s: must cover the *start* of the reply under large device latency (the
+    // preamble-triggered extension, handleSync, then protects a reply in progress). 0.7 s
+    // was tried and failed the 400 ms + 500 ms latency test.
     this.replySlack = this.legacy ? 1500 : 1000;
+    // Last session needed robust replies (receiver's OFDM did not reach us): start that way.
+    if (this.v32 && opts.cache?.robustReplies && opts.cache.at > (opts.wallClock ?? Date.now)() - 15 * 60 * 1000) this.reverseSuspect = true;
   }
 
   private note(message: string): void {
     this.log.push({ t: this.io.now(), message });
     if (this.log.length > 400) this.log.splice(0, this.log.length - 400);
     this.opts.onUpdate?.();
+  }
+
+  private ev(event: string, f: Partial<TimelineEvent> = {}): void {
+    this.timeline.push({ t: this.io.now() - (this.startedAt ?? this.io.now()), side: 'sender', event, transferId: this.plan.transferId, strategy: this.strategy, ...f });
+    if (this.timeline.length > 500) this.timeline.splice(0, this.timeline.length - 500);
   }
 
   private setTimer(ms: number, cb: () => void): void {
@@ -202,20 +251,42 @@ export class SenderSession {
     this.timer = null;
   }
 
-  private async transmit(samples: Float32Array, kind: 'data' | 'control' | 'handshake'): Promise<void> {
+  private async transmit(samples: Float32Array, kind: 'data' | 'control' | 'handshake', what: string = kind, link?: string, frames?: number): Promise<void> {
     const ms = (samples.length / 48000) * 1000;
+    this.ev('tx-start', { reason: what, link, airMs: ms, frames });
     if (kind === 'data') this.stats.dataTxMs += ms;
     else this.stats.controlTxMs += ms;
     if (kind === 'handshake') this.tm.handshakeTxMs += ms;
     this.tm.firstAudioAt ??= this.io.now();
     await this.io.transmit(samples);
+    this.ev('tx-end', { reason: what, link, airMs: ms });
     if (kind === 'data') this.tm.lastDataEndAt = this.io.now();
   }
 
   private replyTimeoutMs(link: ControlLink): number {
-    // Receiver turnaround + its reply's air time + decode latency/jitter allowance.
-    return this.turnaround + controlAirtimeMs(link, 70) + this.replySlack;
+    // Receiver turnaround + its reply's air time + decode latency/jitter allowance. After an
+    // unanswered request (V3.2) the receiver answers on V1 MFSK: allow for its air time.
+    const replyLink: ControlLink = this.v32 && this.reverseSuspect && link === 'ofdm' ? 'mfsk' : link;
+    return this.turnaround + controlAirtimeMs(replyLink, 70) + this.replySlack;
   }
+
+  /** Arm the reply timer and record it. */
+  private armReplyTimer(link: ControlLink, waitingFor: string, cb: () => void): void {
+    const ms = this.replyTimeoutMs(link);
+    this.ev('wait', { reason: waitingFor, link, timeoutMs: ms });
+    this.waitHandler = () => {
+      this.ev('timeout', { reason: waitingFor });
+      if (this.v32 && !this.reverseSuspect) {
+        this.reverseSuspect = true;
+        this.note('Reply not heard — asking the receiver to answer on the robust V1 MFSK control link from now on');
+      }
+      cb();
+    };
+    this.setTimer(ms, this.waitHandler);
+  }
+
+  /** Timeout handler of the reply currently awaited (shared by timeout extensions). */
+  private waitHandler: (() => void) | null = null;
 
   /**
    * Whether replies may arrive on a V1 MFSK control link (the host enables its MFSK
@@ -223,7 +294,7 @@ export class SenderSession {
    */
   get listensForMfsk(): boolean {
     if (this.legacy) return true;
-    return this.controlLink !== 'ofdm' || this.config?.kind === 'mfsk';
+    return this.controlLink !== 'ofdm' || this.config?.kind === 'mfsk' || this.reverseSuspect;
   }
 
   // ------------------------------------------------------------------ public API
@@ -249,6 +320,7 @@ export class SenderSession {
         nowMs: (this.opts.wallClock ?? Date.now)(),
         turnaroundMs: this.turnaround,
         fixed: this.opts.fixed,
+        speedHighSpeedStart: this.v32,
       },
       this.opts.strategy ?? 'auto',
     );
@@ -256,6 +328,7 @@ export class SenderSession {
     this.strategyReason = d.reason;
     this.strategyEstimates = d.estimates;
     this.note(`Strategy: ${d.strategy} — ${d.reason}`);
+    this.ev('strategy', { reason: d.reason, link: d.start?.label });
     if (d.strategy === 'full' || !d.start) {
       void this.sendHello();
       return;
@@ -282,6 +355,7 @@ export class SenderSession {
   private escalate(why: string): void {
     this.escalated = true;
     this.note(`${why} — escalating to the full adaptive handshake (the receiver keeps what it already has)`);
+    this.ev('escalate', { reason: why });
     this.strategy = 'full';
     this.config = null;
     this.controller = null;
@@ -366,9 +440,9 @@ export class SenderSession {
     if (probeAudio) this.seq++;
     this.note(`→ HELLO #${this.helloAttempts} via ${this.controlLink}${probeAudio ? ' + calibration probe' : ''}`);
     if (probeAudio) this.tm.probeTxMs += (probeAudio.length / 48000) * 1000;
-    await this.transmit(probeAudio ? concat([hello, probeAudio]) : hello, 'handshake');
+    await this.transmit(probeAudio ? concat([hello, probeAudio]) : hello, 'handshake', probeAudio ? 'HELLO+probe' : 'HELLO', this.controlLink);
     if (this.state !== 'connecting') return;
-    this.setTimer(this.replyTimeoutMs(this.controlLink), () => {
+    this.armReplyTimer(this.controlLink, 'HELLO_ACK', () => {
       this.note('No HELLO_ACK — retrying');
       void this.sendHello();
     });
@@ -385,10 +459,9 @@ export class SenderSession {
     if (this.legacy || this.timer === null || this.extensions >= 2) return;
     if (this.state !== 'awaitingAck' && this.state !== 'connecting') return;
     const granted = this.extensions + 1;
-    const cb = this.state === 'connecting' ? () => {
-      this.note('No HELLO_ACK — retrying');
-      void this.sendHello();
-    } : () => this.onAckTimeout();
+    const cb = this.waitHandler;
+    if (!cb) return;
+    this.ev('wait-extended', { reason: `reply preamble heard (${link})` });
     const replyLink: ControlLink = link === 'ofdm' ? 'ofdm' : this.controlLink === 'mfsk-robust' ? 'mfsk-robust' : 'mfsk';
     this.setTimer(controlAirtimeMs(replyLink, 70) + 800, cb);
     this.extensions = granted;
@@ -400,6 +473,7 @@ export class SenderSession {
     const r = decodeControl(frame.payload);
     if (!r.ok || r.env.direction !== 'toSender') return; // malformed, or our own transmission
     const m = r.env.msg;
+    this.ev('rx', { reason: ['', 'HELLO', 'HELLO_ACK', '', 'POLL', 'ACK', 'CANCEL', 'PROBE', 'DONE'][m.type] ?? String(m.type), link: _origin.kind === 'ofdm' ? 'ofdm' : `mfsk(${_origin.profileId})` });
     if (m.type === ControlType.HelloAck && this.state === 'connecting') {
       this.clearTimer();
       const caps = intersectCaps(this.opts.caps, m.body.caps);
@@ -465,6 +539,7 @@ export class SenderSession {
       framesSent,
       final: this.nextNew >= this.plan.meta.packetCount,
       compactDone: !this.legacy,
+      replyRobust: this.v32 && this.reverseSuspect,
     };
   }
 
@@ -473,7 +548,7 @@ export class SenderSession {
     if (this.lastPollSeq !== pollSeq || this.answeredPoll === pollSeq) return;
     if (this.state !== 'sending') return;
     this.state = 'awaitingAck';
-    this.setTimer(this.replyTimeoutMs(link), () => this.onAckTimeout());
+    this.armReplyTimer(link, 'ACK/DONE', () => this.onAckTimeout());
   }
 
   private complete(): void {
@@ -482,6 +557,7 @@ export class SenderSession {
     this.receiverConfirmed = true;
     this.finishedAt = this.io.now();
     this.note('Receiver confirmed: file reconstructed and SHA-256 verified');
+    this.ev('complete');
   }
 
   // ------------------------------------------------------------------ data
@@ -539,13 +615,16 @@ export class SenderSession {
     this.note(`→ window ${this.stats.windows}: ${frames.length} frames${retx ? ` (${retx} retransmitted)` : ''} + POLL, ${this.config!.label}`);
     if (retx) this.tm.retxTxMs += ((audio.length / 48000) * 1000 * retx) / frames.length;
     const link: ControlLink = this.config!.kind === 'mfsk' ? 'mfsk' : 'ofdm';
-    await this.transmit(audio, 'data');
+    await this.transmit(audio, 'data', `window ${this.stats.windows}`, this.config!.label, frames.length);
     // The POLL rides in the data configuration; the reply comes on the control link.
     this.afterPollSent(pollSeq, link);
   }
 
   private async sendStandalonePoll(): Promise<void> {
-    const link: ControlLink = this.pollRetries <= 2 ? 'ofdm' : 'mfsk';
+    // V3.2: once the handshake only worked over MFSK, stay on it (V3.1 went back to OFDM
+    // for up to three more attempts, ~2.3 s each, on a link already known not to work).
+    const sticky = this.v32 && this.controlLink !== 'ofdm';
+    const link: ControlLink = sticky ? this.controlLink : this.pollRetries <= 2 ? 'ofdm' : 'mfsk';
     this.controlLink = link;
     const poll: ControlEnvelope = {
       direction: 'toReceiver',
@@ -555,7 +634,7 @@ export class SenderSession {
     const pollSeq = (this.lastPollSeq = ++this.seq);
     this.state = 'sending';
     this.note(`→ POLL (status request) via ${link}`);
-    await this.transmit(renderControl(link, this.plan.transferId, pollSeq, poll, this.amplitude), 'control');
+    await this.transmit(renderControl(link, this.plan.transferId, pollSeq, poll, this.amplitude), 'control', 'status POLL', link);
     this.afterPollSent(pollSeq, link);
   }
 
@@ -563,6 +642,15 @@ export class SenderSession {
     if (this.state !== 'awaitingAck') return;
     this.stats.timeouts++;
     if (!this.everAcked && (this.strategy === 'fast' || this.strategy === 'light') && !this.escalated) {
+      if (this.v32 && !this.statusQueried) {
+        // The file has most likely arrived and only the answer was lost: ask for status
+        // (short OFDM POLL, robust MFSK reply) instead of restarting with a handshake.
+        this.statusQueried = true;
+        this.note('No answer to the first window — asking the receiver for its status (robust reply)');
+        this.ev('status-query', { reason: 'first window unanswered' });
+        void this.sendStandalonePoll();
+        return;
+      }
       this.escalate('No answer to the first window');
       return;
     }
@@ -716,9 +804,11 @@ export class SenderSession {
         lastDataEndMs: rel(this.tm.lastDataEndAt),
         confirmedMs: this.receiverConfirmed ? rel(this.finishedAt) : null,
       },
+      timeline: this.timeline,
+      robustReplies: this.reverseSuspect,
       cacheCandidate:
         this.receiverConfirmed && this.config?.kind === 'ofdm' && !this.opts.fixed
-          ? { at: (this.opts.wallClock ?? Date.now)(), params: this.config.params, infoRate: this.config.infoRate, report: this.lastLink }
+          ? { at: (this.opts.wallClock ?? Date.now)(), params: this.config.params, infoRate: this.config.infoRate, report: this.lastLink, robustReplies: this.reverseSuspect }
           : null,
       log: this.log,
     };

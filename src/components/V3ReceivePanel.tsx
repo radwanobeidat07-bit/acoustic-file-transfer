@@ -1,3 +1,4 @@
+import { Timeline } from './Timeline';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { checkEnvironment } from '../audio/environment';
 import { MicReceiver, type MicInfo, type ReceivedFile, type SessionCallbacks } from '../audio/receiverSession';
@@ -142,7 +143,10 @@ export function V3ReceivePanel({ settings, onBusy }: { settings: AppSettings; on
           <div className="stats">
             <Stat label="Session state">{sess.state}</Stat>
             <Stat label="Session id">{sess.transferId !== null ? sess.transferId.toString(16) : '—'}</Stat>
-            <Stat label="Reply link">{sess.replyLink}</Stat>
+            <Stat label="Reply link">
+              {sess.replyLink}
+              {sess.robustReplies ? ' (robust: sender did not hear OFDM replies)' : ''}
+            </Stat>
             <Stat label="Replies sent / air time">
               {sess.repliesSent} / {(sess.controlTxMs / 1000).toFixed(1)} s
             </Stat>
@@ -160,6 +164,7 @@ export function V3ReceivePanel({ settings, onBusy }: { settings: AppSettings; on
             ))}
           </div>
         )}
+        {sess && <Timeline events={sess.timeline} side="receiver" filePrefix="afx" />}
         <Diagnostics snap={snap} logs={logs} analyser={listening ? (micRef.current?.analyser ?? null) : null} tones={tones} />
       </details>
     </section>

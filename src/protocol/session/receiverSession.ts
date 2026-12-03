@@ -16,8 +16,9 @@ import type { Frame } from '../frame';
 import type { FrameOrigin } from '../../transfer/engine';
 import type { ReceiverEvent, TransferReceiver } from '../../transfer/receiver';
 import { renderControl, type ControlLink, type SessionIO } from './air';
-import { AckStatus, buildBitmap, ControlType, controlTypeName, decodeControl, type Capabilities, type ChannelReport, type ControlEnvelope, type PollBody } from './control';
+import { AckStatus, buildBitmap, ControlType, controlTypeName, decodeControl, encodeControl, type Capabilities, type ChannelReport, type ControlEnvelope, type PollBody } from './control';
 import { reportFromBurst } from './links';
+import type { TimelineEvent, Timing } from './senderSession';
 
 export type ReceiverSessionState = 'listening' | 'connected' | 'measuring' | 'receiving' | 'replying' | 'complete' | 'cancelled';
 
@@ -32,8 +33,8 @@ export interface ReceiverSessionOptions {
   caps: Capabilities;
   turnaroundMs?: number;
   amplitude?: number;
-  /** 'v3.0' reproduces the original timing (1.5 s probe grace, no pre-join statistics, full ACK only). */
-  timing?: 'v3.1' | 'v3.0';
+  /** Protocol profile (see Timing in senderSession.ts). */
+  timing?: Timing;
   onUpdate?: () => void;
 }
 
@@ -56,6 +57,8 @@ export interface ReceiverSessionSnapshot {
   lastReport: ChannelReport | null;
   probeMeasured: boolean;
   log: SessionLogEntry[];
+  timeline: TimelineEvent[];
+  robustReplies: boolean;
 }
 
 function linkOf(origin: FrameOrigin): ControlLink {
@@ -83,21 +86,54 @@ export class ReceiverSession {
   private busy = false;
   private pre: PreJoin | null = null;
   private readonly legacy: boolean;
+  private readonly v32: boolean;
+  /** V3.2: our replies evidently do not reach the sender over OFDM — answer on MFSK (sticky per transfer). */
+  private robustReplies = false;
+  /** Last request answered in this transfer (type + POLL sentUpTo) — a repeat means our answer was not heard. */
+  private lastRequest: string | null = null;
+  readonly timeline: TimelineEvent[] = [];
   readonly log: SessionLogEntry[] = [];
   private readonly turnaround: number;
   private readonly amplitude: number;
 
   constructor(private readonly opts: ReceiverSessionOptions) {
     // V3.1: 120 ms (the POLL is the last thing in a window, so the line is already quiet).
-    this.turnaround = opts.turnaroundMs ?? (opts.timing === 'v3.0' ? 250 : 120);
+    this.turnaround = opts.turnaroundMs ?? (opts.timing === 'v3.1' ? 120 : 250);
     this.amplitude = opts.amplitude ?? 0.7;
     this.legacy = opts.timing === 'v3.0';
+    this.v32 = !this.legacy && opts.timing !== 'v3.1';
+  }
+
+  private ev(event: string, f: Partial<TimelineEvent> = {}): void {
+    this.timeline.push({ t: this.opts.io.now(), side: 'receiver', event, transferId: this.transferId ?? 0, ...f });
+    if (this.timeline.length > 500) this.timeline.splice(0, this.timeline.length - 500);
+  }
+
+  /**
+   * V3.2 reply-link choice: in kind, unless the sender asked for robust replies or repeated
+   * a request we already answered (it did not hear us) — then V1 MFSK for the rest of the transfer.
+   */
+  private chooseReplyLink(origin: FrameOrigin, request: string, robustFlag: boolean): void {
+    const inKind = linkOf(origin);
+    if (this.v32) {
+      if (robustFlag && !this.robustReplies) {
+        this.robustReplies = true;
+        this.note('Sender did not hear our last reply — answering on V1 MFSK from now on');
+      } else if (!this.robustReplies && this.lastRequest === request) {
+        this.robustReplies = true;
+        this.note('Repeated request — our reply was not heard; answering on V1 MFSK from now on');
+      }
+      this.lastRequest = request;
+    }
+    this.replyLink = this.robustReplies && inKind === 'ofdm' ? 'mfsk' : inKind;
   }
 
   /** Join a transfer: adopt anything measured for it before the joining message arrived. */
   private join(id: number): void {
     this.resetCounters();
     this.transferId = id;
+    this.robustReplies = false;
+    this.lastRequest = null;
     if (this.pre && this.pre.id === id) {
       this.okSince = this.pre.ok;
       this.badSince = this.pre.bad;
@@ -129,6 +165,8 @@ export class ReceiverSession {
       lastReport: this.lastLink ?? this.probeReport ?? this.helloReport,
       probeMeasured: !!this.probeReport,
       log: this.log,
+      timeline: this.timeline,
+      robustReplies: this.robustReplies,
     };
   }
 
@@ -141,6 +179,7 @@ export class ReceiverSession {
     }
     const env = r.env;
     if (env.direction !== 'toReceiver') return; // our own reply heard through the air
+    this.ev('rx', { reason: controlTypeName(env.msg.type), link: origin.kind === 'ofdm' ? 'ofdm' : `mfsk(${origin.profileId})`, transferId: frame.transferId });
     if (this.state === 'cancelled' && frame.transferId === this.transferId) return;
     // Duplicate decodes of the same message (e.g. heard via two paths) are answered once.
     const key = `${frame.transferId}:${frame.seq}`;
@@ -150,7 +189,7 @@ export class ReceiverSession {
       case ControlType.Hello: {
         this.lastAnswered.set(key, now);
         if (this.transferId !== frame.transferId) this.join(frame.transferId);
-        this.replyLink = linkOf(origin);
+        this.chooseReplyLink(origin, 'HELLO', false);
         this.helloReport = origin.burst ? reportFromBurst(origin.burst) : null;
         this.probeReport = null;
         const body = env.msg.body;
@@ -177,7 +216,7 @@ export class ReceiverSession {
           this.join(frame.transferId);
           this.note(`Joined session ${frame.transferId.toString(16)} from a POLL`);
         }
-        this.replyLink = linkOf(origin);
+        this.chooseReplyLink(origin, `POLL:${env.msg.body.sentUpTo}:${env.msg.body.framesSent}`, !!env.msg.body.replyRobust);
         this.replyAck(frame.seq, env.msg.body);
         break;
       }
@@ -233,6 +272,7 @@ export class ReceiverSession {
     else if (e.kind === 'corrupt') this.badSince++;
     else if (e.kind === 'verified') {
       this.state = 'complete';
+      this.ev('verified');
       this.note('File verified (SHA-256 match) — will confirm on the next POLL');
     }
   }
@@ -246,6 +286,7 @@ export class ReceiverSession {
 
   // ------------------------------------------------------------------ replies
   private send(build: () => Promise<ControlEnvelope>, label: string): void {
+    this.ev('reply-scheduled', { reason: label, timeoutMs: this.turnaround });
     this.opts.io.setTimer(this.turnaround, async () => {
       if (this.busy) return;
       this.busy = true;
@@ -258,6 +299,7 @@ export class ReceiverSession {
         this.controlTxMs += (samples.length / 48000) * 1000;
         this.note(`→ ${label} (${controlTypeName(env.msg.type)} via ${this.replyLink})`);
         await this.opts.io.transmit(samples);
+        this.ev('tx', { reason: controlTypeName(env.msg.type), link: this.replyLink, airMs: (samples.length / 48000) * 1000, bytes: encodeControl(env).length });
       } finally {
         this.busy = false;
         if (this.state === 'replying') this.state = prev === 'complete' || this.isComplete() ? 'complete' : 'receiving';

@@ -22,10 +22,10 @@ export type SessionInit =
       experimental256: boolean;
       probe: 'auto' | 'always' | 'never';
       strategy: StrategyChoice;
-      timing: 'v3.1' | 'v3.0';
+      timing: 'v3.0' | 'v3.1' | 'v3.2';
       cache: LinkCache | null;
     }
-  | { role: 'receiver'; maxFileSize: number; amplitude: number; turnaroundMs: number; timing: 'v3.1' | 'v3.0' };
+  | { role: 'receiver'; maxFileSize: number; amplitude: number; turnaroundMs: number; timing: 'v3.0' | 'v3.1' | 'v3.2' };
 
 export type ToWorker =
   | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean }

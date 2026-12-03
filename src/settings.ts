@@ -57,7 +57,7 @@ export interface V3Settings {
   /** V3.1 internal transfer strategy (engineering override; 'auto' = selector decides). */
   strategy: 'auto' | 'fast' | 'light' | 'full';
   /** Protocol timing: 'v3.1' (default) or the original 'v3.0' behaviour, for comparison. */
-  timing: 'v3.1' | 'v3.0';
+  timing: 'v3.0' | 'v3.1' | 'v3.2';
   /** Reuse the configuration of a recent confirmed session for an immediate start. */
   reuseLink: boolean;
   /** Settings schema marker (3.1 migrated the 250 ms turnaround default to 120 ms). */
@@ -92,7 +92,7 @@ const std = getMfskProfile(DEFAULT_PROFILE_ID)!.modem;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   engine: 'v3',
-  v3: { preference: 'auto', manual: 'adaptive', adaptive: true, experimental256: false, probe: 'auto', turnaroundMs: 120, strategy: 'auto', timing: 'v3.1', reuseLink: true, schema: 31 },
+  v3: { preference: 'auto', manual: 'adaptive', adaptive: true, experimental256: false, probe: 'auto', turnaroundMs: 250, strategy: 'auto', timing: 'v3.2', reuseLink: true, schema: 32 },
   profileId: DEFAULT_PROFILE_ID,
   receiveMode: 'auto',
   custom: {
@@ -146,6 +146,14 @@ export function loadSettings(): AppSettings {
     if ((merged.v3.schema ?? 0) < 31) {
       if (merged.v3.turnaroundMs === 250) merged.v3.turnaroundMs = 120;
       merged.v3.schema = 31;
+    }
+    // V3.2: the 120 ms turnaround is suspected of clipping replies on real devices (browser
+    // echo/noise suppression right after playback); move untouched defaults back to 250 ms
+    // and move the old default protocol (v3.1) to v3.2.
+    if ((merged.v3.schema ?? 0) < 32) {
+      if (merged.v3.turnaroundMs === 120) merged.v3.turnaroundMs = 250;
+      if (merged.v3.timing === 'v3.1') merged.v3.timing = 'v3.2';
+      merged.v3.schema = 32;
     }
     // Settings saved by V1/V2 builds have no engine field: start V3 users on V3.
     if (parsed.engine !== 'v3' && parsed.engine !== 'legacy') merged.engine = 'v3';

@@ -1,4 +1,10 @@
-# Acoustic File Transfer — V3.1
+# Acoustic File Transfer — V3.2
+
+> **V3.2** fixes the 38-second small-file transfers seen with V3.1. The file arrived in under
+> a second; the time went into retries because the receiver's confirmation was not heard
+> over OFDM. V3.2 asks for a status update and a robust MFSK reply instead of
+> re-handshaking. Simulated 50 B with lost OFDM replies: 20.2 s → 4.6 s. Speed now starts on
+> the V2 High Speed configuration. Details: [docs/V3.2.md](docs/V3.2.md). Physical tests: pending.
 
 > **V3.1**: small files start immediately (no handshake) and are confirmed in one acoustic
 > round trip — 50 B in 1.3 s instead of 3.4 s in simulation; a three-position
@@ -119,6 +125,7 @@ transfers. Compression gains are reported separately and never counted as modem 
 
 ## Documentation
 
+- [docs/V3.2.md](docs/V3.2.md) — V3.2 regression investigation, root cause, fixes, results
 - [docs/V3.1.md](docs/V3.1.md) — V3.1 regression analysis, strategies, preference, results
 - [docs/V3.md](docs/V3.md) — V3 session protocol, control channel, adaptation, ARQ, compatibility matrix, security, status
 - [docs/PROTOCOL.md](docs/PROTOCOL.md) — V1 wire format and V2 additions (burst structure, header, META2)

@@ -153,3 +153,5 @@ calibration) 1.3 s without probe, 2.0 s with.
 # V3.1 and the permanent cross-version benchmark
 
 See [V3.1.md §3b](V3.1.md) for the summary and [benchmark-compare-results.md](benchmark-compare-results.md) for every cell (`npm run bench:compare`, simulation only).
+
+V3.2 regression matrix: [benchmark-v32-results.md](benchmark-v32-results.md) (`BENCH_PLAN=v32 npm run bench:compare`), summary in [V3.2.md §4](V3.2.md).

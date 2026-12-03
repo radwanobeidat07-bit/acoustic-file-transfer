@@ -145,9 +145,9 @@ export interface SessionPairOptions extends SimOptions {
   maxPollRetries?: number;
   strategy?: StrategyChoice;
   cache?: LinkCache | null;
-  timing?: 'v3.1' | 'v3.0';
+  timing?: 'v3.0' | 'v3.1' | 'v3.2';
   /** Receiver session timing (defaults to `timing`): e.g. a V3.0 sender talking to a V3.1 receiver. */
-  receiverTiming?: 'v3.1' | 'v3.0';
+  receiverTiming?: 'v3.0' | 'v3.1' | 'v3.2';
   turnaroundMs?: number;
 }
 

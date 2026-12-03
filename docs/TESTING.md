@@ -313,3 +313,50 @@ Expected: no answer → *escalating to the full adaptive handshake* → complete
 | Date | Devices / browsers | Distance | Environment | Protocol timing | Preference | Payload | Trial | Result | Start-up | Total | Strategy | Escalated | Timeouts | Final configuration |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | | | | | | | | | | | | | | | |
+
+---
+
+# V3.2 physical test procedure (the 50-byte regression)
+
+> Status: **pending** — requires the two physical devices. Nothing below has been run by the
+> developer of V3.2.
+
+Both devices: same build (badge **V3.2**, same build id in the footer). Reload both after
+deploying (the service worker may serve the previous build until a reload). Volume 60–80 %,
+30 cm, quiet room. Payload: *Send → Advanced → Benchmark → Compressible text*, **50 B**,
+seed 1 (or your own 50-byte text file — the same file every time).
+
+For **every** run, export three things from the two devices (they are the evidence the
+report needs):
+1. Sender: *Send → Advanced → Timing timeline → Export timeline JSON*.
+2. Receiver: *Receive → Advanced → Timing timeline → Export timeline JSON*.
+3. Sender: *Session results → Export CSV* after the series.
+
+| # | Sender protocol (Send → Advanced → Protocol timing) | Receiver protocol | Preference | Trials |
+|---|---|---|---|---|
+| 1 | V3.0 original | V3.0 original | Speed | 3 |
+| 2 | V3.1 as released | V3.1 as released | Speed | 3 |
+| 3 | V3.2 (default) | V3.2 (default) | Speed | 5 |
+| 4 | V3.2 | V3.2 | Automatic | 3 |
+| 5 | V3.2 | V3.2 | Reliability | 3 |
+| 6 | Legacy one-way V2 (Advanced engineering settings → Transfer engine → Legacy, profile High Speed, then Balanced) | auto | — | 3 each |
+
+Set *Protocol timing* on **both** devices for rows 1–5 (the receiver's choice affects its
+turnaround and reply behaviour). For row 6 time from pressing *Start transmission* to the
+receiver showing VERIFIED.
+
+What to read from the timelines:
+- **Sender** `tx-start`/`tx-end` events give each transmission's air time; `wait` gives each
+  timeout armed; `timeout`, `status-query`, `escalate` mark recovery; `rx` marks every
+  decoded reply and on which link (ofdm / mfsk(n)).
+- **Receiver** `rx` shows each request decoded; `reply-scheduled` + `tx` show every reply,
+  its link and air time; `verified` the SHA-256 check.
+- If the receiver shows replies (`tx … DONE via ofdm`) that the sender never logs as `rx`,
+  the receiver → sender OFDM path is failing on these devices: that was the reproduced cause
+  of the long V3.1 runs. V3.2 should then show *robust reply* on MFSK after one timeout.
+- In the **Session results** CSV, `startupSec` (click → first sound) separates microphone /
+  audio start-up from protocol time.
+
+Expected (simulation, not physical): V3.2 Speed ≈ 1.3–1.5 s sender-confirmed when replies
+are heard; ≈ 4.7 s when the receiver's OFDM replies are lost (one timeout, then a robust
+MFSK reply); repeat transfers within 15 min then avoid the timeout.

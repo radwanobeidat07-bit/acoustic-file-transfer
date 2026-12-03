@@ -11,11 +11,12 @@ import { APP_VERSION_LABEL } from '../version';
 import { loadLinkCache, saveLinkCache } from '../utils/linkCache';
 import { BenchmarkLog } from './BenchmarkLog';
 import { PreferenceSlider } from './PreferenceSlider';
+import { Timeline } from './Timeline';
 import { Notice, Progress, Stat } from './ui';
 
 type SessionMsg = Extract<FromWorker, { type: 'session' }>;
 const fmtRate = (b: number | null | undefined) => (b == null ? '—' : b >= 1000 ? `${(b / 1000).toFixed(1)} kbit/s` : `${b.toFixed(0)} bit/s`);
-const RUN_COLUMNS = ['time', 'appVersion', 'preference', 'strategy', 'escalated', 'file', 'originalBytes', 'result', 'startupSec', 'elapsedSec', 'firstAudioSec', 'setupSec', 'dataTxSec', 'retxTxSec', 'controlTxSec', 'waitSec', 'windows', 'retransmittedFrames', 'timeouts', 'originalGoodputBps', 'finalConfig'];
+const RUN_COLUMNS = ['time', 'appVersion', 'preference', 'strategy', 'escalated', 'robustReplies', 'file', 'originalBytes', 'result', 'startupSec', 'elapsedSec', 'firstAudioSec', 'setupSec', 'dataTxSec', 'retxTxSec', 'controlTxSec', 'waitSec', 'windows', 'retransmittedFrames', 'timeouts', 'originalGoodputBps', 'finalConfig'];
 const sec = (ms: number | null | undefined) => (ms == null ? null : Number((ms / 1000).toFixed(2)));
 
 export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSettings; onSettings: (s: AppSettings) => void; onBusy: (b: boolean) => void }) {
@@ -65,6 +66,7 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
         preference: v3.preference,
         strategy: s.strategy,
         escalated: s.escalated,
+        robustReplies: s.robustReplies,
         mode: v3.manual,
         timingProfile: v3.timing,
         file: pi.name,
@@ -268,7 +270,7 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
           </label>
           <label>
             Turnaround delay (ms)
-            <input type="number" min={50} max={2000} value={v3.turnaroundMs} disabled={running} onChange={(e) => setV3('turnaroundMs', Number(e.target.value) || 120)} />
+            <input type="number" min={50} max={2000} value={v3.turnaroundMs} disabled={running} onChange={(e) => setV3('turnaroundMs', Number(e.target.value) || 250)} />
           </label>
           <label>
             Transfer strategy (V3.1)
@@ -282,7 +284,8 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
           <label>
             Protocol timing
             <select value={v3.timing} disabled={running} onChange={(e) => setV3('timing', e.target.value as V3Settings['timing'])}>
-              <option value="v3.1">V3.1 (default)</option>
+              <option value="v3.2">V3.2 (default)</option>
+              <option value="v3.1">V3.1 as released (for comparison; set on both devices)</option>
               <option value="v3.0">V3.0 original (for comparison; set on both devices)</option>
             </select>
           </label>
@@ -378,6 +381,7 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
             <div className="log">
               {s.adaptations.length === 0 ? <div className="muted">none yet</div> : s.adaptations.map((a, i) => <div key={i}>[epoch {a.epoch}] {a.message}</div>)}
             </div>
+            <Timeline events={s.timeline} side="sender" filePrefix="afx" />
             <h3>Session log</h3>
             <div className="log">
               {s.log.map((l, i) => (

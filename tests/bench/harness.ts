@@ -30,7 +30,7 @@ export const SR = 48000;
 // ------------------------------------------------------------------ implementations
 export type Impl =
   | { id: string; label: string; kind: 'oneway'; profileId: number; maxBytes: number }
-  | { id: string; label: string; kind: 'session'; timing: 'v3.0' | 'v3.1'; preference: Preference; strategy: StrategyChoice };
+  | { id: string; label: string; kind: 'session'; timing: 'v3.0' | 'v3.1' | 'v3.2'; preference: Preference; strategy: StrategyChoice };
 
 export const IMPLEMENTATIONS: Impl[] = [
   // V1 one-way MFSK: 260 bit/s goodput; beyond 5 KB a single run is > 2.5 min of air and adds nothing new.
@@ -44,6 +44,9 @@ export const IMPLEMENTATIONS: Impl[] = [
   { id: 'v3.1-fast', label: 'V3.1 internal Fast Path (Automatic)', kind: 'session', timing: 'v3.1', preference: 'auto', strategy: 'fast' },
   { id: 'v3.1-light', label: 'V3.1 internal Lightweight Adaptive (Automatic)', kind: 'session', timing: 'v3.1', preference: 'auto', strategy: 'light' },
   { id: 'v3.1-full', label: 'V3.1 internal Full Adaptive (Automatic)', kind: 'session', timing: 'v3.1', preference: 'auto', strategy: 'full' },
+  { id: 'v3.2-speed', label: 'V3.2 Speed', kind: 'session', timing: 'v3.2', preference: 'speed', strategy: 'auto' },
+  { id: 'v3.2-auto', label: 'V3.2 Automatic', kind: 'session', timing: 'v3.2', preference: 'auto', strategy: 'auto' },
+  { id: 'v3.2-reliability', label: 'V3.2 Reliability', kind: 'session', timing: 'v3.2', preference: 'reliability', strategy: 'auto' },
 ];
 
 // ------------------------------------------------------------------ channels
@@ -73,6 +76,7 @@ export function channels(seed: number): Channel[] {
     { id: 'clock', label: 'Clock drift (±300 ppm)', fwd: (x) => resample(x, 1.0003), rev: (x) => resample(x, 0.9997) },
     { id: 'interrupt', label: 'Interrupted signal (forward muted 1.0–3.0 s)', fwd: between(1.0, 3.0, (x) => new Float32Array(x.length)), rev: (x) => x },
     { id: 'weakrev', label: 'Weak reverse channel (replies at SNR ≈ 6 dB)', fwd: noisy(0.01, seed), rev: noisy(0.1, seed + 1) },
+    { id: 'revofdm', label: "Receiver's OFDM replies not decodable (reverse SNR very low; MFSK survives)", fwd: noisy(0.01, seed), rev: noisy(0.35, seed + 1) },
     { id: 'changing', label: 'Changing conditions (noise rises at 4 s)', fwd: (x, t0) => { const y = x.slice(); const n = addNoise(new Float32Array(x.length), 0.07, seeded(seed, t0)); for (let i = 0; i < y.length; i++) if (t0 + i / SR >= 4) y[i] += n[i]; return y; }, rev: (x) => x },
   ];
 }

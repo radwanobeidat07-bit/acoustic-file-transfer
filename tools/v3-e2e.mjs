@@ -33,9 +33,9 @@ onMsg('A', A); onMsg('B', B);
 await Promise.all([A, B].map((w) => new Promise((r) => w.once('message', r))));
 const bytes = new Uint8Array(randomBytes(size));
 B.postMessage({ type: 'init', profiles, sampleRate: SR, maxFileSize: 1 << 20, detectionThreshold: 0.5 });
-B.postMessage({ type: 'session-init', init: { role: 'receiver', maxFileSize: 1 << 20, amplitude: 0.7, turnaroundMs: 120, timing: 'v3.1' } });
+B.postMessage({ type: 'session-init', init: { role: 'receiver', maxFileSize: 1 << 20, amplitude: 0.7, turnaroundMs: 250, timing: 'v3.2' } });
 A.postMessage({ type: 'init', profiles, sampleRate: SR, maxFileSize: 1 << 20, detectionThreshold: 0.5, acceptData: false });
-A.postMessage({ type: 'session-init', init: { role: 'sender', name: 'e2e.bin', mime: '', bytes, preference: 'auto', compression: 'auto', maxFileSize: 1 << 20, amplitude: 0.7, turnaroundMs: 120, adaptive: true, experimental256: false, probe: 'auto', strategy: process.argv[3] ?? 'auto', timing: 'v3.1', cache: null } });
+A.postMessage({ type: 'session-init', init: { role: 'sender', name: 'e2e.bin', mime: '', bytes, preference: 'auto', compression: 'auto', maxFileSize: 1 << 20, amplitude: 0.7, turnaroundMs: 250, adaptive: true, experimental256: false, probe: 'auto', strategy: process.argv[3] ?? 'auto', timing: 'v3.2', cache: null } });
 // Feed microphone audio in real time (both devices hear the air + a little noise).
 await new Promise((resolve) => {
   const iv = setInterval(() => {

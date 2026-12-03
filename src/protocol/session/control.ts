@@ -145,6 +145,11 @@ export interface PollBody {
    * byte, which V3.0 receivers ignore (they read only bit 0).
    */
   compactDone?: boolean;
+  /**
+   * V3.2: the sender did not hear an earlier reply — answer on the robust V1 MFSK control
+   * link instead of "in kind". Bit 2 of the flags byte (ignored by V3.0/V3.1 receivers).
+   */
+  replyRobust?: boolean;
 }
 
 export interface DoneBody {
@@ -218,7 +223,7 @@ export function encodeControl(env: ControlEnvelope): Uint8Array {
       if (m.body.probeReport) writeReport(w, m.body.probeReport);
       break;
     case ControlType.Poll:
-      w.u32(m.body.sentUpTo).u32(m.body.packetCount).u16(Math.min(0xffff, m.body.framesSent)).u8((m.body.final ? 1 : 0) | (m.body.compactDone ? 2 : 0));
+      w.u32(m.body.sentUpTo).u32(m.body.packetCount).u16(Math.min(0xffff, m.body.framesSent)).u8((m.body.final ? 1 : 0) | (m.body.compactDone ? 2 : 0) | (m.body.replyRobust ? 4 : 0));
       break;
     case ControlType.Done:
       w.u16(m.body.inReplyTo).bytes(m.body.shaPrefix.subarray(0, 8));
@@ -279,7 +284,7 @@ export function decodeControl(bytes: Uint8Array): ControlResult {
         const packetCount = r.u32();
         const framesSent = r.u16();
         const pf = r.u8();
-        msg = { type, body: { sentUpTo, packetCount, framesSent, final: (pf & 1) === 1, compactDone: (pf & 2) === 2 } };
+        msg = { type, body: { sentUpTo, packetCount, framesSent, final: (pf & 1) === 1, compactDone: (pf & 2) === 2, replyRobust: (pf & 4) === 4 } };
         if (msg.body.sentUpTo > msg.body.packetCount) return { ok: false, reason: 'POLL beyond packet count' };
         break;
       }

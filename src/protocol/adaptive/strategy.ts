@@ -41,6 +41,8 @@ export interface LinkCache {
   params: OfdmParams | null;
   infoRate: number;
   report: ChannelReport | null;
+  /** V3.2: the receiver's OFDM replies were not heard last time — ask for MFSK replies at once. */
+  robustReplies?: boolean;
 }
 
 export const CACHE_MAX_AGE_MS = 15 * 60 * 1000;
@@ -58,6 +60,8 @@ export interface StrategyInputs {
   turnaroundMs: number;
   /** Manual fixed configuration (advanced): strategies keep it. */
   fixed?: TxConfig;
+  /** V3.2: Speed starts on the V2 High Speed configuration (16-QAM ½) instead of Balanced. */
+  speedHighSpeedStart?: boolean;
 }
 
 export interface StrategyEstimate {
@@ -85,6 +89,8 @@ export interface StrategyDecision {
 const BASE = { fftSize: 1024, cpLength: 256, pilotSpacing: 8 } as const;
 /** V2 "Balanced" physical layer: the configuration V2 shipped with (QPSK, rate ½, 1.5–12 kHz). */
 export const FAST_DEFAULT: OfdmParams = { ...BASE, loHz: 1500, hiHz: 12000, bitsPerCarrier: 2, codeRate: 1 };
+/** V2 "High Speed" physical layer (16-QAM, rate ½, 1.5–12 kHz): V3.2 Speed start. */
+export const FAST_HIGHSPEED: OfdmParams = { ...BASE, loHz: 1500, hiHz: 12000, bitsPerCarrier: 4, codeRate: 1 };
 /** Conservative start: the control-channel band every device reproduces, QPSK rate ½. */
 export const FAST_CONSERVATIVE: OfdmParams = { ...BASE, loHz: 1500, hiHz: 6000, bitsPerCarrier: 2, codeRate: 1 };
 
@@ -138,7 +144,8 @@ export function startConfig(i: StrategyInputs): { cfg: TxConfig; usedCache: bool
     const { epoch: _e, ...params } = c.params!;
     return { cfg: ofdmTxConfig(params, w.framesPerBurst, `${describeParams(params)} (reused from the last session)`), usedCache: true };
   }
-  const params = i.preference === 'reliability' ? FAST_CONSERVATIVE : { ...FAST_DEFAULT, hiHz: Math.min(FAST_DEFAULT.hiHz, i.caps.maxHz - 500) };
+  const base = i.preference === 'speed' && i.speedHighSpeedStart ? FAST_HIGHSPEED : FAST_DEFAULT;
+  const params = i.preference === 'reliability' ? FAST_CONSERVATIVE : { ...base, hiHz: Math.min(base.hiHz, i.caps.maxHz - 500) };
   return { cfg: ofdmTxConfig(params, w.framesPerBurst, describeParams(params)), usedCache: false };
 }
 
