@@ -91,7 +91,7 @@ export function OfdmDiagnostics({ ofdm }: { ofdm: OfdmSnapshot }) {
   const pilotCount = b ? b.pilotMask.reduce((a, v) => a + v, 0) : 0;
   return (
     <details open>
-      <summary className="small">V2 OFDM receiver</summary>
+      <summary className="small"><span className="gen-badge gen-v2">V2</span> OFDM receiver</summary>
       <div className="stats">
         <Stat label="OFDM state">{ofdm.state}</Stat>
         <Stat label="Sync correlation (recent max)" title="Schmidl–Cox correlation of the bootstrap preamble">

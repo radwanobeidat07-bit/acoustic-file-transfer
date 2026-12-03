@@ -3,6 +3,7 @@ import { ReceivePanel } from './components/ReceivePanel';
 import { SendPanel } from './components/SendPanel';
 import { SettingsPanel } from './components/SettingsPanel';
 import { loadSettings, saveSettings, type AppSettings } from './settings';
+import { APP_GENERATION, APP_VERSION_LABEL, BUILD_DATE, BUILD_ID } from './version';
 
 type Mode = 'send' | 'receive';
 
@@ -30,9 +31,12 @@ export function App() {
   return (
     <main>
       <header>
-        <h1>Acoustic File Transfer</h1>
+        <h1>
+          Acoustic File Transfer <span className="version-badge" title={`App version ${APP_VERSION_LABEL}`}>{APP_GENERATION}</span>
+        </h1>
         <span className="muted small">
-          V1 prototype · data travels only as sound · {online ? 'network: online (not used for transfers)' : 'network: offline'}
+          App {APP_VERSION_LABEL} · V1 MFSK + V2 OFDM modems · data travels only as sound ·{' '}
+          {online ? 'network: online (not used for transfers)' : 'network: offline'}
         </span>
       </header>
       <nav className="tabs" role="tablist">
@@ -45,6 +49,11 @@ export function App() {
       <SettingsPanel settings={settings} onChange={setSettings} disabled={busy} />
       {mode === 'send' ? <SendPanel settings={settings} onBusy={onBusy} /> : <ReceivePanel settings={settings} onBusy={onBusy} />}
       <footer className="muted small">
+        <p>
+          Version: app {APP_GENERATION} — build {BUILD_ID} ({BUILD_DATE}). Labels throughout: <strong>V1</strong> = MFSK physical layer (Reliable
+          profiles, unchanged since V1); <strong>V2</strong> = OFDM physical layer (Balanced, High Speed). Both devices should show the same app
+          version; reload if one still shows V1.
+        </p>
         SHA-256 and CRC-32 verify integrity only: transmissions are not encrypted or authenticated, and anyone within earshot can
         receive them. Received files are offered for download only and are never opened automatically.
       </footer>

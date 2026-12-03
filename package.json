@@ -1,7 +1,7 @@
 {
   "name": "acoustic-file-transfer",
   "private": true,
-  "version": "0.1.0",
+  "version": "2.0.0",
   "description": "Proof-of-concept acoustic modem: transfer arbitrary files between devices using only speakers and microphones.",
   "type": "module",
   "scripts": {

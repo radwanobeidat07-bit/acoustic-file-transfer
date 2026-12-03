@@ -156,7 +156,7 @@ function customMfsk(s: AppSettings, sampleRate: number): { ok: true; profile: Mf
     profile: {
       kind: 'mfsk',
       id: CUSTOM_PROFILE_ID,
-      name: `Custom MFSK (${1 << modem.bitsPerSymbol}-FSK, ${modem.baud} baud)`,
+      name: `V1 · Custom MFSK (${1 << modem.bitsPerSymbol}-FSK, ${modem.baud} baud)`,
       description: 'User-defined experimental profile',
       modem,
       fec: MFSK_PROFILES[0].fec,
@@ -186,7 +186,7 @@ function customOfdm(s: AppSettings): { ok: true; profile: OfdmLinkProfile } | { 
     profile: {
       kind: 'ofdm',
       id: CUSTOM_OFDM_PROFILE_ID,
-      name: 'Custom OFDM (experimental)',
+      name: 'V2 · Custom OFDM (experimental)',
       description: 'User-defined OFDM parameters. The receiver reads them from each burst header automatically.',
       ofdm,
       fec: { headerParity: 8, bodyParity: bp },

@@ -47,6 +47,8 @@ export interface FrameStats {
 
 export interface DetectedLink {
   kind: 'mfsk' | 'ofdm';
+  /** Physical-layer generation of the detected signal. */
+  generation: 'V1' | 'V2';
   profileName: string;
   modulation: string;
   /** Stream time of the last frame decoded on this link. */
@@ -159,7 +161,7 @@ export class ReceiverEngine {
         }),
       };
     }
-    this.listeningFor = [...this.mfsk.map((c) => c.profile.name), ...(this.ofdm ? ['OFDM (any configuration, read from each burst header)'] : [])];
+    this.listeningFor = [...this.mfsk.map((c) => c.profile.name), ...(this.ofdm ? ['V2 · OFDM (any configuration, read from each burst header)'] : [])];
   }
 
   private time(sample: number): number {
@@ -213,7 +215,7 @@ export class ReceiverEngine {
     const t0 = this.time(info.startSample);
     const t1 = this.time(info.endSample);
     const quality = `contrast ${info.contrastDb.toFixed(1)} dB, conf ${(info.meanConfidence * 100).toFixed(0)}%, weak ${info.weakSymbols}, RS fixed ${r.correctedBytes}`;
-    const link: DetectedLink = { kind: 'mfsk', profileName: ch.profile.name, modulation: `${1 << ch.profile.modem.bitsPerSymbol}-FSK`, t: t1 };
+    const link: DetectedLink = { kind: 'mfsk', generation: 'V1', profileName: ch.profile.name, modulation: `V1 MFSK ${1 << ch.profile.modem.bitsPerSymbol}-FSK`, t: t1 };
     const ok = this.handleDecoded(r, t0, t1, link, quality);
     this.lastFrame = { ...info, ok, type: r.ok ? frameTypeName(r.frame.type) : r.header ? frameTypeName(r.header.type) : '?', corrected: r.correctedBytes };
   }
@@ -233,7 +235,7 @@ export class ReceiverEngine {
     const t0 = info.startSample / OFDM_RATE;
     const t1 = info.endSample / OFDM_RATE;
     const modulation = `${modulationName(h.bitsPerCarrier)}${h.codeRate ? ` r${codeRateName(h.codeRate)}` : ''}`;
-    const link: DetectedLink = { kind: 'ofdm', profileName: `OFDM ${modulation}, FFT ${h.fftSize}, CP ${h.cpLength}`, modulation: `OFDM ${modulation}`, t: t1 };
+    const link: DetectedLink = { kind: 'ofdm', generation: 'V2', profileName: `V2 · OFDM ${modulation}, FFT ${h.fftSize}, CP ${h.cpLength}`, modulation: `V2 OFDM ${modulation}`, t: t1 };
     let ok = 0;
     let bad = 0;
     for (let i = 0; i < h.frameCount; i++) {
@@ -250,7 +252,7 @@ export class ReceiverEngine {
     this.lastBurst = { ...info, framesOk: ok, framesBad: bad, modulation: modulationName(h.bitsPerCarrier), codeRate: codeRateName(h.codeRate), rawBitrate: dataCarriers * h.bitsPerCarrier * symRate };
     this.log(
       bad ? 'warn' : 'info',
-      `OFDM burst ${modulation}: ${ok}/${h.frameCount} frames ok — SNR ${info.snrDb.toFixed(1)} dB, EVM ${info.evmDb.toFixed(1)} dB, clock ${info.clockPpm.toFixed(0)} ppm, sync ${info.syncScore.toFixed(2)}`,
+      `V2 OFDM burst ${modulation}: ${ok}/${h.frameCount} frames ok — SNR ${info.snrDb.toFixed(1)} dB, EVM ${info.evmDb.toFixed(1)} dB, clock ${info.clockPpm.toFixed(0)} ppm, sync ${info.syncScore.toFixed(2)}`,
       t1,
     );
   }

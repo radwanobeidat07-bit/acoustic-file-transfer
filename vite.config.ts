@@ -1,3 +1,4 @@
+import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -40,8 +41,26 @@ function offlineShell(): Plugin {
   };
 }
 
+const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
+
+/** Short commit id: Vercel provides it as an env var; locally ask git; otherwise "dev". */
+function buildId(): string {
+  const env = process.env.VERCEL_GIT_COMMIT_SHA;
+  if (env) return env.slice(0, 7);
+  try {
+    return execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+  } catch {
+    return 'dev';
+  }
+}
+
 export default defineConfig(({ mode }) => ({
   base: './',
+  define: {
+    __APP_VERSION__: JSON.stringify(pkg.version),
+    __BUILD_ID__: JSON.stringify(buildId()),
+    __BUILD_DATE__: JSON.stringify(new Date().toISOString().slice(0, 10)),
+  },
   plugins: [react(), offlineShell(), ...(mode === 'lan' ? [basicSsl()] : [])],
   worker: { format: 'es' },
   build: { target: 'es2022', sourcemap: true },

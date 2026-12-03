@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AcousticPlayer, exportTransmitter, exportWav, type PlaybackProgress } from '../audio/player';
-import { modulationLabel } from '../modem/profiles';
+import { modulationLabel, profileGeneration } from '../modem/profiles';
+import { APP_VERSION_LABEL } from '../version';
 import { maxFileSize, metaIntervalFor, packetSizeFor, renderOptions, resolveProfile, type AppSettings } from '../settings';
 import { transmissionSampleCount } from '../transfer/render';
 import { TransmissionPlan, type PlannedFrame } from '../transfer/sender';
@@ -13,7 +14,7 @@ import { Notice, Progress, Stat } from './ui';
 type Status = 'idle' | 'preparing' | 'playing' | 'finished' | 'stopped';
 
 const fmtRate = (b: number) => (b >= 1000 ? `${(b / 1000).toFixed(2)} kbit/s` : `${b.toFixed(0)} bit/s`);
-const SEND_COLUMNS = ['time', 'profile', 'modulation', 'file', 'originalBytes', 'payloadBytes', 'compression', 'rawBitrate', 'playbackSec', 'payloadGoodputBps', 'originalGoodputBps', 'prepareMs', 'pass', 'completed'];
+const SEND_COLUMNS = ['time', 'appVersion', 'generation', 'profile', 'modulation', 'file', 'originalBytes', 'payloadBytes', 'compression', 'rawBitrate', 'playbackSec', 'payloadGoodputBps', 'originalGoodputBps', 'prepareMs', 'pass', 'completed'];
 
 export function SendPanel({ settings, onBusy }: { settings: AppSettings; onBusy: (b: boolean) => void }) {
   const [file, setFile] = useState<File | null>(null);
@@ -117,6 +118,8 @@ export function SendPanel({ settings, onBusy }: { settings: AppSettings; onBusy:
             ...r,
             {
               time: new Date().toISOString(),
+              appVersion: APP_VERSION_LABEL,
+              generation: profileGeneration(plan.options.profile),
               profile: plan.options.profile.name,
               modulation: modulationLabel(plan.options.profile),
               file: plan.meta.name,
@@ -165,7 +168,7 @@ export function SendPanel({ settings, onBusy }: { settings: AppSettings; onBusy:
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${plan.meta.name}.afx-${plan.options.profile.kind}-${plan.transferId.toString(16)}.wav`;
+      a.download = `${plan.meta.name}.afx-${profileGeneration(plan.options.profile).toLowerCase()}-${plan.options.profile.kind}-${plan.transferId.toString(16)}.wav`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (e) {
@@ -184,7 +187,7 @@ export function SendPanel({ settings, onBusy }: { settings: AppSettings; onBusy:
       {!resolved.ok && <Notice kind="error">Custom profile is invalid: {resolved.errors.join('; ')}</Notice>}
       {profile && profile.kind === 'ofdm' && (
         <Notice kind="info">
-          V2 OFDM profiles are validated in simulation and WAV loopback only; physical speaker-to-microphone performance is not yet measured. The
+          <span className="gen-badge gen-v2">V2</span> OFDM profiles are validated in simulation and WAV loopback only; physical speaker-to-microphone performance is not yet measured. The
           receiver auto-detects the profile.
         </Notice>
       )}
@@ -254,7 +257,9 @@ export function SendPanel({ settings, onBusy }: { settings: AppSettings; onBusy:
             {formatBytes(plan.meta.fileSize)} ({compressionName(plan.meta.compression)}
             {plan.meta.compression ? `, ${((plan.meta.fileSize / plan.meta.originalSize) * 100).toFixed(0)}%` : ''})
           </Stat>
-          <Stat label="Profile">{plan.options.profile.name}</Stat>
+          <Stat label="Profile">
+            <span className={`gen-badge gen-${profileGeneration(plan.options.profile).toLowerCase()}`}>{profileGeneration(plan.options.profile)}</span> {plan.options.profile.name}
+          </Stat>
           <Stat label="Modulation">{modulationLabel(plan.options.profile)}</Stat>
           <Stat label="Packets">
             {plan.meta.packetCount} × {plan.meta.packetSize} B in {estimate.units} {plan.options.profile.kind === 'ofdm' ? 'bursts' : 'frames'}

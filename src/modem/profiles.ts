@@ -81,7 +81,7 @@ export const MFSK_PROFILES: MfskLinkProfile[] = [
   {
     kind: 'mfsk',
     id: 1,
-    name: 'Robust (4-FSK, 100 baud, 200 bit/s raw)',
+    name: 'V1 · Reliable – Robust (4-FSK, 100 baud, 200 bit/s raw)',
     description: 'Longer symbols, tones 1.0–3.2 kHz; best for reverberant rooms, longer distances or weak speakers.',
     modem: {
       baud: 100,
@@ -99,7 +99,7 @@ export const MFSK_PROFILES: MfskLinkProfile[] = [
   {
     kind: 'mfsk',
     id: 2,
-    name: 'Standard (4-FSK, 200 baud, 400 bit/s raw)',
+    name: 'V1 · Reliable – Standard (4-FSK, 200 baud, 400 bit/s raw)',
     description: 'Default. Tones 1.2–4.5 kHz, reproduced well by phone and laptop speakers.',
     modem: {
       baud: 200,
@@ -117,7 +117,7 @@ export const MFSK_PROFILES: MfskLinkProfile[] = [
   {
     kind: 'mfsk',
     id: 3,
-    name: 'Fast (8-FSK, 200 baud, 600 bit/s raw)',
+    name: 'V1 · Reliable – Fast (8-FSK, 200 baud, 600 bit/s raw)',
     description: 'Three bits per symbol, 24 tones 1.0–6.75 kHz at 250 Hz spacing. Needs a quieter, closer link.',
     modem: {
       baud: 200,
@@ -147,7 +147,7 @@ export const OFDM_PROFILES: OfdmLinkProfile[] = [
   {
     kind: 'ofdm',
     id: BALANCED_PROFILE_ID,
-    name: 'Balanced (OFDM-QPSK, rate-½ coding)',
+    name: 'V2 · Balanced (OFDM-QPSK, rate-½ coding)',
     description: 'FFT 1024, 5.3 ms cyclic prefix, 1.5–12 kHz, QPSK with K=7 convolutional code + Reed–Solomon.',
     ofdm: { ...OFDM_BASE, bitsPerCarrier: 2, codeRate: 1 },
     fec: DEFAULT_FEC,
@@ -158,7 +158,7 @@ export const OFDM_PROFILES: OfdmLinkProfile[] = [
   {
     kind: 'ofdm',
     id: HIGHSPEED_PROFILE_ID,
-    name: 'High Speed (OFDM-16QAM, rate-½ coding, experimental)',
+    name: 'V2 · High Speed (OFDM-16QAM, rate-½ coding, experimental)',
     description: 'Same band and timing as Balanced with 16-QAM: twice the rate, needs a clean, close link.',
     ofdm: { ...OFDM_BASE, bitsPerCarrier: 4, codeRate: 1 },
     fec: DEFAULT_FEC,
@@ -188,6 +188,11 @@ export function profileFamily(p: LinkProfile): ProfileFamily {
   return 'custom';
 }
 
+/** Physical-layer generation: V1 = MFSK (unchanged since V1), V2 = OFDM. */
+export function profileGeneration(p: Pick<LinkProfile, 'kind'>): 'V1' | 'V2' {
+  return p.kind === 'mfsk' ? 'V1' : 'V2';
+}
+
 export function rawBitrate(p: MfskParams): number {
   return p.baud * p.bitsPerSymbol;
 }
@@ -203,9 +208,9 @@ export function profileInfoBitrate(p: LinkProfile): number {
 }
 
 export function modulationLabel(p: LinkProfile): string {
-  if (p.kind === 'mfsk') return `${1 << p.modem.bitsPerSymbol}-FSK (tone-hopping MFSK)`;
+  if (p.kind === 'mfsk') return `V1 MFSK: ${1 << p.modem.bitsPerSymbol}-FSK (tone-hopping)`;
   const rate = p.ofdm.codeRate ? `, rate ${['', '1/2', '2/3', '3/4'][p.ofdm.codeRate]} code` : ', uncoded';
-  return `OFDM ${modulationName(p.ofdm.bitsPerCarrier)}${rate}`;
+  return `V2 OFDM: ${modulationName(p.ofdm.bitsPerCarrier)}${rate}`;
 }
 
 export function validateProfile(p: LinkProfile, sampleRate = 48000): string[] {

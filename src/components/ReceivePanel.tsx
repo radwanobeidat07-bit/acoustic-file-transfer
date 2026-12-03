@@ -6,6 +6,7 @@ import { listenProfiles, maxFileSize, type AppSettings } from '../settings';
 import { BENCH_STORAGE, loadRecords, saveRecords, type BenchRecord } from '../utils/benchmark';
 import { compressionName } from '../utils/compression';
 import { BenchmarkLog } from './BenchmarkLog';
+import { APP_VERSION_LABEL } from '../version';
 import { OfdmDiagnostics } from './OfdmDiagnostics';
 import type { EngineSnapshot, LogEntry } from '../transfer/engine';
 import type { TransferSnapshot } from '../transfer/receiver';
@@ -37,7 +38,7 @@ function demodText(s: EngineSnapshot): string {
   return s.sync;
 }
 
-const RX_COLUMNS = ['time', 'source', 'detected', 'file', 'originalBytes', 'payloadBytes', 'compression', 'packets', 'transferSec', 'payloadGoodputBps', 'originalGoodputBps', 'framesValid', 'framesInvalid', 'rsCorrectedBytes', 'sha256Verified'];
+const RX_COLUMNS = ['time', 'appVersion', 'generation', 'source', 'detected', 'file', 'originalBytes', 'payloadBytes', 'compression', 'packets', 'transferSec', 'payloadGoodputBps', 'originalGoodputBps', 'framesValid', 'framesInvalid', 'rsCorrectedBytes', 'sha256Verified'];
 
 export function ReceivePanel({ settings, onBusy }: { settings: AppSettings; onBusy: (b: boolean) => void }) {
   const env = useMemo(() => checkEnvironment(), []);
@@ -80,6 +81,8 @@ export function ReceivePanel({ settings, onBusy }: { settings: AppSettings; onBu
       ...r,
       {
         time: new Date().toISOString(),
+        appVersion: APP_VERSION_LABEL,
+        generation: snap.detected ? snap.detected.generation : null,
         source: sourceRef.current === 'wav' ? 'WAV import' : 'microphone',
         detected: snap.detected ? snap.detected.modulation : getProfile(f.profileId)?.name ?? `profile ${f.profileId}`,
         file: f.name,
@@ -198,7 +201,15 @@ export function ReceivePanel({ settings, onBusy }: { settings: AppSettings; onBu
         <Stat label="Microphone permission">{permission}</Stat>
         <Stat label="Source">{source === 'mic' ? (listening ? 'microphone (live)' : 'microphone (stopped)') : source === 'wav' ? 'imported recording' : '—'}</Stat>
         <Stat label="Sample rate">{snap ? `${snap.sampleRate} Hz` : mic ? `${mic.sampleRate} Hz` : '—'}</Stat>
-        <Stat label="Detected link">{snap?.detected ? `${snap.detected.modulation} (${snap.detected.profileName})` : '—'}</Stat>
+        <Stat label="Detected link">
+          {snap?.detected ? (
+            <>
+              <span className={`gen-badge gen-${snap.detected.generation.toLowerCase()}`}>{snap.detected.generation}</span> {snap.detected.modulation} ({snap.detected.profileName})
+            </>
+          ) : (
+            '—'
+          )}
+        </Stat>
         <Stat label="Listening for">{snap ? (snap.listeningFor.length > 1 ? `${snap.listeningFor.length} physical layers (auto)` : snap.listeningFor[0]) : settings.receiveMode === 'auto' ? 'auto (all profiles)' : 'one profile'}</Stat>
         <Stat label="Synchronisation">{snap ? demodText(snap) : '—'}</Stat>
       </div>
@@ -321,7 +332,7 @@ function Diagnostics({ snap, logs, analyser, tones }: { snap: EngineSnapshot | n
           {snap.ofdm && <OfdmDiagnostics ofdm={snap.ofdm} />}
           {snap.demod && (
             <details>
-              <summary className="small">V1 MFSK detector</summary>
+              <summary className="small"><span className="gen-badge gen-v1">V1</span> MFSK detector</summary>
               <div className="tonebars" title="Energy at each modulation tone (detector output)">
                 {toneDb.map((d, i) => (
                   <div key={i} className="tonebar">

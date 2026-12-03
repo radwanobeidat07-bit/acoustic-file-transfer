@@ -66,16 +66,16 @@ export function SettingsPanel({ settings, onChange, disabled }: Props) {
           <label>
             Transmission profile (sender)
             <select value={fam} onChange={(e) => setFamily(e.target.value as Family)}>
-              <option value="reliable">Reliable — V1 MFSK (physically validated)</option>
-              <option value="balanced">Balanced — OFDM-QPSK (V2, not yet physically validated)</option>
-              <option value="highspeed">High Speed — OFDM-16QAM (V2, experimental)</option>
-              <option value="custom-ofdm">Custom OFDM (experimental)</option>
-              <option value="custom-mfsk">Custom MFSK (experimental)</option>
+              <option value="reliable">V1 · Reliable — MFSK (physically validated)</option>
+              <option value="balanced">V2 · Balanced — OFDM-QPSK (not yet physically validated)</option>
+              <option value="highspeed">V2 · High Speed — OFDM-16QAM (experimental)</option>
+              <option value="custom-ofdm">V2 · Custom OFDM (experimental)</option>
+              <option value="custom-mfsk">V1 · Custom MFSK (experimental)</option>
             </select>
           </label>
           {fam === 'reliable' && (
             <label>
-              Reliable sub-profile
+              V1 Reliable sub-profile
               <select value={settings.profileId} onChange={(e) => set('profileId', Number(e.target.value))}>
                 {MFSK_PROFILES.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -94,7 +94,7 @@ export function SettingsPanel({ settings, onChange, disabled }: Props) {
                   Only: {p.name}
                 </option>
               ))}
-              <option value={CUSTOM_PROFILE_ID}>Only: custom MFSK</option>
+              <option value={CUSTOM_PROFILE_ID}>Only: V1 · custom MFSK</option>
             </select>
           </label>
           <label>
