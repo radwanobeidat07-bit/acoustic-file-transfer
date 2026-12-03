@@ -63,6 +63,8 @@ export class ReceiverSession {
   private badSince = 0;
   private burstsSince = 0;
   private lastLink: ChannelReport | null = null;
+  /** Configuration epoch carried by the last data burst decoded (echoed in ACKs). */
+  private lastEpoch = 0;
   private lastAnswered = new Map<string, number>();
   private repliesSent = 0;
   private controlTxMs = 0;
@@ -171,6 +173,7 @@ export class ReceiverSession {
     }
     this.burstsSince++;
     this.lastLink = report;
+    if (info.header.epoch !== undefined) this.lastEpoch = info.header.epoch;
   }
 
   handleReceiverEvent(e: ReceiverEvent): void {
@@ -244,7 +247,7 @@ export class ReceiverSession {
       const bm = buildBitmap((s) => !rx.hasPacket(id, s), base, upTo);
       const env: ControlEnvelope = {
         direction: 'toSender',
-        epoch: 0,
+        epoch: this.lastEpoch,
         msg: {
           type: ControlType.Ack,
           body: {

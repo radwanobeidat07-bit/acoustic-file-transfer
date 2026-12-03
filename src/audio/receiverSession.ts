@@ -1,6 +1,7 @@
 import type { LinkProfile } from '../modem/profiles';
 import type { EngineSnapshot, LogEntry } from '../transfer/engine';
-import type { FromWorker, ToWorker } from '../workers/messages';
+import type { FromWorker, SessionInit, ToWorker } from '../workers/messages';
+import { WaveformPlayer } from './waveformPlayer';
 import { acquireWakeLock, createAudioContext, describeMediaError } from './environment';
 import { decodeWav } from './wav';
 
@@ -11,6 +12,8 @@ export interface SessionCallbacks {
   onLogs(entries: LogEntry[]): void;
   onFile(f: ReceivedFile): void;
   onError(message: string): void;
+  /** V3 session snapshots (sender or receiver role). */
+  onSession?(m: Extract<FromWorker, { type: 'session' }>): void;
 }
 
 export interface MicInfo {
@@ -26,13 +29,17 @@ export interface DecoderConfig {
   profiles: LinkProfile[];
   maxFileSize: number;
   detectionThreshold: number;
+  /** False on a V3 sender: decode only control frames. */
+  acceptData?: boolean;
 }
 
-function spawnWorker(cb: SessionCallbacks): Worker {
+function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Float32Array) => void): Worker {
   const worker = new Worker(new URL('../workers/decoder.worker.ts', import.meta.url), { type: 'module' });
   worker.onmessage = (ev: MessageEvent<FromWorker>) => {
     const m = ev.data;
-    if (m.type === 'snapshot') cb.onSnapshot(m.snapshot);
+    if (m.type === 'transmit') onTransmit?.(m.id, m.samples);
+    else if (m.type === 'session') cb.onSession?.(m);
+    else if (m.type === 'snapshot') cb.onSnapshot(m.snapshot);
     else if (m.type === 'logs') cb.onLogs(m.entries);
     else if (m.type === 'file') cb.onFile(m);
     else if (m.type === 'error') cb.onError(m.message);
@@ -58,6 +65,7 @@ export class MicReceiver {
   private stream: MediaStream | null = null;
   private node: AudioWorkletNode | null = null;
   private wakeLock: { release(): Promise<void> } | null = null;
+  private player: WaveformPlayer | null = null;
   analyser: AnalyserNode | null = null;
 
   constructor(private readonly cb: SessionCallbacks) {}
@@ -66,7 +74,12 @@ export class MicReceiver {
     return !!this.ctx;
   }
 
-  async start(cfg: DecoderConfig): Promise<MicInfo> {
+  /**
+   * Start the microphone. With `session`, also start a V3 bidirectional session: this
+   * device then plays the session's transmissions through its speaker as well.
+   */
+  async start(cfg: DecoderConfig, session?: SessionInit): Promise<MicInfo> {
+    if (session && !this.player) this.player = new WaveformPlayer(); // inside the user gesture
     if (this.ctx) throw new Error('already listening');
     let stream: MediaStream;
     try {
@@ -99,11 +112,21 @@ export class MicReceiver {
     }
 
     const key = `${JSON.stringify(cfg)}@${ctx.sampleRate}`;
+    // Reuse the worker (and every packet it holds) unless the decoder configuration
+    // changed — this is what makes Stop/Start listening resumable.
     if (!this.worker || key !== this.workerKey) {
       this.worker?.terminate();
-      this.worker = spawnWorker(this.cb);
+      this.worker = spawnWorker(this.cb, (id, samples) => {
+        const w = this.worker;
+        if (!this.player || !w) return;
+        void this.player.play(samples).then(() => send(w, { type: 'tx-done', id }));
+      });
       this.workerKey = key;
       send(this.worker, { type: 'init', ...cfg, sampleRate: ctx.sampleRate });
+    }
+    if (session) {
+      const transfer: Transferable[] = session.role === 'sender' ? [session.bytes.buffer] : [];
+      send(this.worker, { type: 'session-init', init: session }, transfer);
     }
 
     const node = new AudioWorkletNode(ctx, 'afx-capture', {
@@ -155,7 +178,14 @@ export class MicReceiver {
     };
   }
 
+  /** V3 session control (sender role). */
+  sessionCommand(cmd: 'pause' | 'resume' | 'cancel'): void {
+    if (this.worker) send(this.worker, { type: 'session-cmd', cmd });
+  }
+
   stop(): void {
+    this.player?.close();
+    this.player = null;
     this.node?.disconnect();
     this.stream?.getTracks().forEach((t) => t.stop());
     void this.ctx?.close();

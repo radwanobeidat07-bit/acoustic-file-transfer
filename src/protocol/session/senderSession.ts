@@ -172,6 +172,12 @@ export class SenderSession {
     } else void this.sendStandalonePoll();
   }
 
+  /** Stop silently (no CANCEL on air): used when a new session replaces this one. */
+  dispose(): void {
+    this.clearTimer();
+    if (!['complete', 'failed', 'cancelled'].includes(this.state)) this.state = 'cancelled';
+  }
+
   cancel(): void {
     if (['complete', 'cancelled', 'failed'].includes(this.state)) return;
     this.clearTimer();
@@ -264,6 +270,10 @@ export class SenderSession {
     } else if (m.type === ControlType.Ack && this.state === 'awaitingAck' && m.body.inReplyTo === (this.lastPollSeq & 0xffff)) {
       this.clearTimer();
       this.pollRetries = 0;
+      const cfg = this.config;
+      if (cfg && cfg.kind === 'ofdm' && cfg.params.bitMap && r.env.epoch !== (cfg.epoch & 0xff) && m.body.bursts > 0) {
+        this.note(`Receiver last decoded configuration epoch ${r.env.epoch} (current ${cfg.epoch & 0xff}) — its bursts are self-describing, so this only means the newest burst was not decoded`);
+      }
       this.onAck(m.body);
     }
   }

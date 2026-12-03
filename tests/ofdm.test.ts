@@ -279,3 +279,24 @@ describe('profile throughput (configured rates)', () => {
     expect(profileRawBitrate(highSpeed)).toBeCloseTo(29400, 0);
   });
 });
+
+describe('V3 compression decisions', () => {
+  it('skips already-compressed formats by content signature, not file name', async () => {
+    const { compressedFormat } = await import('../src/utils/compression');
+    const png = new Uint8Array(5000);
+    png.set([0x89, 0x50, 0x4e, 0x47]);
+    expect(compressedFormat(png)).toBe('PNG');
+    const r = await chooseCompression(png, 'auto'); // highly compressible bytes, but a PNG signature
+    expect(r.method).toBe(Compression.None);
+    expect(r.reason).toMatch(/PNG/);
+    const mp4 = new Uint8Array(5000);
+    mp4.set([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]);
+    expect(compressedFormat(mp4)).toMatch(/MP4/);
+  });
+  it('judges large files on a bounded sample', async () => {
+    const big = randomBytes(300 * 1024, 5);
+    const r = await chooseCompression(big, 'auto');
+    expect(r.method).toBe(Compression.None);
+    expect(r.reason).toMatch(/sample/);
+  });
+});

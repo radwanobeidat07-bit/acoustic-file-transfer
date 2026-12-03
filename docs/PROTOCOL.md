@@ -304,3 +304,21 @@ compressed transfers; uncompressed transfers on V1 profiles remain V1-compatible
 - Carrier plan for the Balanced profile: lo bin 32, hi bin 256, 196 data + 29 pilots,
   raw 14 700 bit/s (asserted).
 - V1 frame test vector unchanged (§7).
+
+---
+
+# Version 3 additions (bidirectional sessions)
+
+Full specification, state machines and rationale: [V3.md](V3.md). Summary of wire-level
+changes — all additive; V1/V2 encodings are unchanged:
+
+| Element | Identifier | Purpose |
+|---|---|---|
+| CONTROL frame | frame type **5** | session messages HELLO, HELLO_ACK, POLL, ACK, CANCEL, PROBE (V3.md §3) |
+| V3 burst header | magic **0xA3**, 26 B + 8 RS, 16 boot header symbols | code rate up to 5/6, configuration epoch, 16-group bit-loading map |
+| Modulations | bits per carrier **6, 8** | 64-QAM, 256-QAM (experimental), square Gray mapping |
+| Code rate | **4** = 5/6 | 802.11n puncturing pattern `11 10 01 10 01` |
+| Profile id | **18** in META/META2 | file packetised by a V3 session |
+
+Receivers try the V2 header length first, then V3; V1/V2 receivers reject CONTROL frames
+and 0xA3 headers as unknown, safely.

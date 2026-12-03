@@ -3,9 +3,15 @@
  * SHA-256) off the main thread. Audio arrives either on a MessagePort fed directly
  * by the capture AudioWorklet (live microphone) or as 'samples' messages (WAV import).
  */
+import type { SessionIO } from '../protocol/session/air';
+import { localCapabilities, V3_PROFILE } from '../protocol/session/links';
+import { ReceiverSession } from '../protocol/session/receiverSession';
+import { SenderSession } from '../protocol/session/senderSession';
 import { ReceiverEngine, type LogEntry } from '../transfer/engine';
+import { TransmissionPlan } from '../transfer/sender';
 import { toHex } from '../utils/bytes';
-import type { FromWorker, ToWorker } from './messages';
+import { compressionAvailable } from '../utils/compression';
+import type { FromWorker, SessionInit, ToWorker } from './messages';
 
 interface WorkerScope {
   postMessage(msg: FromWorker, transfer?: Transferable[]): void;
@@ -14,6 +20,56 @@ interface WorkerScope {
 const scope = self as unknown as WorkerScope;
 
 let engine: ReceiverEngine | null = null;
+let engineRate = 48000;
+let sender: SenderSession | null = null;
+let rxSession: ReceiverSession | null = null;
+let planInfo: Extract<FromWorker, { type: 'session' }>['planInfo'] = null;
+let txSeq = 0;
+const txPending = new Map<number, () => void>();
+
+/** Session I/O backed by the main thread's speaker and this worker's timers. */
+const io: SessionIO = {
+  now: () => performance.now(),
+  setTimer: (ms, cb) => setTimeout(cb, ms) as unknown as number,
+  clearTimer: (id) => clearTimeout(id),
+  transmit: (samples) =>
+    new Promise<void>((resolve) => {
+      const id = ++txSeq;
+      txPending.set(id, resolve);
+      const copy = samples.slice();
+      post({ type: 'transmit', id, samples: copy }, [copy.buffer]);
+    }),
+};
+
+async function startSession(init: SessionInit): Promise<void> {
+  const caps = localCapabilities(engineRate, init.maxFileSize, compressionAvailable());
+  sender?.dispose();
+  sender = null;
+  rxSession = null;
+  planInfo = null;
+  if (init.role === 'receiver') {
+    rxSession = new ReceiverSession({ io, receiver: engine!.receiver, caps, turnaroundMs: init.turnaroundMs, amplitude: init.amplitude });
+    return;
+  }
+  const plan = await TransmissionPlan.create(
+    { name: init.name, mime: init.mime, bytes: init.bytes },
+    { profile: V3_PROFILE, packetSize: V3_PROFILE.packetSize, metaInterval: 1 << 30, maxFileSize: init.maxFileSize, compression: init.compression },
+  );
+  planInfo = { originalSize: plan.meta.originalSize, payloadSize: plan.meta.fileSize, compression: plan.meta.compression, name: plan.meta.name, sha256: toHex(plan.meta.sha256) };
+  sender = new SenderSession({
+    io,
+    plan,
+    preference: init.preference,
+    caps,
+    turnaroundMs: init.turnaroundMs,
+    amplitude: init.amplitude,
+    fixed: init.fixed,
+    adaptive: init.adaptive,
+    experimental256: init.experimental256,
+    probe: init.probe,
+  });
+  sender.start();
+}
 let pendingLogs: LogEntry[] = [];
 let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -28,6 +84,7 @@ function flushUi(): void {
     pendingLogs = [];
   }
   post({ type: 'snapshot', snapshot: engine.snapshot() });
+  if (sender || rxSession) post({ type: 'session', sender: sender?.snapshot() ?? null, receiver: rxSession?.snapshot() ?? null, planInfo });
 }
 
 function feed(samples: Float32Array): void {
@@ -44,8 +101,16 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
   switch (msg.type) {
     case 'init': {
       engine = new ReceiverEngine(
-        { profiles: msg.profiles, sampleRate: msg.sampleRate, maxFileSize: msg.maxFileSize, detectionThreshold: msg.detectionThreshold },
+        { profiles: msg.profiles, sampleRate: msg.sampleRate, maxFileSize: msg.maxFileSize, detectionThreshold: msg.detectionThreshold, acceptData: msg.acceptData },
         (e) => {
+          if (e.kind === 'control') {
+            sender?.handleControl(e.frame, e.origin);
+            rxSession?.handleControl(e.frame, e.origin);
+          } else if (e.kind === 'burst') {
+            rxSession?.handleBurst(e.info, e.transferIds);
+          } else if (e.kind === 'receiver') {
+            rxSession?.handleReceiverEvent(e.event);
+          }
           if (e.kind === 'log') {
             pendingLogs.push(e.entry);
             if (pendingLogs.length > 500) pendingLogs.splice(0, pendingLogs.length - 500);
@@ -73,6 +138,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
           }
         },
       );
+      engineRate = msg.sampleRate;
       if (timer) clearInterval(timer);
       timer = setInterval(flushUi, 250);
       break;
@@ -84,6 +150,20 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
     case 'samples':
       feed(msg.samples);
       break;
+    case 'session-init':
+      startSession(msg.init).catch((err) => post({ type: 'error', message: `Could not start session: ${(err as Error).message}` }));
+      break;
+    case 'session-cmd':
+      if (msg.cmd === 'pause') sender?.pause();
+      else if (msg.cmd === 'resume') sender?.resume();
+      else sender?.cancel();
+      break;
+    case 'tx-done': {
+      const done = txPending.get(msg.id);
+      txPending.delete(msg.id);
+      done?.();
+      break;
+    }
     case 'flush':
       void (engine?.idle() ?? Promise.resolve()).then(() => {
         flushUi();

@@ -1,24 +1,38 @@
-# Acoustic File Transfer — V2
+# Acoustic File Transfer — V3
 
-Transfer arbitrary files between two independent devices **using only sound**: the
-sender's built-in speaker and the receiver's built-in microphone. No network, Bluetooth,
-cable or server carries file data. It is a browser-based, software-defined acoustic modem
-with two physical layers:
+Transfer arbitrary files between two independent devices **using only sound** — speakers
+and microphones, no network, Bluetooth or server. V3 makes it automatic:
 
-- **V1 MFSK** (profile family *Reliable*): tone-hopping 4/8-FSK, 200–600 bit/s raw.
-  Physically validated by the developer with a small text file.
-- **V2 OFDM** (*Balanced* and *High Speed*): FFT-based OFDM with QPSK or 16-QAM, pilots,
-  per-subcarrier channel estimation/equalisation, clock-drift tracking, K=7 convolutional
-  code with soft-decision Viterbi, Reed–Solomon, interleaving. 14.7 / 29.4 kbit/s raw.
+- **Bidirectional acoustic sessions.** Both devices talk (half-duplex): the receiver
+  answers the sender through its own speaker with capabilities, a measured channel report,
+  missing-packet bitmaps and a final SHA-256 confirmation.
+- **Calibration and adaptation.** A short wideband probe measures the channel; a
+  deterministic controller picks band, per-group bit loading (BPSK…64-QAM), code rate
+  (½…⅚) and adapts during the transfer, falling back down to the V1 MFSK modem when needed.
+- **Selective repeat.** Only missing packets are resent; interrupted transfers resume.
+- **Receiver-confirmed completion.** The sender reports success only after the receiver
+  has verified the SHA-256 and said so acoustically.
+- **V1 (MFSK) and V2 (OFDM) are preserved**: the V3 receiver decodes legacy transmissions,
+  and the old one-way tools remain under *Advanced engineering settings*.
 
-Both feed the same packet protocol (CRC-32, RS, repeat recovery) and the same strict
-SHA-256 whole-file verification. Optional lossless DEFLATE compression.
+The user chooses only a file and a preference: **Automatic**, **Maximum reliability** or
+**Maximum speed**.
 
-> **Validation status.** 132 automated tests pass (V1 regression + V2 maths, loopback,
-> impairments, WAV, compression, auto-detection). In **simulation**, Balanced achieves
-> 5.6 kbit/s payload goodput (21× V1) and High Speed 10.0 kbit/s (38×) — see
-> [docs/BENCHMARKS.md](docs/BENCHMARKS.md). **V2 OFDM has not yet been tested between
-> physical devices.** Follow [docs/TESTING.md](docs/TESTING.md) to measure it.
+> **Validation status.** All automated tests pass, including bidirectional sessions over
+> simulated audio (noise, room echo, clock drift, interference, lost feedback, interruption
+> and resume, fallback) and a real-time run of the two built worker bundles
+> (`npm run e2e:built`). **V3 has not yet been tested between physical devices**; V1 was
+> physically validated, and V2 was reported working by the developer. Details:
+> [docs/V3.md](docs/V3.md) §14, procedures in [docs/TESTING.md](docs/TESTING.md).
+
+## Using V3
+
+1. Load the site on both devices (HTTPS); both should show the **V3** badge.
+2. Receiver: **Receive → Start listening** (allow the microphone).
+3. Sender: choose a file, keep **Automatic**, press **Start transfer** (allow the
+   microphone — the sender listens for the receiver's feedback).
+4. Wait for *Transfer complete — receiver confirmed the SHA-256 match*; download on the
+   receiver.
 
 ## Quick start
 
@@ -26,7 +40,9 @@ Requires Node.js 20+ (developed on Node 26).
 
 ```bash
 npm install
-npm test            # automated test suite (132 tests)
+npm test            # automated test suite (V1, V2 and V3)
+npm run e2e:built   # real-time V3 session between the two built worker bundles
+npm run bench:v3    # V3 simulated benchmark -> docs/benchmark-v3-results.md
 npm run dev         # http://localhost:5173 (one device: localhost is a secure context)
 npm run dev:lan     # https://<your-ip>:5173 with a self-signed certificate, for phones
 npm run build       # type-check + static production build in dist/
@@ -98,6 +114,7 @@ transfers. Compression gains are reported separately and never counted as modem 
 
 ## Documentation
 
+- [docs/V3.md](docs/V3.md) — V3 session protocol, control channel, adaptation, ARQ, compatibility matrix, security, status
 - [docs/PROTOCOL.md](docs/PROTOCOL.md) — V1 wire format and V2 additions (burst structure, header, META2)
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — modules, auto-detection, design decisions with evidence
 - [docs/TESTING.md](docs/TESTING.md) — automated stages A–F, physical procedures, V1 vs V2 comparison template

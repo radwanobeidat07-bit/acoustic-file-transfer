@@ -1,4 +1,4 @@
-# Architecture (V2)
+# Architecture (V2 base; V3 session layer at the end)
 
 ```
 SENDER (main thread)                                         RECEIVER (decoder Web Worker)
@@ -110,3 +110,35 @@ No external code was copied; all DSP is implemented in this repository and valid
 the tests. Existing acoustic modems (ggwave, Quiet, minimodem) were not consulted or
 benchmarked in this development session; their published figures are not comparable to
 these simulations.
+
+
+---
+
+## V3 additions
+
+| Path | Responsibility |
+|---|---|
+| `src/protocol/session/control.ts` | control message codec, capabilities, channel reports, SACK bitmaps |
+| `src/protocol/session/links.ts` | control-channel and probe configurations, burst → channel report |
+| `src/protocol/session/air.ts` | `SessionIO` interface; rendering control messages, probes and data windows |
+| `src/protocol/session/senderSession.ts` | sender state machine (driver): connect, calibrate, windows, ARQ, recovery, completion |
+| `src/protocol/session/receiverSession.ts` | receiver state machine (responder) |
+| `src/protocol/adaptive/linkController.ts` | deterministic link adaptation (thresholds, bit loading, code rate, fallback ladder) |
+| `src/workers/decoder.worker.ts` | hosts the engine **and** the session; asks the main thread to play audio |
+| `src/audio/waveformPlayer.ts` | plays session audio (48 kHz context or resampled) and reports completion |
+| `src/components/V3SendPanel.tsx`, `V3ReceivePanel.tsx` | default user interface |
+| `tests/sim.ts` | bidirectional acoustic simulator (rendered audio both ways, self-echo, faults) |
+| `tools/v3-e2e.mjs` | real-time test of the two built worker bundles |
+
+Data flow on each device:
+
+```
+mic → AudioWorklet → worker: ReceiverEngine ──control frames──► session ──► LinkController
+                                    │                               │
+                                    └─burst measurements────────────┘
+                                                                   │ render (48 kHz)
+main thread: WaveformPlayer ◄────────── 'transmit' / 'tx-done' ────┘ → speaker
+```
+
+The physical layers stay unaware of sessions; the session layer is unaware of React; the
+same session code runs in the browser worker and in the test simulator.

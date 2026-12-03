@@ -43,7 +43,23 @@ export interface CustomOfdmSettings {
 
 export type ListenMode = 'auto' | number;
 
+/** Manual physical-layer override for V3 sessions (advanced engineering control). */
+export type V3Manual = 'adaptive' | 'v1-standard' | 'v1-robust' | 'v2-qpsk' | 'v2-16qam';
+
+export interface V3Settings {
+  preference: 'auto' | 'reliability' | 'speed';
+  manual: V3Manual;
+  /** Allow the controller to change configuration during a transfer. */
+  adaptive: boolean;
+  experimental256: boolean;
+  probe: 'auto' | 'always' | 'never';
+  turnaroundMs: number;
+}
+
 export interface AppSettings {
+  /** 'v3' = bidirectional adaptive sessions (default); 'legacy' = V1/V2 one-way tools. */
+  engine: 'v3' | 'legacy';
+  v3: V3Settings;
   /** Profile used for sending. */
   profileId: number;
   /** What the receiver listens for: every profile ('auto') or one profile id. */
@@ -67,6 +83,8 @@ export interface AppSettings {
 const std = getMfskProfile(DEFAULT_PROFILE_ID)!.modem;
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  engine: 'v3',
+  v3: { preference: 'auto', manual: 'adaptive', adaptive: true, experimental256: false, probe: 'auto', turnaroundMs: 250 },
   profileId: DEFAULT_PROFILE_ID,
   receiveMode: 'auto',
   custom: {
@@ -114,7 +132,10 @@ export function loadSettings(): AppSettings {
       ...parsed,
       custom: { ...DEFAULT_SETTINGS.custom, ...(parsed.custom ?? {}) },
       customOfdm: { ...DEFAULT_SETTINGS.customOfdm, ...(parsed.customOfdm ?? {}) },
+      v3: { ...DEFAULT_SETTINGS.v3, ...(parsed.v3 ?? {}) },
     };
+    // Settings saved by V1/V2 builds have no engine field: start V3 users on V3.
+    if (parsed.engine !== 'v3' && parsed.engine !== 'legacy') merged.engine = 'v3';
     if (merged.profileId !== CUSTOM_PROFILE_ID && merged.profileId !== CUSTOM_OFDM_PROFILE_ID && !getProfile(merged.profileId)) merged.profileId = DEFAULT_PROFILE_ID;
     return merged;
   } catch {
@@ -236,4 +257,24 @@ export function renderOptions(s: AppSettings): RenderOptions {
 
 export function maxFileSize(s: AppSettings): number {
   return Math.max(1, Math.round(s.maxFileSizeKiB * 1024));
+}
+
+/** Translate the manual override into a fixed session configuration (undefined = adaptive). */
+export function v3FixedConfig(m: V3Manual): import('./protocol/adaptive/linkController').TxConfig | undefined {
+  switch (m) {
+    case 'v1-standard':
+      return { kind: 'mfsk', profileId: 2, epoch: 0, label: 'V1 MFSK Standard (manual)', infoRate: 400 };
+    case 'v1-robust':
+      return { kind: 'mfsk', profileId: 1, epoch: 0, label: 'V1 MFSK Robust (manual)', infoRate: 200 };
+    case 'v2-qpsk': {
+      const p = OFDM_PROFILES[0];
+      return { kind: 'ofdm', params: p.ofdm, framesPerBurst: p.framesPerBurst, epoch: 0, label: 'V2 OFDM-QPSK r1/2 (manual)', infoRate: 7350 };
+    }
+    case 'v2-16qam': {
+      const p = OFDM_PROFILES[1];
+      return { kind: 'ofdm', params: p.ofdm, framesPerBurst: p.framesPerBurst, epoch: 0, label: 'V2 OFDM-16QAM r1/2 (manual)', infoRate: 14700 };
+    }
+    default:
+      return undefined;
+  }
 }

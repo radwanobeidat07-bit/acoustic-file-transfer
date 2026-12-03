@@ -276,7 +276,7 @@ export function ReceivePanel({ settings, onBusy }: { settings: AppSettings; onBu
   );
 }
 
-function ReceivedFileCard({ file }: { file: ReceivedFile & { url: string } }) {
+export function ReceivedFileCard({ file }: { file: ReceivedFile & { url: string } }) {
   // Inert previews open immediately; PDFs (browser viewer) wait for an explicit click.
   const [open, setOpen] = useState(() => classify(file.bytes).kind !== 'pdf');
   return (
@@ -294,7 +294,7 @@ function ReceivedFileCard({ file }: { file: ReceivedFile & { url: string } }) {
   );
 }
 
-function Diagnostics({ snap, logs, analyser, tones }: { snap: EngineSnapshot | null; logs: LogEntry[]; analyser: AnalyserNode | null; tones: number[] }) {
+export function Diagnostics({ snap, logs, analyser, tones }: { snap: EngineSnapshot | null; logs: LogEntry[]; analyser: AnalyserNode | null; tones: number[] }) {
   const logRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = logRef.current;
