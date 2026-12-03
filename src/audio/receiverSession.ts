@@ -1,0 +1,225 @@
+import type { LinkProfile } from '../modem/profiles';
+import type { EngineSnapshot, LogEntry } from '../transfer/engine';
+import type { FromWorker, ToWorker } from '../workers/messages';
+import { acquireWakeLock, createAudioContext, describeMediaError } from './environment';
+import { decodeWav } from './wav';
+
+export interface ReceivedFile {
+  transferId: number;
+  name: string;
+  mime: string;
+  sha256: string;
+  bytes: Uint8Array;
+}
+
+export interface SessionCallbacks {
+  onSnapshot(s: EngineSnapshot): void;
+  onLogs(entries: LogEntry[]): void;
+  onFile(f: ReceivedFile): void;
+  onError(message: string): void;
+}
+
+export interface MicInfo {
+  sampleRate: number;
+  label: string;
+  /** Settings actually applied by the browser (may ignore our requests). */
+  applied: { echoCancellation?: boolean | string; noiseSuppression?: boolean; autoGainControl?: boolean; sampleRate?: number; channelCount?: number };
+  supported: { echoCancellation?: boolean; noiseSuppression?: boolean; autoGainControl?: boolean };
+}
+
+export interface DecoderConfig {
+  profile: LinkProfile;
+  maxFileSize: number;
+  detectionThreshold: number;
+}
+
+function spawnWorker(cb: SessionCallbacks): Worker {
+  const worker = new Worker(new URL('../workers/decoder.worker.ts', import.meta.url), { type: 'module' });
+  worker.onmessage = (ev: MessageEvent<FromWorker>) => {
+    const m = ev.data;
+    if (m.type === 'snapshot') cb.onSnapshot(m.snapshot);
+    else if (m.type === 'logs') cb.onLogs(m.entries);
+    else if (m.type === 'file') cb.onFile(m);
+    else if (m.type === 'error') cb.onError(m.message);
+  };
+  worker.onerror = (e) => cb.onError(`Decoder worker failed: ${e.message}`);
+  return worker;
+}
+
+function send(worker: Worker, msg: ToWorker, transfer: Transferable[] = []): void {
+  worker.postMessage(msg, transfer);
+}
+
+/**
+ * Live microphone receive session. The capture AudioWorklet posts raw sample blocks
+ * straight to the decoder worker over a MessageChannel; the main thread only renders UI.
+ * The worker (and therefore every packet received so far) survives stop/start of the
+ * microphone, so a sender can repeat the transmission and the receiver accumulates.
+ */
+export class MicReceiver {
+  private worker: Worker | null = null;
+  private workerKey = '';
+  private ctx: AudioContext | null = null;
+  private stream: MediaStream | null = null;
+  private node: AudioWorkletNode | null = null;
+  private wakeLock: { release(): Promise<void> } | null = null;
+  analyser: AnalyserNode | null = null;
+
+  constructor(private readonly cb: SessionCallbacks) {}
+
+  get listening(): boolean {
+    return !!this.ctx;
+  }
+
+  async start(cfg: DecoderConfig): Promise<MicInfo> {
+    if (this.ctx) throw new Error('already listening');
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
+        video: false,
+      });
+    } catch (e) {
+      throw new Error(describeMediaError(e));
+    }
+    const track = stream.getAudioTracks()[0];
+    const settings = track.getSettings();
+    let ctx: AudioContext;
+    let source: MediaStreamAudioSourceNode;
+    try {
+      ctx = createAudioContext({ latencyHint: 'interactive' });
+      source = ctx.createMediaStreamSource(stream);
+    } catch {
+      // Firefox requires the context rate to match the device rate.
+      ctx = createAudioContext({ sampleRate: settings.sampleRate });
+      source = ctx.createMediaStreamSource(stream);
+    }
+    try {
+      await ctx.resume();
+      await ctx.audioWorklet.addModule(new URL('capture-worklet.js', document.baseURI).href);
+    } catch (e) {
+      stream.getTracks().forEach((t) => t.stop());
+      void ctx.close();
+      throw new Error(`Could not start audio processing: ${(e as Error).message}`);
+    }
+
+    const key = `${JSON.stringify(cfg)}@${ctx.sampleRate}`;
+    if (!this.worker || key !== this.workerKey) {
+      this.worker?.terminate();
+      this.worker = spawnWorker(this.cb);
+      this.workerKey = key;
+      send(this.worker, { type: 'init', ...cfg, sampleRate: ctx.sampleRate });
+    }
+
+    const node = new AudioWorkletNode(ctx, 'afx-capture', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      channelCount: 1,
+      channelCountMode: 'explicit',
+      channelInterpretation: 'speakers',
+    });
+    const channel = new MessageChannel();
+    node.port.postMessage({ type: 'port', port: channel.port1 }, [channel.port1]);
+    send(this.worker, { type: 'port', port: channel.port2 }, [channel.port2]);
+    source.connect(node);
+    // Keep the worklet pulled by the graph without making any sound.
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    node.connect(mute).connect(ctx.destination);
+
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 4096;
+    analyser.smoothingTimeConstant = 0.5;
+    source.connect(analyser);
+
+    this.ctx = ctx;
+    this.stream = stream;
+    this.node = node;
+    this.analyser = analyser;
+    this.wakeLock = await acquireWakeLock();
+    track.addEventListener('ended', () => this.cb.onError('The microphone was disconnected.'));
+
+    const caps = (track.getCapabilities?.() ?? {}) as MediaTrackCapabilities;
+    const capBool = (v: unknown) => (Array.isArray(v) ? v.includes(false) : undefined);
+    return {
+      sampleRate: ctx.sampleRate,
+      label: track.label || 'default microphone',
+      applied: {
+        echoCancellation: settings.echoCancellation,
+        noiseSuppression: settings.noiseSuppression,
+        autoGainControl: settings.autoGainControl,
+        sampleRate: settings.sampleRate,
+        channelCount: settings.channelCount,
+      },
+      supported: {
+        echoCancellation: capBool(caps.echoCancellation),
+        noiseSuppression: capBool(caps.noiseSuppression),
+        autoGainControl: capBool(caps.autoGainControl),
+      },
+    };
+  }
+
+  stop(): void {
+    this.node?.disconnect();
+    this.stream?.getTracks().forEach((t) => t.stop());
+    void this.ctx?.close();
+    void this.wakeLock?.release();
+    this.node = null;
+    this.stream = null;
+    this.ctx = null;
+    this.analyser = null;
+    this.wakeLock = null;
+  }
+
+  /** Discard all received state. */
+  reset(): void {
+    this.stop();
+    this.worker?.terminate();
+    this.worker = null;
+    this.workerKey = '';
+  }
+}
+
+/** Decode a recorded WAV (or any format the browser can decode) offline in a dedicated worker. */
+export async function decodeRecording(file: File, cfg: DecoderConfig, cb: SessionCallbacks): Promise<void> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let samples: Float32Array;
+  let sampleRate: number;
+  try {
+    const wav = decodeWav(bytes);
+    samples = wav.samples;
+    sampleRate = wav.sampleRate;
+  } catch (wavErr) {
+    // Not a PCM WAV we understand: let the browser decode it (e.g. .m4a from a phone recorder).
+    try {
+      const ctx = createAudioContext();
+      const buf = await ctx.decodeAudioData(bytes.buffer.slice(0));
+      void ctx.close();
+      sampleRate = buf.sampleRate;
+      samples = new Float32Array(buf.length);
+      for (let c = 0; c < buf.numberOfChannels; c++) {
+        const ch = buf.getChannelData(c);
+        for (let i = 0; i < ch.length; i++) samples[i] += ch[i] / buf.numberOfChannels;
+      }
+    } catch {
+      throw new Error(`Could not read recording: ${(wavErr as Error).message}`);
+    }
+  }
+  const worker = spawnWorker(cb);
+  await new Promise<void>((resolve) => {
+    const prev = worker.onmessage;
+    worker.onmessage = (ev: MessageEvent<FromWorker>) => {
+      prev?.call(worker, ev);
+      if (ev.data.type === 'flushed') resolve();
+    };
+    send(worker, { type: 'init', ...cfg, sampleRate });
+    const block = 1 << 16;
+    for (let o = 0; o < samples.length; o += block) {
+      const chunk = samples.slice(o, o + block);
+      send(worker, { type: 'samples', samples: chunk }, [chunk.buffer]);
+    }
+    send(worker, { type: 'flush' });
+  });
+  worker.terminate();
+}

@@ -1,0 +1,10 @@
+{
+  "name": "Acoustic File Transfer",
+  "short_name": "AcousticFT",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#1f2933",
+  "icons": []
+}
