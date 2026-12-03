@@ -147,3 +147,9 @@ calibration) 1.3 s without probe, 2.0 s with.
 - **Control channel:** the OFDM control link decoded 8/12 messages in the room model vs
   12/12 for V1 MFSK; it is ~3.5× faster (0.64 s vs 2.2 s). Fallback to MFSK after failed
   attempts covers this, at the cost of time.
+
+---
+
+# V3.1 and the permanent cross-version benchmark
+
+See [V3.1.md §3b](V3.1.md) for the summary and [benchmark-compare-results.md](benchmark-compare-results.md) for every cell (`npm run bench:compare`, simulation only).
