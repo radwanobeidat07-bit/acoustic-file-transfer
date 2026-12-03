@@ -1,4 +1,9 @@
-# Acoustic File Transfer — V3
+# Acoustic File Transfer — V3.1
+
+> **V3.1**: small files start immediately (no handshake) and are confirmed in one acoustic
+> round trip — 50 B in 1.3 s instead of 3.4 s in simulation; a three-position
+> **Speed / Automatic / Reliability** slider; permanent cross-version benchmark
+> (`npm run bench:compare`). Details: [docs/V3.1.md](docs/V3.1.md). Physical V3.1 tests: pending.
 
 Transfer arbitrary files between two independent devices **using only sound** — speakers
 and microphones, no network, Bluetooth or server. V3 makes it automatic:
@@ -15,8 +20,8 @@ and microphones, no network, Bluetooth or server. V3 makes it automatic:
 - **V1 (MFSK) and V2 (OFDM) are preserved**: the V3 receiver decodes legacy transmissions,
   and the old one-way tools remain under *Advanced engineering settings*.
 
-The user chooses only a file and a preference: **Automatic**, **Maximum reliability** or
-**Maximum speed**.
+The user chooses only a file and, optionally, a preference on the slider: **Speed**,
+**Automatic** (default) or **Reliability**.
 
 > **Validation status.** All automated tests pass, including bidirectional sessions over
 > simulated audio (noise, room echo, clock drift, interference, lost feedback, interruption
@@ -114,6 +119,7 @@ transfers. Compression gains are reported separately and never counted as modem 
 
 ## Documentation
 
+- [docs/V3.1.md](docs/V3.1.md) — V3.1 regression analysis, strategies, preference, results
 - [docs/V3.md](docs/V3.md) — V3 session protocol, control channel, adaptation, ARQ, compatibility matrix, security, status
 - [docs/PROTOCOL.md](docs/PROTOCOL.md) — V1 wire format and V2 additions (burst structure, header, META2)
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — modules, auto-detection, design decisions with evidence

@@ -14,6 +14,8 @@ export interface SessionCallbacks {
   onError(message: string): void;
   /** V3 session snapshots (sender or receiver role). */
   onSession?(m: Extract<FromWorker, { type: 'session' }>): void;
+  /** The session asked to play something (instrumentation: start-up latency). */
+  onTransmit?(): void;
 }
 
 export interface MicInfo {
@@ -37,7 +39,10 @@ function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Fl
   const worker = new Worker(new URL('../workers/decoder.worker.ts', import.meta.url), { type: 'module' });
   worker.onmessage = (ev: MessageEvent<FromWorker>) => {
     const m = ev.data;
-    if (m.type === 'transmit') onTransmit?.(m.id, m.samples);
+    if (m.type === 'transmit') {
+      cb.onTransmit?.();
+      onTransmit?.(m.id, m.samples);
+    }
     else if (m.type === 'session') cb.onSession?.(m);
     else if (m.type === 'snapshot') cb.onSnapshot(m.snapshot);
     else if (m.type === 'logs') cb.onLogs(m.entries);

@@ -7,7 +7,7 @@
 import { MfskModulator } from '../../modem/mfskModulator';
 import { OfdmModulator } from '../../modem/ofdm/ofdmModulator';
 import { OFDM_RATE } from '../../modem/ofdm/params';
-import { getMfskProfile } from '../../modem/profiles';
+import { getMfskProfile, rawBitrate } from '../../modem/profiles';
 import { FrameType, PROTOCOL_VERSION } from '../frame';
 import { FrameCodec } from '../frameCodec';
 import type { TxConfig } from '../adaptive/linkController';
@@ -79,10 +79,24 @@ export function renderProbe(transferId: number, seq: number, maxHz: number, ampl
 
 /**
  * Render a data window in the given configuration: OFDM bursts of up to
- * framesPerBurst equal-length frames (the POLL rides in the last burst), or MFSK frames
- * followed by an MFSK POLL.
+ * framesPerBurst frames (the POLL rides in the last burst, so the receiver only replies
+ * once the whole window has been heard), or MFSK frames followed by an MFSK POLL.
+ *
+ * Burst packing ('optimal', V3.1): frames of different lengths share a burst (they are
+ * zero-padded to the burst's slot size). The partition minimises total air time —
+ * every extra burst costs a bootstrap (~0.3 s), every padded slot costs symbols.
+ * 'equal' reproduces V3.0, which started a new burst whenever the frame length
+ * changed (a 50-byte file took three bursts: META, DATA, POLL).
  */
-export function renderDataWindow(cfg: TxConfig, plan: TransmissionPlan, frames: PlannedFrame[], poll: ControlEnvelope, pollSeq: number, amplitude: number): Float32Array {
+export function renderDataWindow(
+  cfg: TxConfig,
+  plan: TransmissionPlan,
+  frames: PlannedFrame[],
+  poll: ControlEnvelope,
+  pollSeq: number,
+  amplitude: number,
+  packing: 'optimal' | 'equal' = 'optimal',
+): Float32Array {
   const parts: Float32Array[] = [];
   if (cfg.kind === 'mfsk') {
     const p = getMfskProfile(cfg.profileId)!;
@@ -94,13 +108,20 @@ export function renderDataWindow(cfg: TxConfig, plan: TransmissionPlan, frames: 
   const mod = new OfdmModulator(cfg.params, { amplitude });
   const fec = plan.codec.fec;
   const pollBytes = controlFrameBytes(plan.codec, plan.transferId, pollSeq, poll);
-  // Group consecutive frames of equal on-air length into bursts.
+  const encoded = frames.map((f) => plan.encode(f));
+  const groups = packing === 'equal' ? packEqual(encoded, cfg.framesPerBurst) : packOptimal(encoded, pollBytes.length, cfg.framesPerBurst, mod);
+  groups[groups.length - 1].push(pollBytes);
+  for (const g of groups) parts.push(mod.renderBurst(g, fec), gap());
+  return concat(parts);
+}
+
+/** V3.0 grouping: consecutive frames of equal length; POLL appended to the last burst if room. */
+function packEqual(encoded: Uint8Array[], fpb: number): Uint8Array[][] {
   const groups: Uint8Array[][] = [];
   let cur: Uint8Array[] = [];
   let curLen = -1;
-  for (const f of frames) {
-    const b = plan.encode(f);
-    if (cur.length && (b.length !== curLen || cur.length >= cfg.framesPerBurst)) {
+  for (const b of encoded) {
+    if (cur.length && (b.length !== curLen || cur.length >= fpb)) {
       groups.push(cur);
       cur = [];
     }
@@ -108,10 +129,61 @@ export function renderDataWindow(cfg: TxConfig, plan: TransmissionPlan, frames: 
     curLen = b.length;
   }
   if (cur.length) groups.push(cur);
-  if (!groups.length || groups[groups.length - 1].length >= Math.min(64, cfg.framesPerBurst + 1)) groups.push([]);
-  groups[groups.length - 1].push(pollBytes);
-  for (const g of groups) parts.push(mod.renderBurst(g, fec), gap());
-  return concat(parts);
+  if (!groups.length || groups[groups.length - 1].length >= Math.min(64, fpb + 1)) groups.push([]);
+  return groups;
+}
+
+/**
+ * Air-time-optimal partition of the frames (sorted by length, longest first) into
+ * bursts of ≤ fpb frames; the last burst additionally carries the POLL. Exact dynamic
+ * programme over contiguous runs of the sorted list (O(n · fpb)).
+ */
+function packOptimal(encoded: Uint8Array[], pollLen: number, fpb: number, mod: OfdmModulator): Uint8Array[][] {
+  const order = encoded.map((b, i) => ({ b, i })).sort((x, y) => y.b.length - x.b.length);
+  const { groups } = partition(order.map((o) => o.b.length), pollLen, fpb, mod);
+  return groups.length ? groups.map((g) => g.map((k) => order[k].b)) : [[]];
+}
+
+/** Partition sorted (descending) frame lengths into bursts; returns index groups and total samples. */
+function partition(lens: number[], pollLen: number, fpb: number, mod: OfdmModulator): { groups: number[][]; samples: number } {
+  const n = lens.length;
+  const cap = Math.max(1, Math.min(63, fpb));
+  const gapSamples = Math.round((UNIT_GAP_MS / 1000) * SESSION_RATE);
+  const cost = (j: number, i: number, withPoll: boolean) => {
+    const count = i - j + (withPoll ? 1 : 0);
+    const slot = Math.max(16, j < i ? lens[j] : 0, withPoll ? pollLen : 0);
+    return mod.burstSampleCount(count * slot) + gapSamples;
+  };
+  if (n === 0) return { groups: [], samples: cost(0, 0, true) };
+  const best = new Float64Array(n + 1).fill(Infinity);
+  const from = new Int32Array(n + 1);
+  best[0] = 0;
+  for (let i = 1; i <= n; i++) {
+    for (let j = Math.max(0, i - cap); j < i; j++) {
+      const c = best[j] + cost(j, i, i === n);
+      if (c < best[i]) {
+        best[i] = c;
+        from[i] = j;
+      }
+    }
+  }
+  const groups: number[][] = [];
+  for (let i = n; i > 0; i = from[i]) groups.unshift(Array.from({ length: i - from[i] }, (_, k) => from[i] + k));
+  return { groups, samples: best[n] };
+}
+
+/** Air time (ms) of a data window with the given encoded frame lengths, without rendering it. */
+export function dataWindowAirtimeMs(cfg: TxConfig, frameLens: number[], pollLen = 60): number {
+  if (cfg.kind === 'mfsk') {
+    const p = getMfskProfile(cfg.profileId)!;
+    // MFSK: every frame is rendered on its own (preamble + sync + bytes): approximate
+    // with the profile's raw rate plus a fixed per-frame preamble/gap allowance.
+    const bytes = frameLens.reduce((a, b) => a + b, 0) + pollLen;
+    return ((bytes * 8) / rawBitrate(p.modem) + 0.25 * (frameLens.length + 1)) * 1000;
+  }
+  const mod = new OfdmModulator(cfg.params, { amplitude: 0.5 });
+  const lens = [...frameLens].sort((x, y) => y - x);
+  return (partition(lens, pollLen, cfg.framesPerBurst, mod).samples / SESSION_RATE) * 1000;
 }
 
 /** Expected air time (ms) of a control reply on a link (for timeouts). */

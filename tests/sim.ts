@@ -9,6 +9,7 @@
  */
 import { PROFILES } from '../src/modem/profiles';
 import type { Preference, TxConfig } from '../src/protocol/adaptive/linkController';
+import type { LinkCache, StrategyChoice } from '../src/protocol/adaptive/strategy';
 import type { SessionIO } from '../src/protocol/session/air';
 import { localCapabilities, V3_PROFILE } from '../src/protocol/session/links';
 import { ReceiverSession } from '../src/protocol/session/receiverSession';
@@ -43,6 +44,8 @@ export interface SimOptions {
   noiseReceiver?: number;
   selfEcho?: number;
   outputLatencyMs?: number;
+  /** Extra delay before a transmission reaches the *other* device's decoder (mic + processing). */
+  inputLatencyMs?: number;
   seed?: number;
   /** Fault injection: return true to silently drop endpoint a's/b's n-th transmission (nothing reaches the other side). */
   dropTx?: (who: 'a' | 'b', n: number) => boolean;
@@ -88,7 +91,7 @@ export class AcousticSim {
         me.busyUntil = start + samples.length;
         const n = this.txCount[self]++;
         if (this.o.dropTx?.(self, n)) this.dropped++;
-        else other.segments.push({ start, samples: channel(samples, start / SR) });
+        else other.segments.push({ start: start + Math.round(((this.o.inputLatencyMs ?? 0) / 1000) * SR), samples: channel(samples, start / SR) });
         if ((this.o.selfEcho ?? 0.4) > 0) me.segments.push({ start, samples: samples.map((v) => v * (this.o.selfEcho ?? 0.4)) });
         return new Promise<void>((resolve) => this.txWaiters.push({ end: start + samples.length, resolve }));
       },
@@ -140,6 +143,12 @@ export interface SessionPairOptions extends SimOptions {
   experimental256?: boolean;
   receiverRate?: number;
   maxPollRetries?: number;
+  strategy?: StrategyChoice;
+  cache?: LinkCache | null;
+  timing?: 'v3.1' | 'v3.0';
+  /** Receiver session timing (defaults to `timing`): e.g. a V3.0 sender talking to a V3.1 receiver. */
+  receiverTiming?: 'v3.1' | 'v3.0';
+  turnaroundMs?: number;
 }
 
 export interface SessionPair {
@@ -161,6 +170,7 @@ export async function sessionPair(o: SessionPairOptions): Promise<SessionPair> {
   let receiver: ReceiverSession | null = null;
   const txEngine = new ReceiverEngine({ profiles: PROFILES, sampleRate: SR, maxFileSize: 1 << 20, acceptData: false }, (e) => {
     if (e.kind === 'control') sender?.handleControl(e.frame, e.origin);
+    else if (e.kind === 'sync') sender?.handleSync(e.link);
   });
   const rxEngine = new ReceiverEngine({ profiles: PROFILES, sampleRate: SR, maxFileSize: 1 << 20 }, (e) => {
     if (e.kind === 'control') receiver?.handleControl(e.frame, e.origin);
@@ -168,7 +178,7 @@ export async function sessionPair(o: SessionPairOptions): Promise<SessionPair> {
     else if (e.kind === 'receiver') receiver?.handleReceiverEvent(e.event);
   });
   const sim = new AcousticSim(txEngine, rxEngine, o);
-  receiver = new ReceiverSession({ io: sim.io('b'), receiver: rxEngine.receiver, caps });
+  receiver = new ReceiverSession({ io: sim.io('b'), receiver: rxEngine.receiver, caps, timing: o.receiverTiming ?? o.timing, turnaroundMs: o.turnaroundMs });
   sender = new SenderSession({
     io: sim.io('a'),
     plan,
@@ -179,7 +189,14 @@ export async function sessionPair(o: SessionPairOptions): Promise<SessionPair> {
     probe: o.probe,
     experimental256: o.experimental256,
     maxPollRetries: o.maxPollRetries,
+    strategy: o.strategy,
+    cache: o.cache,
+    timing: o.timing,
+    turnaroundMs: o.turnaroundMs,
+    // Like the browser worker: the sender decodes MFSK only while the session needs it.
+    onUpdate: () => txEngine.setMfskEnabled(sender?.listensForMfsk ?? true),
   });
+  txEngine.setMfskEnabled(sender.listensForMfsk);
   return { sim, sender, receiver, rxEngine, plan };
 }
 

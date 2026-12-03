@@ -108,6 +108,8 @@ export type EngineEvent =
   | { kind: 'receiver'; event: ReceiverEvent }
   /** A CONTROL frame (V3 session message) decoded and integrity-checked. */
   | { kind: 'control'; frame: Frame; origin: FrameOrigin }
+  /** A preamble was detected and the decoder is acquiring a frame/burst (something is arriving). */
+  | { kind: 'sync'; link: 'ofdm' | 'mfsk' }
   /** An OFDM burst was demodulated (whatever its frames' fate) — link measurement. */
   | { kind: 'burst'; info: OfdmBurstInfo; header: BurstHeader; framesOk: number; framesBad: number; transferIds: number[] };
 
@@ -138,6 +140,7 @@ export class ReceiverEngine {
   private samples = 0;
   private cpuMs = 0;
   private cpuSamples = 0;
+  private mfskOn = true;
   readonly listeningFor: string[];
 
   constructor(
@@ -150,22 +153,7 @@ export class ReceiverEngine {
       if (p.kind !== 'mfsk') continue;
       const codec = new FrameCodec(p.fec);
       const ch: MfskChannel = { profile: p, codec, demod: null as unknown as MfskDemodulator };
-      ch.demod = new MfskDemodulator(
-        p.modem,
-        options.sampleRate,
-        {
-          frameLength: (bytes, count) => codec.expectedLength(bytes, count),
-          frame: (bytes, info) => this.onMfskFrame(ch, bytes, info),
-          locked: () => {
-            this.stats.preambles++;
-          },
-          abandoned: (info) => {
-            this.stats.abandoned++;
-            if (info.preambleScore > 0.7) this.log('warn', `${p.name}: preamble (score ${info.preambleScore.toFixed(2)}) but header failed — weak or distorted signal?`);
-          },
-        },
-        { detectionThreshold: options.detectionThreshold, maxFrameBytes: codec.frameSize(1024) },
-      );
+      ch.demod = this.makeMfskDemod(ch);
       this.mfsk.push(ch);
     }
     if (profiles.some((p) => p.kind === 'ofdm')) {
@@ -175,6 +163,7 @@ export class ReceiverEngine {
           burst: (payload, header, info) => this.onOfdmBurst(payload, header, info),
           locked: () => {
             this.stats.preambles++;
+            this.onEvent({ kind: 'sync', link: 'ofdm' });
           },
           abandoned: (info) => {
             this.stats.abandoned++;
@@ -184,6 +173,42 @@ export class ReceiverEngine {
       };
     }
     this.listeningFor = [...this.mfsk.map((c) => c.profile.name), ...(this.ofdm ? ['V2 · OFDM (any configuration, read from each burst header)'] : [])];
+  }
+
+  private makeMfskDemod(ch: MfskChannel): MfskDemodulator {
+    const p = ch.profile;
+    const codec = ch.codec;
+    return new MfskDemodulator(
+      p.modem,
+      this.options.sampleRate,
+      {
+        frameLength: (bytes, count) => codec.expectedLength(bytes, count),
+        frame: (bytes, info) => this.onMfskFrame(ch, bytes, info),
+        locked: () => {
+          this.stats.preambles++;
+          this.onEvent({ kind: 'sync', link: 'mfsk' });
+        },
+        abandoned: (info) => {
+          this.stats.abandoned++;
+          if (info.preambleScore > 0.7) this.log('warn', `${p.name}: preamble (score ${info.preambleScore.toFixed(2)}) but header failed — weak or distorted signal?`);
+        },
+      },
+      { detectionThreshold: this.options.detectionThreshold, maxFrameBytes: codec.frameSize(1024) },
+    );
+  }
+
+  /**
+   * Enable/disable the MFSK detectors (V3.1 sender: only needed while the session uses
+   * an MFSK control link — they dominate decoder CPU). Re-enabling starts them fresh.
+   */
+  setMfskEnabled(on: boolean): void {
+    if (on === this.mfskOn) return;
+    this.mfskOn = on;
+    if (on) for (const ch of this.mfsk) ch.demod = this.makeMfskDemod(ch);
+  }
+
+  get mfskEnabled(): boolean {
+    return this.mfskOn;
   }
 
   private time(sample: number): number {
@@ -207,7 +232,7 @@ export class ReceiverEngine {
     this.count += x.length;
     this.peak = pk;
     const t0 = performance.now();
-    for (const ch of this.mfsk) ch.demod.push(x);
+    if (this.mfskOn) for (const ch of this.mfsk) ch.demod.push(x);
     if (this.ofdm) this.ofdm.demod.push(this.ofdm.resampler.push(x));
     this.cpuMs += performance.now() - t0;
     this.cpuSamples += x.length;

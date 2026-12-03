@@ -32,7 +32,19 @@ export interface ReceiverSessionOptions {
   caps: Capabilities;
   turnaroundMs?: number;
   amplitude?: number;
+  /** 'v3.0' reproduces the original timing (1.5 s probe grace, no pre-join statistics, full ACK only). */
+  timing?: 'v3.1' | 'v3.0';
   onUpdate?: () => void;
+}
+
+/** Statistics gathered for a transfer before its POLL/HELLO made us join it (V3.1 fast/light starts). */
+interface PreJoin {
+  id: number;
+  ok: number;
+  bad: number;
+  bursts: number;
+  link: ChannelReport | null;
+  epoch: number;
 }
 
 export interface ReceiverSessionSnapshot {
@@ -69,13 +81,36 @@ export class ReceiverSession {
   private repliesSent = 0;
   private controlTxMs = 0;
   private busy = false;
+  private pre: PreJoin | null = null;
+  private readonly legacy: boolean;
   readonly log: SessionLogEntry[] = [];
   private readonly turnaround: number;
   private readonly amplitude: number;
 
   constructor(private readonly opts: ReceiverSessionOptions) {
-    this.turnaround = opts.turnaroundMs ?? 250;
+    // V3.1: 120 ms (the POLL is the last thing in a window, so the line is already quiet).
+    this.turnaround = opts.turnaroundMs ?? (opts.timing === 'v3.0' ? 250 : 120);
     this.amplitude = opts.amplitude ?? 0.7;
+    this.legacy = opts.timing === 'v3.0';
+  }
+
+  /** Join a transfer: adopt anything measured for it before the joining message arrived. */
+  private join(id: number): void {
+    this.resetCounters();
+    this.transferId = id;
+    if (this.pre && this.pre.id === id) {
+      this.okSince = this.pre.ok;
+      this.badSince = this.pre.bad;
+      this.burstsSince = this.pre.bursts;
+      this.lastLink = this.pre.link;
+      this.lastEpoch = this.pre.epoch;
+    }
+    this.pre = null;
+  }
+
+  private preJoin(id: number): PreJoin {
+    if (!this.pre || this.pre.id !== id) this.pre = { id, ok: 0, bad: 0, bursts: 0, link: null, epoch: 0 };
+    return this.pre;
   }
 
   private note(message: string): void {
@@ -114,8 +149,7 @@ export class ReceiverSession {
     switch (env.msg.type) {
       case ControlType.Hello: {
         this.lastAnswered.set(key, now);
-        if (this.transferId !== frame.transferId) this.resetCounters();
-        this.transferId = frame.transferId;
+        if (this.transferId !== frame.transferId) this.join(frame.transferId);
         this.replyLink = linkOf(origin);
         this.helloReport = origin.burst ? reportFromBurst(origin.burst) : null;
         this.probeReport = null;
@@ -124,7 +158,8 @@ export class ReceiverSession {
         if (body.probeMs > 0 && origin.kind === 'ofdm') {
           this.state = 'measuring';
           if (this.probeTimer !== null) this.opts.io.clearTimer(this.probeTimer);
-          this.probeTimer = this.opts.io.setTimer(body.probeMs + 1500, () => {
+          // The probe directly follows the HELLO; allow its air time plus decode latency.
+          this.probeTimer = this.opts.io.setTimer(body.probeMs + (this.legacy ? 1500 : 800), () => {
             this.probeTimer = null;
             this.note('Calibration probe not decoded — replying with the HELLO measurement only');
             this.replyHelloAck();
@@ -139,8 +174,7 @@ export class ReceiverSession {
         this.lastAnswered.set(key, now);
         if (this.transferId !== frame.transferId) {
           // We missed the HELLO (or the sender restarted): join the session.
-          this.resetCounters();
-          this.transferId = frame.transferId;
+          this.join(frame.transferId);
           this.note(`Joined session ${frame.transferId.toString(16)} from a POLL`);
         }
         this.replyLink = linkOf(origin);
@@ -159,7 +193,16 @@ export class ReceiverSession {
   }
 
   handleBurst(info: OfdmBurstInfo, transferIds: number[]): void {
-    if (this.transferId === null || !transferIds.includes(this.transferId)) return;
+    if (this.transferId === null || !transferIds.includes(this.transferId)) {
+      // Not (yet) our session: a V3.1 sender may be starting without a handshake.
+      if (!this.legacy && transferIds.length === 1 && this.state !== 'measuring') {
+        const p = this.preJoin(transferIds[0]);
+        p.bursts++;
+        p.link = reportFromBurst(info);
+        if (info.header.epoch !== undefined) p.epoch = info.header.epoch;
+      }
+      return;
+    }
     const report = reportFromBurst(info);
     if (this.state === 'measuring' && info.header.bitsPerCarrier === 1 && info.header.codeRate === 0) {
       this.probeReport = report;
@@ -177,7 +220,15 @@ export class ReceiverSession {
   }
 
   handleReceiverEvent(e: ReceiverEvent): void {
-    if (this.transferId === null || !('transferId' in e) || e.transferId !== this.transferId) return;
+    if (!('transferId' in e)) return;
+    if (this.transferId === null || e.transferId !== this.transferId) {
+      if (!this.legacy && e.transferId !== null && (e.kind === 'packet' || e.kind === 'meta' || e.kind === 'corrupt')) {
+        const p = this.preJoin(e.transferId);
+        if (e.kind === 'corrupt') p.bad++;
+        else p.ok++;
+      }
+      return;
+    }
     if (e.kind === 'packet' || e.kind === 'meta') this.okSince++;
     else if (e.kind === 'corrupt') this.badSince++;
     else if (e.kind === 'verified') {
@@ -226,7 +277,9 @@ export class ReceiverSession {
       return {
         direction: 'toSender',
         epoch: 0,
-        msg: { type: ControlType.HelloAck, body: { caps: this.opts.caps, received: info?.received ?? 0, helloReport: this.helloReport, probeReport: this.probeReport } },
+        // V3.1: when the probe was measured, its report supersedes the HELLO's (senders use
+        // probeReport ?? helloReport), so the HELLO report is omitted: ~17 bytes less air.
+        msg: { type: ControlType.HelloAck, body: { caps: this.opts.caps, received: info?.received ?? 0, helloReport: this.probeReport && !this.legacy ? null : this.helloReport, probeReport: this.probeReport } },
       };
     }, 'capabilities + channel report');
   }
@@ -237,6 +290,11 @@ export class ReceiverSession {
       await this.opts.receiver.idle(); // finish any pending SHA-256 verification first
       const rx = this.opts.receiver;
       const info = rx.transferInfo(id);
+      if (info?.status === 'verified' && info.meta && poll.compactDone && !this.legacy) {
+        // V3.1 compact completion: 14 bytes instead of ~50 (≈0.1 s less air time).
+        this.resetCounters();
+        return { direction: 'toSender', epoch: this.lastEpoch, msg: { type: ControlType.Done, body: { inReplyTo: pollSeq & 0xffff, shaPrefix: info.meta.sha256.slice(0, 8) } } };
+      }
       let status: number = AckStatus.Receiving;
       if (info?.status === 'verified') status = AckStatus.Complete;
       else if (!info?.meta) status = AckStatus.NeedMeta;

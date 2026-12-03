@@ -44,7 +44,9 @@ interface PrefRules {
 }
 
 const PREFS: Record<Preference, PrefRules> = {
-  reliability: { margin: 6, maxBits: 2, rates: [1], framesPerBurst: 4 },
+  // V3.1: Reliability keeps the 6 dB margin but no longer caps clean channels at QPSK ½
+  // (V3.0 made a clean 10 KiB transfer slower than V2 one-way); the margin does the work.
+  reliability: { margin: 6, maxBits: 4, rates: [1, 2], framesPerBurst: 4 },
   auto: { margin: 3, maxBits: 4, rates: [1, 2, 3], framesPerBurst: 8 },
   speed: { margin: 1.5, maxBits: 6, rates: [1, 2, 3, 4], framesPerBurst: 8 },
 };
@@ -133,6 +135,18 @@ export class LinkController {
     const cfg = this.choose();
     this.current = cfg;
     this.log(`Initial configuration: ${cfg.label} (${Math.round(cfg.infoRate)} bit/s after coding)${report ? '' : ' — no channel report, conservative default'}`);
+    return cfg;
+  }
+
+  /**
+   * V3.1 handshake-free start: begin with a known configuration (predefined or reused
+   * from a recent session) and no channel report; the first ACK's report, measured on
+   * the data bursts themselves, then drives adaptation.
+   */
+  startFrom(cfg: TxConfig, why: string): TxConfig {
+    if (this.opts.fixed) return this.initial(null);
+    this.current = cfg;
+    this.log(`Initial configuration: ${cfg.label} (${Math.round(cfg.infoRate)} bit/s after coding) — ${why}`);
     return cfg;
   }
 

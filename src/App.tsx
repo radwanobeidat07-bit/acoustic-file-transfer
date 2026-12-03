@@ -4,6 +4,7 @@ import { SendPanel } from './components/SendPanel';
 import { SettingsPanel } from './components/SettingsPanel';
 import { V3ReceivePanel } from './components/V3ReceivePanel';
 import { V3SendPanel } from './components/V3SendPanel';
+import { ComparisonPanel } from './components/ComparisonPanel';
 import { Notice } from './components/ui';
 import { loadSettings, saveSettings, type AppSettings } from './settings';
 import { APP_GENERATION, APP_VERSION_LABEL, BUILD_DATE, BUILD_ID } from './version';
@@ -71,7 +72,7 @@ export function App() {
             <label>
               Transfer engine
               <select value={settings.engine} onChange={(e) => setSettings({ ...settings, engine: e.target.value as AppSettings['engine'] })}>
-                <option value="v3">V3 bidirectional adaptive (default)</option>
+                <option value="v3">V3.1 bidirectional adaptive (default)</option>
                 <option value="legacy">Legacy one-way: V1 MFSK / V2 OFDM manual profiles</option>
               </select>
             </label>
@@ -93,15 +94,17 @@ export function App() {
           </div>
           <p className="small muted">
             The V3 receiver also decodes legacy V1/V2 one-way transmissions automatically. Per-transfer physical-layer overrides (fixed V1/V2
-            modems, adaptation, calibration, 256-QAM) are under <em>Send → Advanced</em>.
+            modems, adaptation, calibration, 256-QAM, V3.1 strategy and protocol timing) are under <em>Send → Advanced</em>.
           </p>
         </fieldset>
+        <ComparisonPanel />
       </details>
       <footer className="muted small">
         <p>
           Version: app {APP_GENERATION} — build {BUILD_ID} ({BUILD_DATE}). Both devices should run the same app version; reload if one shows an
           older version. In engineering views, <strong>V1</strong> = MFSK modem, <strong>V2</strong> = OFDM modem with fixed profiles,{' '}
-          <strong>V3</strong> = bidirectional adaptive sessions.
+          <strong>V3</strong> = bidirectional adaptive sessions, <strong>V3.1</strong> = V3 with low-latency strategies and the speed/reliability
+          preference.
         </p>
         SHA-256 and CRC-32 verify integrity only: transmissions are not encrypted or authenticated, and anyone within earshot can
         receive them. Received files are offered for download only and are never opened automatically.

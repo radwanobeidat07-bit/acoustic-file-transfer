@@ -1,6 +1,6 @@
 import { mulberry32 } from './hash';
 
-export const BENCH_SIZES = [50, 100, 512, 1024, 5120, 10240, 25600, 51200, 102400, 256000, 512000, 1048576];
+export const BENCH_SIZES = [1, 10, 50, 100, 256, 512, 1024, 5120, 10240, 25600, 51200, 102400, 256000, 512000, 1048576];
 export type BenchPayloadKind = 'random' | 'text' | 'zeros';
 
 /**

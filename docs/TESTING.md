@@ -226,3 +226,90 @@ Run 3 trials each at 30 cm and 1 m; report medians, spread and completion rates
 | Date | Sender device/browser | Receiver device/browser | Distance | Environment | Preference | Payload | Trial | Result (confirmed / failed / interrupted) | Total time | Setup time | Windows | Retransmitted frames | Timeouts | Final configuration | Adaptation events | SHA-256 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | | | | | | | | | | | | | | | | | |
+
+---
+
+# V3.1 testing
+
+## Automated (V3.1 additions)
+
+```bash
+npm test                                # includes tests/v31.test.ts
+npm run bench:compare                   # permanent cross-version benchmark -> docs/benchmark-compare-results.{md,json}
+BENCH_QUICK=1 npm run bench:compare     # 10-second smoke run of the same matrix
+npm run e2e:built                       # built worker bundles, real time
+```
+
+`tests/v31.test.ts` covers: the compact DONE message and the backward-compatible POLL flag;
+air-time-optimal burst packing (a tiny-file window is > 25 % shorter than V3.0's grouping);
+strategy selection (tiny files → fast under every preference, large files never in one
+unacknowledged window, forced strategies, cache reuse and expiry, Reliability ignoring the
+cache); fast-path delivery in one round trip (< 2 s simulated for 50 B); > 2 s gain over the
+V3.0 protocol; escalation when the first window is lost; recovery when the DONE is lost; the
+lightweight path calibrating from data and speeding up without a handshake; V3.0 ↔ V3.1
+interoperability in both directions; link reuse making a repeat transfer faster; Reliability
+surviving a noisy channel; MFSK-detector gating with a working MFSK fallback; and large device
+latency (400 ms output + 500 ms input each way) causing no spurious timeouts (with the
+timeout extension disabled the same test produces 4 timeouts).
+
+## Regression policy (permanent)
+
+Before any version is called stable:
+
+1. Add it to `IMPLEMENTATIONS` in `tests/bench/harness.ts` (keep every earlier entry).
+2. Run `npm test` and `npm run bench:compare`; commit the regenerated
+   `docs/benchmark-compare-results.{md,json}` and `src/bench/compare-summary.json`.
+3. Compare against the previous version for: tiny-file latency (1–100 B), small-file latency
+   (256 B–5 KiB), medium throughput (10–50 KiB), large sustained throughput (≥ 250 KiB),
+   difficult-channel completion (noise, multipath, weak reverse, changing), recovery
+   (interrupted signal) and repeated-transfer latency (link reuse test).
+4. Any cell that got slower by more than ~10 %, or any completion-rate drop, must be
+   explained in the version's document (cause and accepted trade-off) or fixed.
+5. Physical results (below) are reported separately from simulated ones and never merged.
+
+## V3.1 physical test procedure
+
+> Status: **pending** — no physical V3.1 session has been run by the developer.
+
+Setup as for V3 (same app version on both devices: header badge **V3.1**, same build id in
+the footer; HTTPS; volume 60–80 %; 30 cm). The sender records every session automatically
+(*Send → Advanced → Session results*, and the per-device table in *Advanced engineering
+settings → Cross-version benchmark → Physical sessions*), including start-up time (click →
+first sound), strategy, escalation and the time breakdown.
+
+### A. Small-file latency: V3.0 vs V3.1 (the reported 2 s → 10 s regression)
+
+Payload: *Send → Advanced → Benchmark → Random*, 100 B and 1 KiB, seed 1.
+1. On **both** devices: *Send → Advanced → Protocol timing → V3.0 original*. Receiver: Start
+   listening. Sender: Start transfer. 5 trials per size.
+2. Switch **both** devices to *V3.1 (default)*; 5 trials per size.
+3. For reference, V2 one-way: *Advanced engineering settings → Transfer engine → Legacy*,
+   profile Balanced, time until the receiver shows VERIFIED (stopwatch or receiver log).
+4. Report per configuration: median and spread of total time, start-up time, strategy,
+   timeouts and escalations. Expect (from simulation) V3.1 well below V3.0; if a run shows
+   timeouts, export the session log — that is the most likely physical cause of slow runs.
+
+### B. Preference behaviour
+
+10 KiB and 250 KiB random, Automatic vs Speed vs Reliability, 3 trials each at 30 cm and at
+1–2 m with background noise. Record strategy, final configuration, time, completion.
+Expected: Speed ≤ Automatic in time on a good link; Reliability completes at least as often
+as the others on the difficult link.
+
+### C. Repeated transfer (link reuse)
+
+With *Reuse last confirmed configuration* on, send the same 2 KiB file three times within a
+minute. Expected: runs 2–3 start immediately (strategy fast or light, configuration marked
+"reused") and are not slower than run 1. Then move the receiver 2 m away and repeat once:
+the reused configuration may fail; the session must escalate and still complete.
+
+### D. Escalation
+
+Start a 200 B transfer with the receiver **not** listening; start listening ~1 s later.
+Expected: no answer → *escalating to the full adaptive handshake* → completes.
+
+### V3.1 log template
+
+| Date | Devices / browsers | Distance | Environment | Protocol timing | Preference | Payload | Trial | Result | Start-up | Total | Strategy | Escalated | Timeouts | Final configuration |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| | | | | | | | | | | | | | | |

@@ -48,14 +48,16 @@ async function startSession(init: SessionInit): Promise<void> {
   rxSession = null;
   planInfo = null;
   if (init.role === 'receiver') {
-    rxSession = new ReceiverSession({ io, receiver: engine!.receiver, caps, turnaroundMs: init.turnaroundMs, amplitude: init.amplitude });
+    rxSession = new ReceiverSession({ io, receiver: engine!.receiver, caps, turnaroundMs: init.turnaroundMs, amplitude: init.amplitude, timing: init.timing });
+    engine!.setMfskEnabled(true);
     return;
   }
+  const t0 = performance.now();
   const plan = await TransmissionPlan.create(
     { name: init.name, mime: init.mime, bytes: init.bytes },
     { profile: V3_PROFILE, packetSize: V3_PROFILE.packetSize, metaInterval: 1 << 30, maxFileSize: init.maxFileSize, compression: init.compression },
   );
-  planInfo = { originalSize: plan.meta.originalSize, payloadSize: plan.meta.fileSize, compression: plan.meta.compression, name: plan.meta.name, sha256: toHex(plan.meta.sha256) };
+  planInfo = { originalSize: plan.meta.originalSize, payloadSize: plan.meta.fileSize, compression: plan.meta.compression, name: plan.meta.name, sha256: toHex(plan.meta.sha256), prepMs: performance.now() - t0 };
   sender = new SenderSession({
     io,
     plan,
@@ -67,7 +69,15 @@ async function startSession(init: SessionInit): Promise<void> {
     adaptive: init.adaptive,
     experimental256: init.experimental256,
     probe: init.probe,
+    strategy: init.strategy,
+    timing: init.timing,
+    cache: init.cache,
+    // Decode MFSK only while the session may receive on an MFSK control link: the three
+    // MFSK detectors cost ~4× the CPU of the OFDM decoder, and a phone that falls behind
+    // real time decodes the receiver's replies late (→ timeouts, retries).
+    onUpdate: () => engine?.setMfskEnabled(sender?.listensForMfsk ?? true),
   });
+  engine?.setMfskEnabled(sender.listensForMfsk);
   sender.start();
 }
 let pendingLogs: LogEntry[] = [];
@@ -106,6 +116,8 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
           if (e.kind === 'control') {
             sender?.handleControl(e.frame, e.origin);
             rxSession?.handleControl(e.frame, e.origin);
+          } else if (e.kind === 'sync') {
+            sender?.handleSync(e.link);
           } else if (e.kind === 'burst') {
             rxSession?.handleBurst(e.info, e.transferIds);
           } else if (e.kind === 'receiver') {

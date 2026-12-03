@@ -1,5 +1,6 @@
 import type { LinkProfile } from '../modem/profiles';
 import type { Preference, TxConfig } from '../protocol/adaptive/linkController';
+import type { LinkCache, StrategyChoice } from '../protocol/adaptive/strategy';
 import type { ReceiverSessionSnapshot } from '../protocol/session/receiverSession';
 import type { SenderStats } from '../protocol/session/senderSession';
 import type { EngineSnapshot, LogEntry } from '../transfer/engine';
@@ -20,8 +21,11 @@ export type SessionInit =
       adaptive: boolean;
       experimental256: boolean;
       probe: 'auto' | 'always' | 'never';
+      strategy: StrategyChoice;
+      timing: 'v3.1' | 'v3.0';
+      cache: LinkCache | null;
     }
-  | { role: 'receiver'; maxFileSize: number; amplitude: number; turnaroundMs: number };
+  | { role: 'receiver'; maxFileSize: number; amplitude: number; turnaroundMs: number; timing: 'v3.1' | 'v3.0' };
 
 export type ToWorker =
   | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean }
@@ -58,4 +62,4 @@ export type FromWorker =
   | { type: 'error'; message: string }
   /** V3: play these 48 kHz samples through the speaker, then answer with 'tx-done'. */
   | { type: 'transmit'; id: number; samples: Float32Array }
-  | { type: 'session'; sender: SenderStats | null; receiver: ReceiverSessionSnapshot | null; planInfo: { originalSize: number; payloadSize: number; compression: number; name: string; sha256: string } | null };
+  | { type: 'session'; sender: SenderStats | null; receiver: ReceiverSessionSnapshot | null; planInfo: { originalSize: number; payloadSize: number; compression: number; name: string; sha256: string; prepMs: number } | null };

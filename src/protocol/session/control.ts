@@ -19,6 +19,8 @@ export const ControlType = {
   Ack: 5,
   Cancel: 6,
   Probe: 7,
+  /** V3.1 compact completion confirmation (sent instead of a full ACK when the POLL allows it). */
+  Done: 8,
 } as const;
 export type ControlTypeValue = (typeof ControlType)[keyof typeof ControlType];
 
@@ -138,6 +140,17 @@ export interface PollBody {
   framesSent: number;
   /** Set when every packet has been sent at least once. */
   final: boolean;
+  /**
+   * V3.1: the sender understands the compact DONE reply. Carried in bit 1 of the flags
+   * byte, which V3.0 receivers ignore (they read only bit 0).
+   */
+  compactDone?: boolean;
+}
+
+export interface DoneBody {
+  inReplyTo: number;
+  /** First 8 bytes of the verified SHA-256. */
+  shaPrefix: Uint8Array;
 }
 
 export const AckStatus = {
@@ -176,7 +189,8 @@ export type ControlMessage =
   | { type: typeof ControlType.Poll; body: PollBody }
   | { type: typeof ControlType.Ack; body: AckBody }
   | { type: typeof ControlType.Cancel; body: { reason: number } }
-  | { type: typeof ControlType.Probe; body: { filler: number } };
+  | { type: typeof ControlType.Probe; body: { filler: number } }
+  | { type: typeof ControlType.Done; body: DoneBody };
 
 export interface ControlEnvelope {
   direction: Direction;
@@ -185,7 +199,7 @@ export interface ControlEnvelope {
 }
 
 export function controlTypeName(t: number): string {
-  return ['?', 'HELLO', 'HELLO_ACK', '?', 'POLL', 'ACK', 'CANCEL', 'PROBE'][t] ?? `type ${t}`;
+  return ['?', 'HELLO', 'HELLO_ACK', '?', 'POLL', 'ACK', 'CANCEL', 'PROBE', 'DONE'][t] ?? `type ${t}`;
 }
 
 export function encodeControl(env: ControlEnvelope): Uint8Array {
@@ -204,7 +218,10 @@ export function encodeControl(env: ControlEnvelope): Uint8Array {
       if (m.body.probeReport) writeReport(w, m.body.probeReport);
       break;
     case ControlType.Poll:
-      w.u32(m.body.sentUpTo).u32(m.body.packetCount).u16(Math.min(0xffff, m.body.framesSent)).u8(m.body.final ? 1 : 0);
+      w.u32(m.body.sentUpTo).u32(m.body.packetCount).u16(Math.min(0xffff, m.body.framesSent)).u8((m.body.final ? 1 : 0) | (m.body.compactDone ? 2 : 0));
+      break;
+    case ControlType.Done:
+      w.u16(m.body.inReplyTo).bytes(m.body.shaPrefix.subarray(0, 8));
       break;
     case ControlType.Ack: {
       const b = m.body;
@@ -257,9 +274,17 @@ export function decodeControl(bytes: Uint8Array): ControlResult {
         msg = { type, body: { caps, received, helloReport: f & 1 ? readReport(r) : null, probeReport: f & 2 ? readReport(r) : null } };
         break;
       }
-      case ControlType.Poll:
-        msg = { type, body: { sentUpTo: r.u32(), packetCount: r.u32(), framesSent: r.u16(), final: (r.u8() & 1) === 1 } };
+      case ControlType.Poll: {
+        const sentUpTo = r.u32();
+        const packetCount = r.u32();
+        const framesSent = r.u16();
+        const pf = r.u8();
+        msg = { type, body: { sentUpTo, packetCount, framesSent, final: (pf & 1) === 1, compactDone: (pf & 2) === 2 } };
         if (msg.body.sentUpTo > msg.body.packetCount) return { ok: false, reason: 'POLL beyond packet count' };
+        break;
+      }
+      case ControlType.Done:
+        msg = { type, body: { inReplyTo: r.u16(), shaPrefix: r.bytes(8) } };
         break;
       case ControlType.Ack: {
         const inReplyTo = r.u16();

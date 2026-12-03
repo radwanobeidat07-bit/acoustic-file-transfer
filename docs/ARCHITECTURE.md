@@ -142,3 +142,23 @@ main thread: WaveformPlayer ◄────────── 'transmit' / 'tx-d
 
 The physical layers stay unaware of sessions; the session layer is unaware of React; the
 same session code runs in the browser worker and in the test simulator.
+
+---
+
+## V3.1 additions
+
+| Path | Responsibility |
+|---|---|
+| `src/protocol/adaptive/strategy.ts` | strategy selection (fast / light / full) from payload size, preference, cached link knowledge and estimated air time; starting configurations |
+| `src/protocol/session/senderSession.ts` | handshake-free starts, escalation to the full handshake, POLL-outstanding tracking (answers accepted before the playback-ended callback), reply-start timeout extension, timing breakdown, link-cache candidate; `timing: 'v3.0'` reproduces the original protocol |
+| `src/protocol/session/receiverSession.ts` | joins sessions from a POLL with statistics measured before joining, compact DONE, `timing: 'v3.0'` compatibility |
+| `src/protocol/session/air.ts` | air-time-optimal burst packing (dynamic programme) and air-time estimation without rendering |
+| `src/transfer/engine.ts` | `sync` event on every preamble detection; MFSK detectors can be disabled (sender, OFDM control link) |
+| `src/components/PreferenceSlider.tsx` | three-position Speed / Automatic / Reliability control (native range input + label buttons) |
+| `src/components/ComparisonPanel.tsx` | Advanced: simulated cross-version table (bundled `src/bench/compare-summary.json`) and this device's physical session records, CSV/JSON export |
+| `src/utils/linkCache.ts` | last confirmed link configuration (localStorage, 15 min) |
+| `tests/bench/harness.ts`, `tests/benchmark-compare.bench.ts` | permanent cross-version benchmark (implementations × channels × sizes × trials, three separate completion milestones) |
+
+The preference and the strategy are separate inputs: the preference sets the controller's
+margins/modulation limits and the strategy selector's risk weight; the selector then picks
+whichever strategy it estimates finishes (receiver-confirmed) soonest under that weight.

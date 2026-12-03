@@ -66,7 +66,7 @@ export function V3ReceivePanel({ settings, onBusy }: { settings: AppSettings; on
       const limit = maxFileSize(settings);
       const info = await micRef.current!.start(
         { profiles: PROFILES, maxFileSize: limit, detectionThreshold: settings.detectionThreshold },
-        { role: 'receiver', maxFileSize: limit, amplitude: settings.amplitude, turnaroundMs: settings.v3.turnaroundMs },
+        { role: 'receiver', maxFileSize: limit, amplitude: settings.amplitude, turnaroundMs: settings.v3.turnaroundMs, timing: settings.v3.timing },
       );
       setMic(info);
       setListening(true);

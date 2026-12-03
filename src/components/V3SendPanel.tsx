@@ -8,12 +8,15 @@ import { BENCH_SIZES, BENCH_STORAGE, benchName, benchPayload, loadRecords, saveR
 import { formatBytes, formatDuration } from '../utils/bytes';
 import { compressionName } from '../utils/compression';
 import { APP_VERSION_LABEL } from '../version';
+import { loadLinkCache, saveLinkCache } from '../utils/linkCache';
 import { BenchmarkLog } from './BenchmarkLog';
+import { PreferenceSlider } from './PreferenceSlider';
 import { Notice, Progress, Stat } from './ui';
 
 type SessionMsg = Extract<FromWorker, { type: 'session' }>;
 const fmtRate = (b: number | null | undefined) => (b == null ? '—' : b >= 1000 ? `${(b / 1000).toFixed(1)} kbit/s` : `${b.toFixed(0)} bit/s`);
-const RUN_COLUMNS = ['time', 'appVersion', 'preference', 'mode', 'file', 'originalBytes', 'payloadBytes', 'compression', 'result', 'elapsedSec', 'setupSec', 'dataTxSec', 'controlTxSec', 'windows', 'retransmittedFrames', 'timeouts', 'originalGoodputBps', 'finalConfig'];
+const RUN_COLUMNS = ['time', 'appVersion', 'preference', 'strategy', 'escalated', 'file', 'originalBytes', 'result', 'startupSec', 'elapsedSec', 'firstAudioSec', 'setupSec', 'dataTxSec', 'retxTxSec', 'controlTxSec', 'waitSec', 'windows', 'retransmittedFrames', 'timeouts', 'originalGoodputBps', 'finalConfig'];
+const sec = (ms: number | null | undefined) => (ms == null ? null : Number((ms / 1000).toFixed(2)));
 
 export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSettings; onSettings: (s: AppSettings) => void; onBusy: (b: boolean) => void }) {
   const env = useMemo(() => checkEnvironment(), []);
@@ -28,11 +31,14 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
   const [records, setRecords] = useState<BenchRecord[]>(() => loadRecords(BENCH_STORAGE.send));
   const inputRef = useRef<HTMLInputElement>(null);
   const recorded = useRef(false);
+  /** Click → first 'transmit' request from the worker (mic, worklet, worker, plan): physical start-up latency. */
+  const clickAt = useRef(0);
+  const [startupMs, setStartupMs] = useState<number | null>(null);
   const v3 = settings.v3;
   const setV3 = <K extends keyof V3Settings>(k: K, v: V3Settings[K]) => onSettings({ ...settings, v3: { ...v3, [k]: v } });
 
   const callbacks: SessionCallbacks = useMemo(
-    () => ({ onSnapshot: () => {}, onLogs: () => {}, onFile: () => {}, onError: setError, onSession: setSess }),
+    () => ({ onSnapshot: () => {}, onLogs: () => {}, onFile: () => {}, onError: setError, onSession: setSess, onTransmit: () => setStartupMs((v) => v ?? performance.now() - clickAt.current) }),
     [],
   );
   const micRef = useRef<MicReceiver | null>(null);
@@ -49,22 +55,36 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
     if (!s || !done || recorded.current || !sess?.planInfo) return;
     recorded.current = true;
     const pi = sess.planInfo;
+    if (v3.reuseLink && s.state === 'complete') saveLinkCache(s.cacheCandidate);
+    const t = s.timing;
     setRecords((r) => [
       ...r,
       {
         time: new Date().toISOString(),
         appVersion: APP_VERSION_LABEL,
         preference: v3.preference,
+        strategy: s.strategy,
+        escalated: s.escalated,
         mode: v3.manual,
+        timingProfile: v3.timing,
         file: pi.name,
         originalBytes: pi.originalSize,
         payloadBytes: pi.payloadSize,
         compression: compressionName(pi.compression),
         result: s.state === 'complete' && s.receiverConfirmed ? 'receiver-confirmed' : s.state,
-        elapsedSec: Number((s.elapsedMs / 1000).toFixed(2)),
-        setupSec: s.setupMs === null ? null : Number((s.setupMs / 1000).toFixed(2)),
-        dataTxSec: Number((s.dataTxMs / 1000).toFixed(2)),
-        controlTxSec: Number((s.controlTxMs / 1000).toFixed(2)),
+        startupSec: sec(startupMs),
+        prepSec: sec(pi.prepMs),
+        elapsedSec: sec(s.elapsedMs),
+        firstAudioSec: sec(t.firstAudioMs),
+        setupSec: sec(t.setupMs),
+        handshakeTxSec: sec(t.handshakeTxMs),
+        probeTxSec: sec(t.probeTxMs),
+        dataTxSec: sec(t.dataTxMs),
+        retxTxSec: sec(t.retxTxMs),
+        controlTxSec: sec(t.controlTxMs),
+        waitSec: sec(t.waitMs),
+        playbackDoneSec: sec(t.lastDataEndMs),
+        confirmedSec: sec(t.confirmedMs),
         windows: s.windows,
         retransmittedFrames: s.retransmittedFrames,
         timeouts: s.timeouts,
@@ -76,7 +96,7 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
       micRef.current?.stop();
       setRunning(false);
     }, 1500);
-  }, [s, done, sess, v3]);
+  }, [s, done, sess, v3, startupMs]);
 
   const pick = (f: File | null | undefined) => {
     if (f) setFile(f);
@@ -86,6 +106,8 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
     if (!file) return;
     setError(null);
     setSess(null);
+    setStartupMs(null);
+    clickAt.current = performance.now();
     recorded.current = false;
     const limit = maxFileSize(settings);
     if (file.size > limit) {
@@ -94,6 +116,7 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
     }
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
+      const cache = v3.reuseLink && v3.manual === 'adaptive' ? loadLinkCache() : null;
       await micRef.current!.start(
         { profiles: PROFILES, maxFileSize: limit, detectionThreshold: settings.detectionThreshold, acceptData: false },
         {
@@ -110,6 +133,9 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
           adaptive: v3.adaptive,
           experimental256: v3.experimental256,
           probe: v3.probe,
+          strategy: v3.strategy,
+          timing: v3.timing,
+          cache,
         },
       );
       setRunning(true);
@@ -162,14 +188,7 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
       </div>
 
       <div className="row wrap">
-        <label>
-          Transmission preference
-          <select value={v3.preference} disabled={running} onChange={(e) => setV3('preference', e.target.value as V3Settings['preference'])}>
-            <option value="auto">Automatic (recommended)</option>
-            <option value="reliability">Maximum reliability</option>
-            <option value="speed">Maximum speed</option>
-          </select>
-        </label>
+        <PreferenceSlider value={v3.preference} disabled={running} onChange={(v) => setV3('preference', v)} />
         <div className="buttons">
           <button className="primary" disabled={!file || running || !env.getUserMedia} onClick={start}>
             Start transfer
@@ -249,7 +268,30 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
           </label>
           <label>
             Turnaround delay (ms)
-            <input type="number" min={50} max={2000} value={v3.turnaroundMs} disabled={running} onChange={(e) => setV3('turnaroundMs', Number(e.target.value) || 250)} />
+            <input type="number" min={50} max={2000} value={v3.turnaroundMs} disabled={running} onChange={(e) => setV3('turnaroundMs', Number(e.target.value) || 120)} />
+          </label>
+          <label>
+            Transfer strategy (V3.1)
+            <select value={v3.strategy} disabled={running} onChange={(e) => setV3('strategy', e.target.value as V3Settings['strategy'])}>
+              <option value="auto">Automatic selection (default)</option>
+              <option value="fast">Fast path: no handshake, one window</option>
+              <option value="light">Lightweight adaptive: calibrate from the first window</option>
+              <option value="full">Full adaptive: handshake + calibration probe</option>
+            </select>
+          </label>
+          <label>
+            Protocol timing
+            <select value={v3.timing} disabled={running} onChange={(e) => setV3('timing', e.target.value as V3Settings['timing'])}>
+              <option value="v3.1">V3.1 (default)</option>
+              <option value="v3.0">V3.0 original (for comparison; set on both devices)</option>
+            </select>
+          </label>
+          <label>
+            Reuse last confirmed configuration
+            <select value={v3.reuseLink ? 'on' : 'off'} disabled={running} onChange={(e) => setV3('reuseLink', e.target.value === 'on')}>
+              <option value="on">On (within 15 minutes)</option>
+              <option value="off">Off</option>
+            </select>
           </label>
         </div>
 
@@ -288,6 +330,14 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
           <>
             <div className="stats">
               <Stat label="Session state">{s.state}</Stat>
+              <Stat label="Strategy" title={s.strategyReason}>
+                {s.strategy ?? '—'}
+                {s.escalated ? ' (escalated)' : ''}
+              </Stat>
+              <Stat label="Start-up (click → first sound)" title="Microphone, audio worklet, decoder worker and file preparation">
+                {startupMs !== null ? `${(startupMs / 1000).toFixed(2)} s` : '—'}
+              </Stat>
+              <Stat label="File preparation (hash, compression)">{pi ? `${(pi.prepMs / 1000).toFixed(3)} s` : '—'}</Stat>
               <Stat label="Current configuration">{s.config?.label ?? '—'}</Stat>
               <Stat label="Configuration epoch">{s.config?.epoch ?? '—'}</Stat>
               <Stat label="Expected rate after coding">{fmtRate(s.config?.infoRate)}</Stat>
@@ -303,6 +353,9 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
                 {s.windows} / {s.framesSent}
               </Stat>
               <Stat label="Retransmitted frames">{s.retransmittedFrames}</Stat>
+              <Stat label="Time breakdown" title="Sender's own air time by kind; 'waiting' = turnarounds, receiver replies, decoding, timeouts">
+                handshake {(s.timing.handshakeTxMs / 1000).toFixed(2)} s (probe {(s.timing.probeTxMs / 1000).toFixed(2)}) · data {(s.timing.dataTxMs / 1000).toFixed(2)} s (retx {(s.timing.retxTxMs / 1000).toFixed(2)}) · control {(s.timing.controlTxMs / 1000).toFixed(2)} s · waiting {(s.timing.waitMs / 1000).toFixed(2)} s
+              </Stat>
               <Stat label="Feedback timeouts">{s.timeouts}</Stat>
               {s.lastLink && (
                 <Stat label="Last receiver measurement">
@@ -320,6 +373,7 @@ export function V3SendPanel({ settings, onSettings, onBusy }: { settings: AppSet
                 ))}
               </div>
             )}
+            {s.strategyReason && <p className="small muted">Strategy decision: {s.strategyReason}</p>}
             <h3>Adaptation decisions</h3>
             <div className="log">
               {s.adaptations.length === 0 ? <div className="muted">none yet</div> : s.adaptations.map((a, i) => <div key={i}>[epoch {a.epoch}] {a.message}</div>)}

@@ -8,6 +8,11 @@
  *   any ─pause─► paused (after the current window) ─resume─► sending
  *   any ─cancel─► cancelled (CANCEL sent once)
  *
+ * V3.1 strategies (src/protocol/adaptive/strategy.ts): 'fast' and 'light' skip the
+ * handshake and start with a data window whose POLL makes the receiver join the
+ * session; if no answer comes back they escalate to the 'full' handshake above, which
+ * resumes from what the receiver already holds.
+ *
  * Reliability: selective repeat. Each window carries retransmissions of packets the
  * receiver reported missing (bitmap), then new packets, and ends with a POLL; the ACK
  * carries a missing-packet bitmap. Only packets proven received are marked done; the
@@ -19,6 +24,7 @@ import type { FrameOrigin } from '../../transfer/engine';
 import type { PlannedFrame, TransmissionPlan } from '../../transfer/sender';
 import { bytesEqual } from '../../utils/bytes';
 import { LinkController, type AdaptEvent, type Preference, type TxConfig } from '../adaptive/linkController';
+import { selectStrategy, type LinkCache, type Strategy, type StrategyChoice, type StrategyEstimate } from '../adaptive/strategy';
 import { controlAirtimeMs, renderControl, renderDataWindow, renderProbe, concat, type ControlLink, type SessionIO } from './air';
 import { AckStatus, bitmapMissing, ControlType, decodeControl, intersectCaps, type AckBody, type Capabilities, type ChannelReport, type ControlEnvelope } from './control';
 
@@ -37,7 +43,41 @@ export interface SenderSessionOptions {
   /** Calibration probe policy: auto = only when the payload is large enough to benefit. */
   probe?: 'auto' | 'always' | 'never';
   maxPollRetries?: number;
+  /** V3.1 internal strategy: 'auto' lets the selector decide (default). */
+  strategy?: StrategyChoice;
+  /** Link knowledge from a recent receiver-confirmed session (fast-path reuse). */
+  cache?: LinkCache | null;
+  /** Wall clock (ms since epoch) for cache age; defaults to Date.now. */
+  wallClock?: () => number;
+  /**
+   * Protocol timing: 'v3.1' (default) or 'v3.0', which reproduces the original V3
+   * behaviour exactly (always the full handshake, 250 ms sender-side waits, 1.5 s reply
+   * slack, equal-length burst grouping, full ACK on completion) — kept for regression
+   * benchmarking and as a reference.
+   */
+  timing?: 'v3.1' | 'v3.0';
   onUpdate?: () => void;
+}
+
+/** Where the time of a session went (ms). The sender's own air time is measured from rendered audio. */
+export interface SenderTiming {
+  /** Start → first sample handed to the speaker. */
+  firstAudioMs: number | null;
+  /** Start → configuration chosen (handshake + calibration for 'full'; ~0 for fast/light). */
+  setupMs: number | null;
+  handshakeTxMs: number;
+  probeTxMs: number;
+  /** Data-window air time, of which retransmissions. */
+  dataTxMs: number;
+  retxTxMs: number;
+  /** Standalone control messages (HELLO, status POLLs, CANCEL). */
+  controlTxMs: number;
+  /** Time not spent transmitting: turnarounds, receiver replies, decode latency, timeouts. */
+  waitMs: number;
+  /** Start → end of the sender's last data-window playback ("sender playback complete"). */
+  lastDataEndMs: number | null;
+  /** Start → receiver confirmation decoded ("sender-confirmed completion"). */
+  confirmedMs: number | null;
 }
 
 export interface SenderStats {
@@ -66,6 +106,14 @@ export interface SenderStats {
   receiverConfirmed: boolean;
   lastLink: ChannelReport | null;
   adaptations: AdaptEvent[];
+  strategy: Strategy | null;
+  strategyReason: string;
+  strategyEstimates: StrategyEstimate[];
+  /** True when a handshake-free start had to fall back to the full handshake. */
+  escalated: boolean;
+  timing: SenderTiming;
+  /** Link knowledge to cache after a receiver-confirmed session (null otherwise). */
+  cacheCandidate: LinkCache | null;
   log: Array<{ t: number; message: string }>;
 }
 
@@ -96,6 +144,21 @@ export class SenderSession {
   private windowSec = 4;
   private paused = false;
   private stats = { framesSent: 0, retransmittedFrames: 0, windows: 0, timeouts: 0, dataTxMs: 0, controlTxMs: 0 };
+  private tm = { handshakeTxMs: 0, probeTxMs: 0, retxTxMs: 0, firstAudioAt: null as number | null, lastDataEndAt: null as number | null };
+  private strategy: Strategy | null = null;
+  private strategyReason = '';
+  private strategyEstimates: StrategyEstimate[] = [];
+  private escalated = false;
+  private everAcked = false;
+  /** The special-sized first window of a fast/light start has not been acknowledged yet. */
+  private firstWindowPending = false;
+  /** Seq of the last POLL whose answer has been processed (guards against late playback callbacks). */
+  private answeredPoll = -1;
+  /** Timeout extensions granted for the current wait because a reply was heard starting. */
+  private extensions = 0;
+  private readonly legacy: boolean;
+  private readonly postReplyGap: number;
+  private readonly replySlack: number;
   private startedAt: number | null = null;
   private setupDoneAt: number | null = null;
   private finishedAt: number | null = null;
@@ -108,9 +171,15 @@ export class SenderSession {
   constructor(private readonly opts: SenderSessionOptions) {
     this.io = opts.io;
     this.plan = opts.plan;
-    this.turnaround = opts.turnaroundMs ?? 250;
+    // V3.1: 120 ms (the POLL is the last thing in a window, so the line is already quiet).
+    this.turnaround = opts.turnaroundMs ?? (opts.timing === 'v3.0' ? 250 : 120);
     this.amplitude = opts.amplitude ?? 0.7;
     this.acked = new Uint8Array(opts.plan.meta.packetCount);
+    this.legacy = opts.timing === 'v3.0';
+    // V3.0 waited a full turnaround before every transmission that followed a reply. The
+    // reply has already ended when we decode it, so V3.1 only leaves a short guard.
+    this.postReplyGap = this.legacy ? this.turnaround : 40;
+    this.replySlack = this.legacy ? 1500 : 1000;
   }
 
   private note(message: string): void {
@@ -121,6 +190,7 @@ export class SenderSession {
 
   private setTimer(ms: number, cb: () => void): void {
     this.clearTimer();
+    this.extensions = 0;
     this.timer = this.io.setTimer(ms, () => {
       this.timer = null;
       cb();
@@ -132,16 +202,28 @@ export class SenderSession {
     this.timer = null;
   }
 
-  private async transmit(samples: Float32Array, kind: 'data' | 'control'): Promise<void> {
+  private async transmit(samples: Float32Array, kind: 'data' | 'control' | 'handshake'): Promise<void> {
     const ms = (samples.length / 48000) * 1000;
     if (kind === 'data') this.stats.dataTxMs += ms;
     else this.stats.controlTxMs += ms;
+    if (kind === 'handshake') this.tm.handshakeTxMs += ms;
+    this.tm.firstAudioAt ??= this.io.now();
     await this.io.transmit(samples);
+    if (kind === 'data') this.tm.lastDataEndAt = this.io.now();
   }
 
   private replyTimeoutMs(link: ControlLink): number {
     // Receiver turnaround + its reply's air time + decode latency/jitter allowance.
-    return this.turnaround + controlAirtimeMs(link, 70) + 1500;
+    return this.turnaround + controlAirtimeMs(link, 70) + this.replySlack;
+  }
+
+  /**
+   * Whether replies may arrive on a V1 MFSK control link (the host enables its MFSK
+   * detectors only then; OFDM is always decoded). V3.0 timing keeps them always on.
+   */
+  get listensForMfsk(): boolean {
+    if (this.legacy) return true;
+    return this.controlLink !== 'ofdm' || this.config?.kind === 'mfsk';
   }
 
   // ------------------------------------------------------------------ public API
@@ -150,6 +232,65 @@ export class SenderSession {
     this.startedAt = this.io.now();
     this.state = 'connecting';
     this.note(`Session ${this.plan.transferId.toString(16)}: ${this.plan.meta.packetCount} packets, preference ${this.opts.preference}`);
+    if (this.legacy) {
+      this.strategy = 'full';
+      this.strategyReason = 'V3.0 timing profile (always the full handshake)';
+      void this.sendHello();
+      return;
+    }
+    const d = selectStrategy(
+      {
+        preference: this.opts.preference,
+        payloadBytes: this.plan.meta.fileSize,
+        packetCount: this.plan.meta.packetCount,
+        packetSize: this.plan.meta.packetSize,
+        caps: this.opts.caps,
+        cache: this.opts.cache,
+        nowMs: (this.opts.wallClock ?? Date.now)(),
+        turnaroundMs: this.turnaround,
+        fixed: this.opts.fixed,
+      },
+      this.opts.strategy ?? 'auto',
+    );
+    this.strategy = d.strategy;
+    this.strategyReason = d.reason;
+    this.strategyEstimates = d.estimates;
+    this.note(`Strategy: ${d.strategy} — ${d.reason}`);
+    if (d.strategy === 'full' || !d.start) {
+      void this.sendHello();
+      return;
+    }
+    // Handshake-free start. Capabilities are assumed to be this build's own (a receiver
+    // that answers a V3 POLL is a V3 build); the fixed starting configurations use only
+    // V2 features, so even a V2-only receiver decodes the data.
+    this.controller = new LinkController({
+      preference: this.opts.preference,
+      caps: this.opts.caps,
+      adaptive: this.opts.adaptive,
+      experimental256: this.opts.experimental256,
+      fixed: this.opts.fixed,
+    });
+    this.config = this.controller.startFrom(d.start, d.usedCache ? 'reused from a recent confirmed session' : d.strategy === 'fast' ? 'fast path, predefined configuration' : 'lightweight start, calibrating from the data bursts');
+    this.setupDoneAt = this.io.now();
+    this.windowSec = d.firstWindowSec;
+    this.firstWindowPending = true;
+    this.state = 'sending';
+    void this.nextWindow();
+  }
+
+  /** A handshake-free start got no answer at all: fall back to the full handshake (keeps progress). */
+  private escalate(why: string): void {
+    this.escalated = true;
+    this.note(`${why} — escalating to the full adaptive handshake (the receiver keeps what it already has)`);
+    this.strategy = 'full';
+    this.config = null;
+    this.controller = null;
+    this.windowSec = 4;
+    this.firstWindowPending = false;
+    this.framesSinceAck = 0;
+    this.metaAcked = false;
+    this.state = 'connecting';
+    this.helloAttempts = 0;
     void this.sendHello();
   }
 
@@ -224,12 +365,33 @@ export class SenderSession {
     const hello = renderControl(this.controlLink, this.plan.transferId, ++this.seq, env, this.amplitude);
     if (probeAudio) this.seq++;
     this.note(`→ HELLO #${this.helloAttempts} via ${this.controlLink}${probeAudio ? ' + calibration probe' : ''}`);
-    await this.transmit(probeAudio ? concat([hello, probeAudio]) : hello, 'control');
+    if (probeAudio) this.tm.probeTxMs += (probeAudio.length / 48000) * 1000;
+    await this.transmit(probeAudio ? concat([hello, probeAudio]) : hello, 'handshake');
     if (this.state !== 'connecting') return;
     this.setTimer(this.replyTimeoutMs(this.controlLink), () => {
       this.note('No HELLO_ACK — retrying');
       void this.sendHello();
     });
+  }
+
+  /**
+   * The host's decoder detected a preamble. While waiting for an answer this means a
+   * reply is (probably) arriving: make sure the timeout leaves room for it to finish and
+   * be decoded, instead of retrying over it. This lets the fixed timeout stay short yet
+   * tolerate large device latencies (Bluetooth, slow phones). At most 2 extensions per
+   * wait, so noise that triggers false detections cannot stall the session.
+   */
+  handleSync(link: 'ofdm' | 'mfsk'): void {
+    if (this.legacy || this.timer === null || this.extensions >= 2) return;
+    if (this.state !== 'awaitingAck' && this.state !== 'connecting') return;
+    const granted = this.extensions + 1;
+    const cb = this.state === 'connecting' ? () => {
+      this.note('No HELLO_ACK — retrying');
+      void this.sendHello();
+    } : () => this.onAckTimeout();
+    const replyLink: ControlLink = link === 'ofdm' ? 'ofdm' : this.controlLink === 'mfsk-robust' ? 'mfsk-robust' : 'mfsk';
+    this.setTimer(controlAirtimeMs(replyLink, 70) + 800, cb);
+    this.extensions = granted;
   }
 
   // ------------------------------------------------------------------ inputs
@@ -259,6 +421,7 @@ export class SenderSession {
       const rung = this.controlLink === 'mfsk' ? 3 : this.controlLink === 'mfsk-robust' ? 4 : 0;
       if (rung) this.note(`Handshake succeeded only over ${this.controlLink} — starting data on the V1 MFSK fallback`);
       this.config = this.controller.initial(report, rung);
+      if (this.escalated && rung === 0 && this.windowSec > 4) this.windowSec = 4;
       this.setupDoneAt = this.io.now();
       this.note(
         `Connected. ${m.body.probeReport ? 'Calibrated' : 'Using the HELLO measurement'}: ${report ? `${(report.loHz / 1000).toFixed(1)}–${(report.hiHz / 1000).toFixed(1)} kHz, SNR ${report.snrDb.toFixed(1)} dB, clock ${report.clockPpm.toFixed(0)} ppm` : 'no OFDM measurement (MFSK link)'}`,
@@ -266,9 +429,16 @@ export class SenderSession {
       if (m.body.received > 0) this.note(`Receiver already holds ${m.body.received} packets of this transfer — resuming`);
       this.state = 'sending';
       if (m.body.received > 0) void this.sendStandalonePoll();
-      else this.setTimer(this.turnaround, () => void this.nextWindow());
-    } else if (m.type === ControlType.Ack && this.state === 'awaitingAck' && m.body.inReplyTo === (this.lastPollSeq & 0xffff)) {
+      else this.setTimer(this.postReplyGap, () => void this.nextWindow());
+    } else if (m.type === ControlType.Done && this.pollOutstanding() && m.body.inReplyTo === (this.lastPollSeq & 0xffff)) {
       this.clearTimer();
+      this.answeredPoll = this.lastPollSeq;
+      if (bytesEqual(m.body.shaPrefix, this.plan.meta.sha256.subarray(0, 8))) this.complete();
+      else this.note('Receiver reported completion with a different SHA-256 prefix — ignoring');
+    } else if (m.type === ControlType.Ack && this.pollOutstanding() && m.body.inReplyTo === (this.lastPollSeq & 0xffff)) {
+      this.clearTimer();
+      this.answeredPoll = this.lastPollSeq;
+      this.everAcked = true;
       this.pollRetries = 0;
       const cfg = this.config;
       if (cfg && cfg.kind === 'ofdm' && cfg.params.bitMap && r.env.epoch !== (cfg.epoch & 0xff) && m.body.bursts > 0) {
@@ -276,6 +446,42 @@ export class SenderSession {
       }
       this.onAck(m.body);
     }
+  }
+
+  /**
+   * A POLL is outstanding from the moment it is rendered: with a short receiver
+   * turnaround the answer can be decoded before our own playback-ended callback arrives,
+   * so answers are accepted in 'sending' as well as 'awaitingAck' (V3.0: awaitingAck only).
+   */
+  private pollOutstanding(): boolean {
+    if (this.lastPollSeq < 0 || this.answeredPoll === this.lastPollSeq) return false;
+    return this.state === 'awaitingAck' || (!this.legacy && this.state === 'sending');
+  }
+
+  private pollBody(framesSent: number) {
+    return {
+      sentUpTo: this.nextNew,
+      packetCount: this.plan.meta.packetCount,
+      framesSent,
+      final: this.nextNew >= this.plan.meta.packetCount,
+      compactDone: !this.legacy,
+    };
+  }
+
+  /** After our transmission ended: wait for the answer unless it has already arrived. */
+  private afterPollSent(pollSeq: number, link: ControlLink): void {
+    if (this.lastPollSeq !== pollSeq || this.answeredPoll === pollSeq) return;
+    if (this.state !== 'sending') return;
+    this.state = 'awaitingAck';
+    this.setTimer(this.replyTimeoutMs(link), () => this.onAckTimeout());
+  }
+
+  private complete(): void {
+    this.acked.fill(1);
+    this.state = 'complete';
+    this.receiverConfirmed = true;
+    this.finishedAt = this.io.now();
+    this.note('Receiver confirmed: file reconstructed and SHA-256 verified');
   }
 
   // ------------------------------------------------------------------ data
@@ -288,6 +494,8 @@ export class SenderSession {
     const cfg = this.config!;
     const frameBits = (this.plan.meta.packetSize + 60) * 8;
     const n = Math.floor((this.windowSec * cfg.infoRate) / frameBits);
+    // Lightweight start: a deliberately short first window (it is the calibration).
+    if (this.strategy === 'light' && !this.everAcked && !this.escalated) return Math.max(2, Math.min(n, cfg.kind === 'ofdm' ? cfg.framesPerBurst : 32));
     if (cfg.kind === 'ofdm') return Math.max(cfg.framesPerBurst, Math.min(64 * cfg.framesPerBurst, Math.round(n / cfg.framesPerBurst) * cfg.framesPerBurst));
     return Math.max(2, Math.min(32, n));
   }
@@ -323,17 +531,17 @@ export class SenderSession {
     const poll: ControlEnvelope = {
       direction: 'toReceiver',
       epoch: this.config!.epoch & 0xff,
-      msg: { type: ControlType.Poll, body: { sentUpTo: this.nextNew, packetCount: this.plan.meta.packetCount, framesSent: frames.length, final: this.nextNew >= this.plan.meta.packetCount } },
+      msg: { type: ControlType.Poll, body: this.pollBody(frames.length) },
     };
-    this.lastPollSeq = ++this.seq;
-    const audio = renderDataWindow(this.config!, this.plan, frames, poll, this.lastPollSeq, this.amplitude);
+    const pollSeq = (this.lastPollSeq = ++this.seq);
+    const audio = renderDataWindow(this.config!, this.plan, frames, poll, pollSeq, this.amplitude, this.legacy ? 'equal' : 'optimal');
     this.state = 'sending';
     this.note(`→ window ${this.stats.windows}: ${frames.length} frames${retx ? ` (${retx} retransmitted)` : ''} + POLL, ${this.config!.label}`);
+    if (retx) this.tm.retxTxMs += ((audio.length / 48000) * 1000 * retx) / frames.length;
+    const link: ControlLink = this.config!.kind === 'mfsk' ? 'mfsk' : 'ofdm';
     await this.transmit(audio, 'data');
-    if (this.state !== 'sending') return;
-    this.state = 'awaitingAck';
     // The POLL rides in the data configuration; the reply comes on the control link.
-    this.setTimer(this.replyTimeoutMs(this.config!.kind === 'mfsk' ? 'mfsk' : 'ofdm'), () => this.onAckTimeout());
+    this.afterPollSent(pollSeq, link);
   }
 
   private async sendStandalonePoll(): Promise<void> {
@@ -342,20 +550,22 @@ export class SenderSession {
     const poll: ControlEnvelope = {
       direction: 'toReceiver',
       epoch: (this.config?.epoch ?? 0) & 0xff,
-      msg: { type: ControlType.Poll, body: { sentUpTo: this.nextNew, packetCount: this.plan.meta.packetCount, framesSent: 0, final: this.nextNew >= this.plan.meta.packetCount } },
+      msg: { type: ControlType.Poll, body: this.pollBody(0) },
     };
-    this.lastPollSeq = ++this.seq;
+    const pollSeq = (this.lastPollSeq = ++this.seq);
     this.state = 'sending';
     this.note(`→ POLL (status request) via ${link}`);
-    await this.transmit(renderControl(link, this.plan.transferId, this.lastPollSeq, poll, this.amplitude), 'control');
-    if (this.state !== 'sending') return;
-    this.state = 'awaitingAck';
-    this.setTimer(this.replyTimeoutMs(link), () => this.onAckTimeout());
+    await this.transmit(renderControl(link, this.plan.transferId, pollSeq, poll, this.amplitude), 'control');
+    this.afterPollSent(pollSeq, link);
   }
 
   private onAckTimeout(): void {
     if (this.state !== 'awaitingAck') return;
     this.stats.timeouts++;
+    if (!this.everAcked && (this.strategy === 'fast' || this.strategy === 'light') && !this.escalated) {
+      this.escalate('No answer to the first window');
+      return;
+    }
     this.pollRetries++;
     const max = this.opts.maxPollRetries ?? 6;
     if (this.pollRetries > max) {
@@ -371,11 +581,7 @@ export class SenderSession {
     if (b.link) this.lastLink = b.link;
     if (b.status === AckStatus.Complete) {
       if (b.shaPrefix && bytesEqual(b.shaPrefix, this.plan.meta.sha256.subarray(0, 8))) {
-        this.acked.fill(1);
-        this.state = 'complete';
-        this.receiverConfirmed = true;
-        this.finishedAt = this.io.now();
-        this.note('Receiver confirmed: file reconstructed and SHA-256 verified');
+        this.complete();
         return;
       }
       this.note('Receiver reported completion with a different SHA-256 prefix — ignoring');
@@ -397,6 +603,12 @@ export class SenderSession {
     for (let i = b.base; i < Math.min(b.base + b.bitmapBits, this.acked.length); i++) this.acked[i] = missing.has(i) ? 0 : 1;
     this.confirmedMissing = [...missing].filter((s) => s < this.nextNew).sort((x, y) => x - y);
     const ackedCount = this.acked.reduce((a, v) => a + v, 0);
+    // The first window of a fast/light start was sized to the whole payload / ~3 s;
+    // from here on windows follow the normal air-time schedule.
+    if (this.firstWindowPending) {
+      this.firstWindowPending = false;
+      this.windowSec = 4;
+    }
     // Link adaptation from this window's delivery statistics.
     if (this.controller && this.framesSinceAck > 0) {
       const before = this.config!;
@@ -417,11 +629,11 @@ export class SenderSession {
         return;
       }
       this.state = 'sending';
-      this.setTimer(this.turnaround + 300, () => void this.sendStandalonePoll());
+      this.setTimer(this.legacy ? this.turnaround + 300 : 300, () => void this.sendStandalonePoll());
       return;
     }
     this.state = 'sending';
-    this.setTimer(this.turnaround, () => void this.nextWindow());
+    this.setTimer(this.postReplyGap, () => void this.nextWindow());
   }
 
   private fail(reason: string): void {
@@ -469,6 +681,7 @@ export class SenderSession {
     const elapsed = this.startedAt === null ? 0 : (this.finishedAt ?? now) - this.startedAt;
     const goodput = elapsed > 1000 && ackedBytes > 0 ? (ackedBytes * 8) / (elapsed / 1000) : null;
     const remainingBytes = this.plan.meta.fileSize - ackedBytes;
+    const rel = (t: number | null) => (t === null || this.startedAt === null ? null : t - this.startedAt);
     return {
       state: this.state,
       statusText: this.statusText(),
@@ -487,6 +700,26 @@ export class SenderSession {
       receiverConfirmed: this.receiverConfirmed,
       lastLink: this.lastLink,
       adaptations: this.controller?.events ?? [],
+      strategy: this.strategy,
+      strategyReason: this.strategyReason,
+      strategyEstimates: this.strategyEstimates,
+      escalated: this.escalated,
+      timing: {
+        firstAudioMs: rel(this.tm.firstAudioAt),
+        setupMs: rel(this.setupDoneAt),
+        handshakeTxMs: this.tm.handshakeTxMs,
+        probeTxMs: this.tm.probeTxMs,
+        dataTxMs: this.stats.dataTxMs,
+        retxTxMs: this.tm.retxTxMs,
+        controlTxMs: this.stats.controlTxMs - this.tm.handshakeTxMs,
+        waitMs: Math.max(0, elapsed - this.stats.dataTxMs - this.stats.controlTxMs),
+        lastDataEndMs: rel(this.tm.lastDataEndAt),
+        confirmedMs: this.receiverConfirmed ? rel(this.finishedAt) : null,
+      },
+      cacheCandidate:
+        this.receiverConfirmed && this.config?.kind === 'ofdm' && !this.opts.fixed
+          ? { at: (this.opts.wallClock ?? Date.now)(), params: this.config.params, infoRate: this.config.infoRate, report: this.lastLink }
+          : null,
       log: this.log,
     };
   }

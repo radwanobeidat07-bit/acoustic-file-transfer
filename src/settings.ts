@@ -54,6 +54,14 @@ export interface V3Settings {
   experimental256: boolean;
   probe: 'auto' | 'always' | 'never';
   turnaroundMs: number;
+  /** V3.1 internal transfer strategy (engineering override; 'auto' = selector decides). */
+  strategy: 'auto' | 'fast' | 'light' | 'full';
+  /** Protocol timing: 'v3.1' (default) or the original 'v3.0' behaviour, for comparison. */
+  timing: 'v3.1' | 'v3.0';
+  /** Reuse the configuration of a recent confirmed session for an immediate start. */
+  reuseLink: boolean;
+  /** Settings schema marker (3.1 migrated the 250 ms turnaround default to 120 ms). */
+  schema?: number;
 }
 
 export interface AppSettings {
@@ -84,7 +92,7 @@ const std = getMfskProfile(DEFAULT_PROFILE_ID)!.modem;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   engine: 'v3',
-  v3: { preference: 'auto', manual: 'adaptive', adaptive: true, experimental256: false, probe: 'auto', turnaroundMs: 250 },
+  v3: { preference: 'auto', manual: 'adaptive', adaptive: true, experimental256: false, probe: 'auto', turnaroundMs: 120, strategy: 'auto', timing: 'v3.1', reuseLink: true, schema: 31 },
   profileId: DEFAULT_PROFILE_ID,
   receiveMode: 'auto',
   custom: {
@@ -134,6 +142,11 @@ export function loadSettings(): AppSettings {
       customOfdm: { ...DEFAULT_SETTINGS.customOfdm, ...(parsed.customOfdm ?? {}) },
       v3: { ...DEFAULT_SETTINGS.v3, ...(parsed.v3 ?? {}) },
     };
+    // V3.0 stored the old 250 ms turnaround default: move untouched defaults to V3.1's 120 ms.
+    if ((merged.v3.schema ?? 0) < 31) {
+      if (merged.v3.turnaroundMs === 250) merged.v3.turnaroundMs = 120;
+      merged.v3.schema = 31;
+    }
     // Settings saved by V1/V2 builds have no engine field: start V3 users on V3.
     if (parsed.engine !== 'v3' && parsed.engine !== 'legacy') merged.engine = 'v3';
     if (merged.profileId !== CUSTOM_PROFILE_ID && merged.profileId !== CUSTOM_OFDM_PROFILE_ID && !getProfile(merged.profileId)) merged.profileId = DEFAULT_PROFILE_ID;

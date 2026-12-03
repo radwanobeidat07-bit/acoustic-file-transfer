@@ -51,7 +51,7 @@ describe('Stage B: control messages and capabilities', () => {
   const envs: ControlEnvelope[] = [
     { direction: 'toReceiver', epoch: 0, msg: { type: ControlType.Hello, body: { caps, fileSize: 1000, payloadSize: 800, packetCount: 2, probeMs: 650 } } },
     { direction: 'toSender', epoch: 0, msg: { type: ControlType.HelloAck, body: { caps, received: 3, helloReport: report(20, 1500, 6000), probeReport: report(18) } } },
-    { direction: 'toReceiver', epoch: 4, msg: { type: ControlType.Poll, body: { sentUpTo: 40, packetCount: 100, framesSent: 24, final: false } } },
+    { direction: 'toReceiver', epoch: 4, msg: { type: ControlType.Poll, body: { sentUpTo: 40, packetCount: 100, framesSent: 24, final: false, compactDone: false } } },
     {
       direction: 'toSender',
       epoch: 4,
