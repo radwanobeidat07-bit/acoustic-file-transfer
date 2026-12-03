@@ -19,7 +19,20 @@ export interface OfdmParams {
   bitsPerCarrier: BitsPerCarrier;
   /** Inner convolutional code rate (0 = uncoded). */
   codeRate?: CodeRate;
+  /**
+   * V3 adaptive bit loading: bits per data carrier for each of BIT_MAP_GROUPS equal
+   * frequency groups across [loHz, hiHz] (0 = carrier off, 1/2/4/6/8). When present
+   * the burst uses the V3 header, which carries the map, so every burst stays
+   * self-describing.
+   */
+  bitMap?: number[];
+  /** V3 configuration epoch (carried in the V3 header for diagnostics/ARQ bookkeeping). */
+  epoch?: number;
 }
+
+/** Number of frequency groups in a V3 bit-loading map. */
+export const BIT_MAP_GROUPS = 16;
+export const VALID_CARRIER_BITS = [0, 1, 2, 4, 6, 8];
 
 export interface CarrierPlan {
   fftSize: number;
@@ -34,6 +47,10 @@ export interface CarrierPlan {
   /** BPSK pilot values (+1/−1), aligned with `pilots`. */
   pilotValues: Float64Array;
   data: Int32Array;
+  /** Bits carried by each data carrier (aligned with `data`; 0 = disabled). */
+  carrierBits: Uint8Array;
+  /** The V3 group map this plan was built from, or null for a uniform (V2) plan. */
+  bitMap: Uint8Array | null;
   binHz: number;
   symbolSamples: number;
   symbolsPerSecond: number;
@@ -48,7 +65,20 @@ export function pnSign(bin: number, salt: number): number {
   return r() < 0.5 ? -1 : 1;
 }
 
-export function planFromBins(fftSize: number, cpLength: number, loBin: number, hiBin: number, pilotSpacing: number, bitsPerCarrier: BitsPerCarrier): CarrierPlan {
+/** Group (0…BIT_MAP_GROUPS-1) of an active bin. */
+export function groupOf(bin: number, loBin: number, hiBin: number): number {
+  return Math.min(BIT_MAP_GROUPS - 1, Math.floor(((bin - loBin) * BIT_MAP_GROUPS) / (hiBin - loBin + 1)));
+}
+
+export function planFromBins(
+  fftSize: number,
+  cpLength: number,
+  loBin: number,
+  hiBin: number,
+  pilotSpacing: number,
+  bitsPerCarrier: BitsPerCarrier,
+  bitMap?: ArrayLike<number> | null,
+): CarrierPlan {
   const active: number[] = [];
   const pilots: number[] = [];
   const data: number[] = [];
@@ -57,9 +87,12 @@ export function planFromBins(fftSize: number, cpLength: number, loBin: number, h
     if ((k - loBin) % pilotSpacing === 0 || k === hiBin) pilots.push(k);
     else data.push(k);
   }
+  const carrierBits = new Uint8Array(data.length);
+  for (let j = 0; j < data.length; j++) carrierBits[j] = bitMap ? bitMap[groupOf(data[j], loBin, hiBin)] : bitsPerCarrier;
   const symbolSamples = fftSize + cpLength;
   const symbolsPerSecond = OFDM_RATE / symbolSamples;
-  const bitsPerSymbol = data.length * bitsPerCarrier;
+  let bitsPerSymbol = 0;
+  for (const b of carrierBits) bitsPerSymbol += b;
   return {
     fftSize,
     cpLength,
@@ -71,6 +104,8 @@ export function planFromBins(fftSize: number, cpLength: number, loBin: number, h
     pilots: Int32Array.from(pilots),
     pilotValues: Float64Array.from(pilots, (k) => pnSign(k, 0x5eed)),
     data: Int32Array.from(data),
+    carrierBits,
+    bitMap: bitMap ? Uint8Array.from(bitMap) : null,
     binHz: OFDM_RATE / fftSize,
     symbolSamples,
     symbolsPerSecond,
@@ -83,7 +118,7 @@ export function planCarriers(p: OfdmParams): CarrierPlan {
   const binHz = OFDM_RATE / p.fftSize;
   const loBin = Math.max(1, Math.ceil(p.loHz / binHz));
   const hiBin = Math.min(p.fftSize / 2 - 1, Math.floor(p.hiHz / binHz));
-  return planFromBins(p.fftSize, p.cpLength, loBin, hiBin, p.pilotSpacing, p.bitsPerCarrier);
+  return planFromBins(p.fftSize, p.cpLength, loBin, hiBin, p.pilotSpacing, p.bitsPerCarrier, p.bitMap ?? null);
 }
 
 /** Validate a parameter set; returns human-readable problems (empty if valid). */
@@ -95,10 +130,15 @@ export function validateOfdm(p: OfdmParams): string[] {
   if (!(p.hiHz <= 20000)) errs.push('upper frequency must be ≤ 20 kHz');
   if (!(p.hiHz - p.loHz >= 1000)) errs.push('band must be at least 1 kHz wide');
   if (!Number.isInteger(p.pilotSpacing) || p.pilotSpacing < 2 || p.pilotSpacing > 32) errs.push('pilot spacing must be 2–32');
-  if (![1, 2, 4].includes(p.bitsPerCarrier)) errs.push('modulation must be BPSK, QPSK or 16-QAM');
+  if (![1, 2, 4, 6, 8].includes(p.bitsPerCarrier)) errs.push('modulation must be BPSK, QPSK, 16-, 64- or 256-QAM');
+  if (p.bitMap) {
+    if (p.bitMap.length !== BIT_MAP_GROUPS || p.bitMap.some((b) => !VALID_CARRIER_BITS.includes(b))) errs.push(`bit map needs ${BIT_MAP_GROUPS} entries from {0,1,2,4,6,8}`);
+    else if (p.bitMap.every((b) => b === 0)) errs.push('bit map disables every carrier');
+  }
   if (!errs.length) {
     const plan = planCarriers(p);
     if (plan.data.length < 8) errs.push('fewer than 8 data subcarriers in this band');
+    if (plan.bitsPerSymbol < 8) errs.push('fewer than 8 bits per OFDM symbol');
     if (plan.pilots.length < 3) errs.push('need at least 3 pilots');
   }
   return errs;
@@ -125,5 +165,11 @@ export const BURST_HEADER_PARITY = 8;
 export const BOOT_HEADER_SYMBOLS = Math.ceil(codedLength((BURST_HEADER_BYTES + BURST_HEADER_PARITY) * 8, 1) / BOOT_PLAN.bitsPerSymbol);
 /** Symbols before the payload section: preamble + bootstrap training + header. */
 export const BOOT_SYMBOLS = 2 + BOOT_HEADER_SYMBOLS;
+/** V3 burst header: 26 bytes (adds code rate 5/6, epoch, 16-group bit map) + 8 RS. */
+export const BURST_HEADER_BYTES_V3 = 26;
+export const BOOT_HEADER_SYMBOLS_V3 = Math.ceil(codedLength((BURST_HEADER_BYTES_V3 + BURST_HEADER_PARITY) * 8, 1) / BOOT_PLAN.bitsPerSymbol);
+export function bootSymbols(version: 2 | 3): number {
+  return 2 + (version === 3 ? BOOT_HEADER_SYMBOLS_V3 : BOOT_HEADER_SYMBOLS);
+}
 /** Payload channel-estimation training symbols (identical; their difference measures noise). */
 export const PAYLOAD_TRAINING = 2;

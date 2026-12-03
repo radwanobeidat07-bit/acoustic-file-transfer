@@ -1,15 +1,16 @@
-import { bytesToValues, mapSymbol } from '../../dsp/constellation';
+import { mapSymbol, type BitsPerCarrier } from '../../dsp/constellation';
 import { codedLength, convEncode } from '../../dsp/convolutional';
 import { interleave, permutation, scramble, SCRAMBLE_HEADER, SCRAMBLE_PAYLOAD } from '../../dsp/interleaver';
 import type { FecConfig } from '../../protocol/frameCodec';
-import { encodeBurstHeader, MAX_BURST_PAYLOAD, type BurstHeader } from './burstHeader';
+import { encodeBurstHeader, MAX_BURST_PAYLOAD, needsV3, type BurstHeader } from './burstHeader';
 import {
   BOOT_CP,
   BOOT_FFT,
   BOOT_HEADER_SYMBOLS,
+  BOOT_HEADER_SYMBOLS_V3,
   BOOT_PLAN,
   BOOT_SYMBOL,
-  BOOT_SYMBOLS,
+  bootSymbols,
   OFDM_RATE,
   PAYLOAD_TRAINING,
   planCarriers,
@@ -53,6 +54,8 @@ export class OfdmModulator {
   readonly sampleRate = OFDM_RATE;
   private readonly amplitude: number;
   private readonly crest: number;
+  /** Header format this modulator emits: V2 for uniform legacy configurations, V3 otherwise. */
+  readonly headerVersion: 2 | 3;
 
   constructor(
     readonly params: OfdmParams,
@@ -62,6 +65,8 @@ export class OfdmModulator {
     this.amplitude = opts.amplitude ?? 0.7;
     this.crest = opts.crestFactor ?? 3.2;
     if (!(this.amplitude > 0 && this.amplitude <= 1)) throw new Error('amplitude must be in (0, 1]');
+    this.headerVersion =
+      params.bitMap || params.codeRate === 4 || params.epoch !== undefined || params.bitsPerCarrier > 4 ? 3 : 2;
   }
 
   get rawBitrate(): number {
@@ -73,7 +78,7 @@ export class OfdmModulator {
   }
 
   burstSampleCount(payloadBytes: number): number {
-    return BOOT_SYMBOLS * BOOT_SYMBOL + (PAYLOAD_TRAINING + this.payloadSymbols(payloadBytes)) * this.plan.symbolSamples + 64;
+    return bootSymbols(this.headerVersion) * BOOT_SYMBOL + (PAYLOAD_TRAINING + this.payloadSymbols(payloadBytes)) * this.plan.symbolSamples + 64;
   }
 
   /** Build the header describing a burst that carries `frames` (already frame-codec encoded). */
@@ -92,6 +97,14 @@ export class OfdmModulator {
       slotSize,
       interleaved,
       codeRate: this.params.codeRate ?? 0,
+      ...(this.headerVersion === 3
+        ? {
+            version: 3 as const,
+            epoch: this.params.epoch ?? 0,
+            bitMap: this.params.bitMap ?? new Array<number>(16).fill(this.plan.bitsPerCarrier),
+            bitsPerCarrier: (this.params.bitMap ? Math.max(...this.params.bitMap) : this.plan.bitsPerCarrier) as BitsPerCarrier,
+          }
+        : {}),
     };
   }
 
@@ -125,16 +138,15 @@ export class OfdmModulator {
     o += writeSymbol(BOOT_FFT, BOOT_CP, BOOT_PLAN.active, bt.re, bt.im, x, o);
 
     // Header: BPSK on bootstrap data bins, pilots on bootstrap pilot bins.
-    const hdrBits = payloadValues(BOOT_PLAN, encodeBurstHeader(h), 1, BOOT_HEADER_SYMBOLS, SCRAMBLE_HEADER);
-    o = this.writeDataSymbols(BOOT_PLAN, hdrBits, BOOT_HEADER_SYMBOLS, x, o);
+    const hdrSyms = needsV3(h) ? BOOT_HEADER_SYMBOLS_V3 : BOOT_HEADER_SYMBOLS;
+    o = this.writeDataSymbols(BOOT_PLAN, payloadBits(BOOT_PLAN, encodeBurstHeader(h), 1, hdrSyms, SCRAMBLE_HEADER), hdrSyms, x, o);
 
     // Payload training (identical symbols).
     const pt = trainingSpectrum(plan.active, SALT_PAYLOAD_TRAIN);
     for (let i = 0; i < PAYLOAD_TRAINING; i++) o += writeSymbol(plan.fftSize, plan.cpLength, plan.active, pt.re, pt.im, x, o);
 
     // Payload.
-    const values = payloadValues(plan, payload, h.codeRate, nPay);
-    o = this.writeDataSymbols(plan, values, nPay, x, o);
+    o = this.writeDataSymbols(plan, payloadBits(plan, payload, h.codeRate, nPay), nPay, x, o);
 
     // Cyclic postfix: continue the last symbol periodically, then taper it to silence.
     const lastBody = o - plan.fftSize;
@@ -173,17 +185,24 @@ export class OfdmModulator {
       stats.peak = peak;
       stats.clippedFraction = clipped / total;
       stats.paprDb = 20 * Math.log10(rawPeak / rms);
-      stats.symbols = BOOT_SYMBOLS + PAYLOAD_TRAINING + nPay;
+      stats.symbols = bootSymbols(needsV3(h) ? 3 : 2) + PAYLOAD_TRAINING + nPay;
     }
     return out;
   }
 
-  private writeDataSymbols(plan: CarrierPlan, values: Uint8Array, nSym: number, x: Float64Array, o: number): number {
+  /** Map a scrambled bit stream onto data carriers, carrier by carrier, each taking its own bit count. */
+  private writeDataSymbols(plan: CarrierPlan, bits: Uint8Array, nSym: number, x: Float64Array, o: number): number {
     const nb = plan.active.length;
     const re = new Float64Array(nb);
     const im = new Float64Array(nb);
     const isPilot = new Map(Array.from(plan.pilots, (k, i) => [k, plan.pilotValues[i]]));
-    let vi = 0;
+    const dataIndex = new Map(Array.from(plan.data, (k, j) => [k, j]));
+    let bitPos = 0;
+    const read = (n: number): number => {
+      let v = 0;
+      for (let i = 0; i < n; i++, bitPos++) v = (v << 1) | ((bits[bitPos >> 3] >> (7 - (bitPos & 7))) & 1);
+      return v;
+    };
     for (let s = 0; s < nSym; s++) {
       for (let i = 0; i < nb; i++) {
         const k = plan.active[i];
@@ -191,8 +210,14 @@ export class OfdmModulator {
         if (pv !== undefined) {
           re[i] = pv;
           im[i] = 0;
+          continue;
+        }
+        const b = plan.carrierBits[dataIndex.get(k)!];
+        if (b === 0) {
+          re[i] = 0;
+          im[i] = 0;
         } else {
-          [re[i], im[i]] = mapSymbol(values[vi++], plan.bitsPerCarrier);
+          [re[i], im[i]] = mapSymbol(read(b), b as BitsPerCarrier);
         }
       }
       o += writeSymbol(plan.fftSize, plan.cpLength, plan.active, re, im, x, o);
@@ -203,26 +228,27 @@ export class OfdmModulator {
 
 /** OFDM data symbols needed for a payload of `bytes` at the given inner code rate. */
 export function payloadSymbolCount(plan: CarrierPlan, bytes: number, codeRate: number): number {
-  const bits = codeRate ? codedLength(bytes * 8, codeRate as 1 | 2 | 3) : bytes * 8;
+  const bits = codeRate ? codedLength(bytes * 8, codeRate as 1 | 2 | 3 | 4) : bytes * 8;
   return Math.ceil(bits / plan.bitsPerSymbol);
 }
 
 /**
- * Map a payload to per-carrier constellation values.
- *  uncoded: bytes -> scramble -> values
- *  coded:   bytes -> K=7 convolutional code (punctured) -> bit interleaver -> scramble -> values
+ * Build the scrambled bit stream that fills `nPay` symbols (MSB first).
+ *  uncoded: bytes -> scramble
+ *  coded:   bytes -> K=7 convolutional code (punctured) -> bit interleaver -> scramble
  * Scrambling covers the padding of the final symbol too, so no run of identical
- * values can build a coherent time-domain peak.
+ * values can build a coherent time-domain peak. Carriers consume the stream in order,
+ * each taking its own number of bits (uniform for V2, bit-loaded for V3).
  */
-export function payloadValues(plan: CarrierPlan, payload: Uint8Array, codeRate: number, nPay: number, seed = SCRAMBLE_PAYLOAD): Uint8Array {
+export function payloadBits(plan: CarrierPlan, payload: Uint8Array, codeRate: number, nPay: number, seed = SCRAMBLE_PAYLOAD): Uint8Array {
   const totalBits = nPay * plan.bitsPerSymbol;
   const filled = new Uint8Array(Math.ceil(totalBits / 8));
   if (!codeRate) {
     filled.set(payload);
   } else {
-    const coded = convEncode(payload, codeRate as 1 | 2 | 3);
+    const coded = convEncode(payload, codeRate as 1 | 2 | 3 | 4);
     const p = permutation(coded.length);
     for (let i = 0; i < coded.length; i++) if (coded[p[i]]) filled[i >> 3] |= 1 << (7 - (i & 7));
   }
-  return bytesToValues(scramble(filled, seed), plan.bitsPerCarrier, nPay * plan.data.length);
+  return scramble(filled, seed);
 }

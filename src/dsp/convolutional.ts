@@ -1,7 +1,7 @@
 /**
  * Rate-1/2, constraint-length-7 convolutional code (generators 133, 171 octal — the
  * industry-standard code used by IEEE 802.11a/g, DVB and NASA), with optional
- * puncturing to rate 2/3 or 3/4 (802.11 patterns) and a soft-decision Viterbi decoder.
+ * puncturing to rate 2/3, 3/4 or 5/6 (802.11a/n patterns) and a soft-decision Viterbi decoder.
  *
  * Soft inputs are log-likelihood ratios: LLR > 0 means "bit is probably 0", and the
  * magnitude is the confidence (the demodulator scales it by the carrier's SNR, so bits
@@ -9,14 +9,14 @@
  * the trellis in state 0.
  */
 
-export type CodeRate = 0 | 1 | 2 | 3; // 0 = uncoded, 1 = 1/2, 2 = 2/3, 3 = 3/4
+export type CodeRate = 0 | 1 | 2 | 3 | 4; // 0 = uncoded, 1 = 1/2, 2 = 2/3, 3 = 3/4, 4 = 5/6 (V3)
 
 export function codeRateName(r: CodeRate): string {
-  return ['uncoded', '1/2', '2/3', '3/4'][r];
+  return ['uncoded', '1/2', '2/3', '3/4', '5/6'][r];
 }
 
 export function codeRateValue(r: CodeRate): number {
-  return [1, 1 / 2, 2 / 3, 3 / 4][r];
+  return [1, 1 / 2, 2 / 3, 3 / 4, 5 / 6][r];
 }
 
 const K = 7;
@@ -26,10 +26,11 @@ const G1 = 0o171;
 const TAIL = K - 1;
 
 /** Puncturing masks over pairs (c0,c1), period-wise: 1 = transmit. */
-const PUNCTURE: Record<1 | 2 | 3, number[]> = {
+const PUNCTURE: Record<1 | 2 | 3 | 4, number[]> = {
   1: [1, 1],
   2: [1, 1, 1, 0],
   3: [1, 1, 1, 0, 0, 1],
+  4: [1, 1, 1, 0, 0, 1, 1, 0, 0, 1],
 };
 
 const parity = (x: number) => {

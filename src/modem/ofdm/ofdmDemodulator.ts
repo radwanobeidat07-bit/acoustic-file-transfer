@@ -1,16 +1,18 @@
-import { demapSymbol, mapSymbol, valuesToBytes, type BitsPerCarrier } from '../../dsp/constellation';
+import { demapSymbol, mapSymbol, writeLlrsGeneric, type BitsPerCarrier } from '../../dsp/constellation';
 import { getFFT } from '../../dsp/fft';
 import { codedLength, viterbiDecode, type CodeRate } from '../../dsp/convolutional';
 import { deinterleave, permutation, scramble, SCRAMBLE_HEADER, SCRAMBLE_PAYLOAD } from '../../dsp/interleaver';
 import { payloadSymbolCount } from './ofdmModulator';
-import { burstPayloadBytes, decodeBurstHeader, type BurstHeader } from './burstHeader';
+import { burstPayloadBytes, decodeBurstHeader, decodeBurstHeaderV3, type BurstHeader } from './burstHeader';
 import {
   BOOT_CP,
   BOOT_FFT,
   BOOT_HEADER_SYMBOLS,
+  BOOT_HEADER_SYMBOLS_V3,
+  BURST_HEADER_BYTES_V3,
+  bootSymbols,
   BOOT_PLAN,
   BOOT_SYMBOL,
-  BOOT_SYMBOLS,
   BURST_HEADER_BYTES,
   BURST_HEADER_PARITY,
   PAYLOAD_TRAINING,
@@ -35,6 +37,14 @@ export interface OfdmBurstInfo {
   evmDb: number;
   carrierBins: Int32Array;
   carrierSnrDb: Float32Array;
+  /**
+   * Per active carrier quality, dB: decision-directed SNR (1 / mean squared error of
+   * equalised data points, i.e. includes ISI and distortion) for data carriers, and the
+   * training-pair SNR for pilots and disabled carriers.
+   */
+  carrierQualityDb: Float32Array;
+  /** Bits carried by each active carrier in this burst (0 for pilots and disabled carriers). */
+  carrierBits: Uint8Array;
   channelDb: Float32Array;
   pilotMask: Uint8Array;
   /** Sample of equalised data-carrier points (interleaved re, im). */
@@ -145,6 +155,9 @@ export class OfdmDemodulator {
   private hdrSym = 0;
   /** Equalised header data-carrier values (re, im) for all header symbols. */
   private hdrZ = new Float64Array(0);
+  private v2Tried = false;
+  private v2Reason = '';
+  private headerVersion: 2 | 3 = 2;
   private bootW = new Float64Array(0);
 
   // Payload.
@@ -156,12 +169,16 @@ export class OfdmDemodulator {
   private trainY: Float64Array[] = [];
   private noise = new Float64Array(0);
   private snrLin = new Float64Array(0);
-  private values = new Uint8Array(0);
+  /** Hard-decision bit stream (uncoded bursts). */
+  private hardBits = new Uint8Array(0);
+  private bitPos = 0;
+  /** Decision-directed squared error per data carrier. */
+  private ddErr = new Float64Array(0);
+  private ddCnt = new Uint32Array(0);
   private llr = new Float32Array(0);
   private li = 0;
   /** Per-carrier noise variance in the equalised domain (tracked from decision errors). */
   private nvar = new Float64Array(0);
-  private vi = 0;
   private shift = 0;
   private driftPts: Array<[number, number]> = [];
   private evmSum = 0;
@@ -360,7 +377,8 @@ export class OfdmDemodulator {
     this.sink.locked?.({ startSample: this.burstStart, syncScore: best, timingScore: bestC });
     this.st = 'header';
     this.hdrSym = 0;
-    this.hdrZ = new Float64Array(2 * BOOT_HEADER_SYMBOLS * BOOT_PLAN.data.length);
+    this.hdrZ = new Float64Array(2 * BOOT_HEADER_SYMBOLS_V3 * BOOT_PLAN.data.length);
+    this.v2Tried = false;
     return true;
   }
 
@@ -516,7 +534,18 @@ export class OfdmDemodulator {
       for (let i = 0; i < nb; i++) this.bootW[i] = hr[i] * hr[i] + hiA[i] * hiA[i];
       this.hdrSym = 1;
     }
-    while (this.hdrSym <= BOOT_HEADER_SYMBOLS) {
+    while (this.hdrSym <= BOOT_HEADER_SYMBOLS_V3) {
+      // After the V2 header length, try a V2 header first (backward compatibility).
+      if (this.hdrSym - 1 === BOOT_HEADER_SYMBOLS && !this.v2Tried) {
+        this.v2Tried = true;
+        const r2 = decodeBurstHeader(this.softHeader(BOOT_HEADER_SYMBOLS, BURST_HEADER_BYTES + BURST_HEADER_PARITY));
+        if (r2.ok) {
+          this.headerVersion = 2;
+          this.beginPayload(r2.header);
+          return true;
+        }
+        this.v2Reason = r2.reason;
+      }
       const w = this.burstStart + (1 + this.hdrSym) * BOOT_SYMBOL + BOOT_CP - bo;
       if (w + BOOT_FFT > this.written) return false;
       const yr = new Float64Array(nb);
@@ -531,43 +560,52 @@ export class OfdmDemodulator {
       }
       this.hdrSym++;
     }
-    // Decision-directed reliability: per-carrier BPSK error variance over all header
-    // symbols (captures noise *and* beyond-CP echo interference on each carrier).
-    const nd = plan.data.length;
+    const r = decodeBurstHeaderV3(this.softHeader(BOOT_HEADER_SYMBOLS_V3, BURST_HEADER_BYTES_V3 + BURST_HEADER_PARITY));
+    if (!r.ok) {
+      this.headerFailures++;
+      this.sink.abandoned?.({ startSample: this.burstStart, reason: this.v2Reason || r.reason, syncScore: this.syncScore });
+      this.st = 'search';
+      this.cursor = this.resumeAt;
+      return true;
+    }
+    this.headerVersion = 3;
+    this.beginPayload(r.header);
+    return true;
+  }
+
+  /**
+   * Soft-decode the first `nSym` header symbols into `bytes` coded header bytes.
+   * Decision-directed reliability: per-carrier BPSK error variance over those symbols
+   * (captures noise *and* beyond-CP echo interference on each carrier).
+   */
+  private softHeader(nSym: number, bytes: number): Uint8Array {
+    const nd = BOOT_PLAN.data.length;
     const varK = new Float64Array(nd);
-    for (let s = 0; s < BOOT_HEADER_SYMBOLS; s++) {
+    for (let s = 0; s < nSym; s++) {
       for (let j = 0; j < nd; j++) {
         const re = this.hdrZ[2 * (s * nd + j)];
         const im = this.hdrZ[2 * (s * nd + j) + 1];
         varK[j] += (re - (re < 0 ? -1 : 1)) ** 2 + im * im;
       }
     }
-    const llr = new Float32Array(BOOT_HEADER_SYMBOLS * nd);
-    for (let s = 0; s < BOOT_HEADER_SYMBOLS; s++) {
-      for (let j = 0; j < nd; j++) llr[s * nd + j] = this.hdrZ[2 * (s * nd + j)] / Math.max(varK[j] / BOOT_HEADER_SYMBOLS, 1e-3);
+    const llr = new Float32Array(nSym * nd);
+    for (let s = 0; s < nSym; s++) {
+      for (let j = 0; j < nd; j++) llr[s * nd + j] = this.hdrZ[2 * (s * nd + j)] / Math.max(varK[j] / nSym, 1e-3);
     }
-    const coded = softDecode(llr, BURST_HEADER_BYTES + BURST_HEADER_PARITY, 1, SCRAMBLE_HEADER);
-    const r = decodeBurstHeader(coded);
-    if (!r.ok) {
-      this.headerFailures++;
-      this.sink.abandoned?.({ startSample: this.burstStart, reason: r.reason, syncScore: this.syncScore });
-      this.st = 'search';
-      this.cursor = this.resumeAt;
-      return true;
-    }
-    this.beginPayload(r.header);
-    return true;
+    return softDecode(llr, bytes, 1, SCRAMBLE_HEADER);
   }
 
   // ------------------------------------------------------------------ payload
   private beginPayload(h: BurstHeader): void {
-    const plan = planFromBins(h.fftSize, h.cpLength, h.loBin, h.hiBin, h.pilotSpacing, h.bitsPerCarrier);
+    const plan = planFromBins(h.fftSize, h.cpLength, h.loBin, h.hiBin, h.pilotSpacing, h.bitsPerCarrier, h.bitMap ?? null);
     this.header = h;
     this.plan = plan;
     const bytes = burstPayloadBytes(h);
     this.nPaySym = payloadSymbolCount(plan, bytes, h.codeRate);
-    this.values = new Uint8Array(this.nPaySym * plan.data.length);
-    this.vi = 0;
+    this.hardBits = new Uint8Array(Math.ceil((this.nPaySym * plan.bitsPerSymbol) / 8));
+    this.bitPos = 0;
+    this.ddErr = new Float64Array(plan.data.length);
+    this.ddCnt = new Uint32Array(plan.data.length);
     this.llr = h.codeRate ? new Float32Array(this.nPaySym * plan.bitsPerSymbol) : new Float32Array(0);
     this.li = 0;
     this.sym = 0;
@@ -582,7 +620,7 @@ export class OfdmDemodulator {
 
   private symbolWindow(i: number): number {
     const plan = this.plan!;
-    const base = this.burstStart + BOOT_SYMBOLS * BOOT_SYMBOL;
+    const base = this.burstStart + bootSymbols(this.headerVersion) * BOOT_SYMBOL;
     return base + i * plan.symbolSamples + plan.cpLength - OfdmDemodulator.backoff(plan.cpLength) + this.shift;
   }
 
@@ -607,21 +645,26 @@ export class OfdmDemodulator {
       this.driftPts.push([this.sym, this.shift + delay]);
       // Re-align the FFT window when accumulated drift exceeds 2 samples.
       if (Math.abs(delay) > 2) this.shift += Math.round(delay);
-      const bits = plan.bitsPerCarrier;
       const coded = this.header!.codeRate !== 0;
       for (let j = 0; j < plan.data.length; j++) {
+        const nb = plan.carrierBits[j];
+        if (nb === 0) continue;
+        const bits = nb as BitsPerCarrier;
         const i = plan.data[j] - plan.loBin;
         const v = demapSymbol(yr[i], yi[i], bits);
-        this.values[this.vi++] = v;
         const [cr, ci] = mapSymbol(v, bits);
         const e2 = (yr[i] - cr) ** 2 + (yi[i] - ci) ** 2;
         this.evmSum += e2;
         this.evmCount++;
+        this.ddErr[j] += e2;
+        this.ddCnt[j]++;
         if (coded) {
           // Soft bits weighted by this carrier's reliability (1 / noise variance).
           const w = 1 / this.nvar[i];
-          this.li = writeLlrs(this.llr, this.li, yr[i], yi[i], bits, w);
+          this.li = writeLlrsGeneric(this.llr, this.li, yr[i], yi[i], bits, w);
           this.nvar[i] = 0.95 * this.nvar[i] + 0.05 * Math.max(e2, 1e-4);
+        } else {
+          for (let b = bits - 1; b >= 0; b--, this.bitPos++) if ((v >> b) & 1) this.hardBits[this.bitPos >> 3] |= 1 << (7 - (this.bitPos & 7));
         }
         if (this.constel.length < 1600 && (j * 7 + this.sym) % 3 === 0) this.constel.push(yr[i], yi[i]);
       }
@@ -674,7 +717,7 @@ export class OfdmDemodulator {
     const filledLen = Math.ceil((this.nPaySym * plan.bitsPerSymbol) / 8);
     let payload: Uint8Array;
     if (!h.codeRate) {
-      payload = scramble(valuesToBytes(this.values, plan.bitsPerCarrier as BitsPerCarrier, filledLen), SCRAMBLE_PAYLOAD).subarray(0, bytes);
+      payload = scramble(this.hardBits.subarray(0, filledLen), SCRAMBLE_PAYLOAD).subarray(0, bytes);
     } else {
       payload = softDecode(this.llr, bytes, h.codeRate as Exclude<CodeRate, 0>, SCRAMBLE_PAYLOAD);
     }
@@ -698,6 +741,9 @@ export class OfdmDemodulator {
     }
     const nb = plan.active.length;
     const carrierSnrDb = new Float32Array(nb);
+    const carrierQualityDb = new Float32Array(nb);
+    const carrierBitsActive = new Uint8Array(nb);
+    const dataIdx = new Map(Array.from(plan.data, (k, j) => [k, j]));
     const channelDb = new Float32Array(nb);
     const pilotMask = new Uint8Array(nb);
     const pset = new Set(plan.pilots);
@@ -705,6 +751,9 @@ export class OfdmDemodulator {
     const [hr, hi] = this.payH;
     for (let i = 0; i < nb; i++) {
       carrierSnrDb[i] = 10 * Math.log10(this.snrLin[i] + 1e-12);
+      const j = dataIdx.get(plan.active[i]);
+      carrierQualityDb[i] = j !== undefined && this.ddCnt[j] > 0 ? 10 * Math.log10(this.ddCnt[j] / Math.max(this.ddErr[j], 1e-9)) : carrierSnrDb[i];
+      carrierBitsActive[i] = j !== undefined ? plan.carrierBits[j] : 0;
       channelDb[i] = 10 * Math.log10(hr[i] * hr[i] + hi[i] * hi[i] + 1e-30);
       pilotMask[i] = pset.has(plan.active[i]) ? 1 : 0;
       snrSum += this.snrLin[i];
@@ -720,43 +769,20 @@ export class OfdmDemodulator {
       evmDb: 10 * Math.log10(this.evmSum / Math.max(1, this.evmCount) + 1e-12),
       carrierBins: plan.active,
       carrierSnrDb,
+      carrierQualityDb,
+      carrierBits: carrierBitsActive,
       channelDb,
       pilotMask,
       constellation: Float32Array.from(this.constel),
       clockPpm: ppm,
       windowShift: this.shift,
-      symbols: BOOT_SYMBOLS + PAYLOAD_TRAINING + this.nPaySym,
+      symbols: bootSymbols(this.headerVersion) + PAYLOAD_TRAINING + this.nPaySym,
     };
     this.bursts++;
     this.lastBurst = info;
     this.st = 'search';
     this.cursor = endSample;
     this.sink.burst(payload, h, info);
-  }
-}
-
-const Q16 = 1 / Math.sqrt(10);
-
-/**
- * Max-log LLRs (positive = bit 0) for one equalised point, matching the Gray maps in
- * dsp/constellation.ts, scaled by the carrier reliability w. Returns the new write index.
- */
-function writeLlrs(out: Float32Array, o: number, re: number, im: number, bits: number, w: number): number {
-  switch (bits) {
-    case 1:
-      out[o] = w * re;
-      return o + 1;
-    case 2:
-      out[o] = w * re;
-      out[o + 1] = w * im;
-      return o + 2;
-    default:
-      // Index bits b0b1 select I level (-3,-1,+3,+1)·q: b0 = 1 for I > 0, b1 = 1 for inner levels.
-      out[o] = -w * re;
-      out[o + 1] = w * (Math.abs(re) - 2 * Q16);
-      out[o + 2] = -w * im;
-      out[o + 3] = w * (Math.abs(im) - 2 * Q16);
-      return o + 4;
   }
 }
 

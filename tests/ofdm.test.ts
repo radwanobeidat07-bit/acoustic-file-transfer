@@ -70,7 +70,7 @@ describe('Stage A: OFDM parameters and framing', () => {
     const h: BurstHeader = { bitsPerCarrier: 4, fftSize: 1024, cpLength: 256, loBin: 32, hiBin: 256, pilotSpacing: 8, headerParity: 8, bodyParity: 16, frameCount: 8, slotSize: 554, interleaved: true, codeRate: 1 };
     const enc = encodeBurstHeader(h);
     expect(enc.length).toBe(26);
-    expect(decodeBurstHeader(enc)).toEqual({ ok: true, header: h, corrected: 0 });
+    expect(decodeBurstHeader(enc)).toEqual({ ok: true, header: { ...h, version: 2 }, corrected: 0 });
     const damaged = enc.slice();
     damaged[2] ^= 0xff;
     damaged[9] ^= 0x10;
