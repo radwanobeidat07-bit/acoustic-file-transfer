@@ -13,6 +13,8 @@
  *
  * To benchmark a future version, add an entry to IMPLEMENTATIONS.
  */
+import { getQuietPreset, presetProfile, QUIET_PROFILES } from '../../src/modem/quiet/profiles';
+import { QUIET_DEFAULT_AMPLITUDE, quietRenderOptions } from '../../src/settings';
 import { getProfile, PROFILES } from '../../src/modem/profiles';
 import { createTransmitter } from '../../src/modem/transmitter';
 import type { Preference } from '../../src/protocol/adaptive/linkController';
@@ -29,7 +31,7 @@ export const SR = 48000;
 
 // ------------------------------------------------------------------ implementations
 export type Impl =
-  | { id: string; label: string; kind: 'oneway'; profileId: number; maxBytes: number }
+  | { id: string; label: string; kind: 'oneway'; profileId: number; maxBytes: number; quiet?: string }
   | { id: string; label: string; kind: 'session'; timing: 'v3.0' | 'v3.1' | 'v3.2'; preference: Preference; strategy: StrategyChoice };
 
 export const IMPLEMENTATIONS: Impl[] = [
@@ -47,6 +49,9 @@ export const IMPLEMENTATIONS: Impl[] = [
   { id: 'v3.2-speed', label: 'V3.2 Speed', kind: 'session', timing: 'v3.2', preference: 'speed', strategy: 'auto' },
   { id: 'v3.2-auto', label: 'V3.2 Automatic', kind: 'session', timing: 'v3.2', preference: 'auto', strategy: 'auto' },
   { id: 'v3.2-reliability', label: 'V3.2 Reliability', kind: 'session', timing: 'v3.2', preference: 'reliability', strategy: 'auto' },
+  // V5 quiet (one-way, 18.5–20 kHz, default amplitude 0.35 — half the audible modes' 0.7, against the same absolute noise).
+  { id: 'v5-quiet-robust', label: 'V5 Quiet Robust 18.5–20 kHz (one-way)', kind: 'oneway', profileId: 40, maxBytes: 5120, quiet: 'near-robust' },
+  { id: 'v5-quiet-fast', label: 'V5 Quiet Fast 18.5–20 kHz (one-way)', kind: 'oneway', profileId: 41, maxBytes: 5120, quiet: 'near-fast' },
 ];
 
 // ------------------------------------------------------------------ channels
@@ -142,18 +147,21 @@ function same(a: Uint8Array | null | undefined, b: Uint8Array): boolean {
 /** One-way V1/V2 transmission: single pass, no feedback (the user must notice a failure). */
 async function runOneway(impl: Extract<Impl, { kind: 'oneway' }>, ch: Channel, bytes: Uint8Array, trial: number): Promise<RunRecord> {
   const r = empty(impl.id, ch.id, bytes.length, trial);
-  const profile = getProfile(impl.profileId)!;
+  const preset = impl.quiet ? getQuietPreset(impl.quiet)! : null;
+  const profile = preset ? presetProfile(preset) : getProfile(impl.profileId)!;
   const plan = await makePlan(bytes, profile);
-  const tx = createTransmitter(profile, SR, 0.7);
-  const leadIn = 0.4;
-  const clean = renderToSamples(plan, plan.sequence(), tx, { leadInMs: leadIn * 1000, gapMs: 30 });
+  const amp = preset ? QUIET_DEFAULT_AMPLITUDE : 0.7;
+  const tx = createTransmitter(profile, SR, amp);
+  const render = preset ? quietRenderOptions(preset.config, amp) : { leadInMs: 400, gapMs: 30 };
+  const leadIn = render.leadInMs / 1000;
+  const clean = renderToSamples(plan, plan.sequence(), tx, render);
   let sig = ch.fwd(concatF32([clean, silence(0.5, SR)]), 0);
   if ((ch.noise ?? 0.0005) > 0) sig = addNoise(sig, ch.noise ?? 0.0005, 99 + trial);
   let verifiedAt: number | null = null;
   let pushed = 0;
   let ok = 0;
   let bad = 0;
-  const e = new ReceiverEngine({ profiles: PROFILES, sampleRate: SR, maxFileSize: LIMIT }, (ev) => {
+  const e = new ReceiverEngine({ profiles: preset ? QUIET_PROFILES : PROFILES, sampleRate: SR, maxFileSize: LIMIT }, (ev) => {
     if (ev.kind === 'receiver' && ev.event.kind === 'verified' && ev.event.transferId === plan.transferId) verifiedAt = pushed / SR;
     if (ev.kind === 'receiver' && ev.event.kind === 'packet') ok++;
     if (ev.kind === 'receiver' && ev.event.kind === 'corrupt') bad++;

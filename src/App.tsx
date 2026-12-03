@@ -6,6 +6,9 @@ import { V3ReceivePanel } from './components/V3ReceivePanel';
 import { V3SendPanel } from './components/V3SendPanel';
 import { ComparisonPanel } from './components/ComparisonPanel';
 import { NearbyPanel } from './components/NearbyPanel';
+import { QuietSettings, QuietToggle } from './components/QuietCommon';
+import { QuietReceivePanel } from './components/QuietReceivePanel';
+import { QuietSendPanel } from './components/QuietSendPanel';
 import { Notice } from './components/ui';
 import { loadSettings, saveSettings, type AppSettings } from './settings';
 import { APP_GENERATION, APP_VERSION_LABEL, BUILD_DATE, BUILD_ID } from './version';
@@ -73,8 +76,15 @@ export function App() {
           </button>
         ))}
       </nav>
+      {mode !== 'nearby' && <QuietToggle settings={settings} onSettings={setSettings} disabled={busy} />}
       {mode === 'nearby' && settings.v4.enabled ? (
         <NearbyPanel settings={settings} onSettings={setSettings} onBusy={onBusy} />
+      ) : settings.v5.enabled ? (
+        mode === 'send' ? (
+          <QuietSendPanel settings={settings} onSettings={setSettings} onBusy={onBusy} />
+        ) : (
+          <QuietReceivePanel settings={settings} onBusy={onBusy} />
+        )
       ) : settings.engine === 'v3' ? (
         mode === 'send' ? (
           <V3SendPanel settings={settings} onSettings={setSettings} onBusy={onBusy} />
@@ -137,6 +147,7 @@ export function App() {
             The V3 receiver also decodes legacy V1/V2 one-way transmissions automatically. Per-transfer physical-layer overrides (fixed V1/V2
             modems, adaptation, calibration, 256-QAM, V3.1 strategy and protocol timing) are under <em>Send → Advanced</em>.
           </p>
+          <QuietSettings settings={settings} onSettings={setSettings} />
         </fieldset>
         <ComparisonPanel />
       </details>
@@ -146,7 +157,8 @@ export function App() {
           older version. In engineering views, <strong>V1</strong> = MFSK modem, <strong>V2</strong> = OFDM modem with fixed profiles,{' '}
           <strong>V3</strong> = bidirectional adaptive sessions, <strong>V3.1</strong> = V3 with low-latency strategies and the speed/reliability
           preference, <strong>V3.2</strong> = V3.1 with reverse-link recovery, <strong>V4</strong> = optional nearby-device discovery,
-          connections and multi-file sessions around the V3.2 engine (direct Send/Receive do not use it).
+          connections and multi-file sessions around the V3.2 engine (direct Send/Receive do not use it), <strong>V5</strong> = optional
+          one-way quiet transmission at 17.5–21 kHz (Quiet transmission toggle on Send/Receive; both devices must enable it).
         </p>
         SHA-256 and CRC-32 verify integrity only: transmissions are not encrypted or authenticated, and anyone within earshot can
         receive them. Received files are offered for download only and are never opened automatically.

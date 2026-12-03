@@ -1,3 +1,4 @@
+import type { WaveformAnalysis } from '../modem/quiet/spectrum';
 import type { LinkProfile } from '../modem/profiles';
 import type { Preference, TxConfig } from '../protocol/adaptive/linkController';
 import type { LinkCache, StrategyChoice } from '../protocol/adaptive/strategy';
@@ -66,7 +67,9 @@ export type LinkCommand =
   | { cmd: 'announce' };
 
 export type ToWorker =
-  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean }
+  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean; spectrum?: SpectrumRequest }
+  /** V5: clear the test-tone maxima collected so far. */
+  | { type: 'spectrum-reset' }
   /** A MessagePort on which raw Float32Array sample blocks arrive (from the capture AudioWorklet). */
   | { type: 'port'; port: MessagePort }
   | { type: 'samples'; samples: Float32Array }
@@ -78,7 +81,25 @@ export type ToWorker =
   | { type: 'tx-done'; id: number }
   | { type: 'link-cmd'; command: LinkCommand };
 
+/** V5 quiet receive: analyse the input spectrum (and optional test tones) about once a second. */
+export interface SpectrumRequest {
+  loHz: number;
+  hiHz: number;
+  testTones?: number[];
+}
+
+/** Best measurement of a test tone since the last reset (digital levels, not sound pressure). */
+export interface ToneReport {
+  hz: number;
+  detected: boolean;
+  snrDb: number;
+  levelDb: number;
+  noiseDb: number;
+  detectedHz: number;
+}
+
 export type FromWorker =
+  | { type: 'spectrum'; analysis: WaveformAnalysis; tones: ToneReport[] }
   | { type: 'snapshot'; snapshot: EngineSnapshot }
   | { type: 'logs'; entries: LogEntry[] }
   | {

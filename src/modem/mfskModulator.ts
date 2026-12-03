@@ -66,7 +66,7 @@ export class MfskModulator implements Modulator {
     if (!(amplitude > 0 && amplitude <= 1)) throw new Error('amplitude must be in (0, 1]');
     this.symbolLength = sampleRate / params.baud;
     this.rawBitrate = rawBitrate(params);
-    this.rampLength = Math.max(1, Math.round(sampleRate * 0.0015));
+    this.rampLength = Math.max(1, Math.round(sampleRate * ((params.shaping?.rampMs ?? 1.5) / 1000)));
   }
 
   frameSymbols(bytes: Uint8Array): Uint8Array {
@@ -93,16 +93,24 @@ export class MfskModulator implements Modulator {
     const out = new Float32Array(total);
     const twoPiOverFs = (2 * Math.PI) / this.sampleRate;
     let phase = 0;
+    const glide = this.params.shaping?.glide ?? 0;
+    let prevFreq = 0;
     for (let i = 0; i < symbols.length; i++) {
       const freq = this.params.toneSets[i % this.params.toneSets.length][symbols[i]];
       const inc = freq * twoPiOverFs;
       const s0 = Math.round(i * L);
       const s1 = Math.round((i + 1) * L);
+      const g = i > 0 && glide > 0 ? Math.max(1, Math.round(glide * L)) : 0;
+      const prevInc = prevFreq * twoPiOverFs;
       for (let n = s0; n < s1; n++) {
         out[n] = this.amplitude * Math.sin(phase);
-        phase += inc;
+        const k = n - s0;
+        // Continuous-phase glide: the instantaneous frequency follows a raised cosine from
+        // the previous tone to this one (V1 profiles: g = 0, an immediate step).
+        phase += k < g ? prevInc + (inc - prevInc) * (0.5 - 0.5 * Math.cos((Math.PI * (k + 0.5)) / g)) : inc;
       }
       phase %= 2 * Math.PI;
+      prevFreq = freq;
     }
     const r = Math.min(this.rampLength, total >> 1);
     for (let n = 0; n < r; n++) {

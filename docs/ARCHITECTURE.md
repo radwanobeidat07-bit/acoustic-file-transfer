@@ -179,3 +179,17 @@ The node wraps the V3 sessions without changing them. The hooks it uses
 (`ReceiverEngine.setTransferFilter`, `ReceiverSession` `accept`, `renderControlPayload`,
 `SenderStats.cacheUsed`) are no-ops in direct mode. In link mode the worker routes every
 engine event to the node instead of a direct session. Details: [V4.md](V4.md) §3.
+
+## V5 additions (quiet transmission)
+
+| Path | Responsibility |
+|---|---|
+| `src/modem/quiet/profiles.ts` | quiet bands, presets, tone plan, validation against the real sample rate |
+| `src/modem/quiet/spectrum.ts` | Welch spectrum, waveform analysis, test-tone measurement (digital levels) |
+| `src/modem/quiet/testTones.ts` | bounded compatibility test signal |
+| `src/components/Quiet*.tsx` | toggle, send and receive panels, advanced controls, spectrum chart |
+
+The quiet modem is the V1 MFSK modem with optional shaping (`MfskParams.shaping`). It
+renders at the device's own sample rate and is never resampled. The streaming resampler's
+0.45 × rate cut-off would remove most of the band at 44.1 kHz. The decoder worker computes
+an input spectrum only when `init.spectrum` is set (quiet receive).

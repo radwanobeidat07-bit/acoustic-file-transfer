@@ -338,3 +338,13 @@ unchanged):
 V3 builds reject version-4 control payloads as unknown. V4 sends each file as a normal V3
 session (version-3 control messages, V3 bursts), and only transfer ids accepted in an
 OFFER_REPLY are reassembled.
+
+# Version 5 additions (quiet transmission)
+
+There are no new frame types. V5 sends V1 frames (META/META2, DATA, END; RS + CRC-32) over
+**quiet MFSK profiles**: link profile ids **40–43** for the built-in presets and **253** for a
+custom configuration, carried in META like any profile id. The physical layer is the V1
+tone-hopping MFSK with tones in 17.5–21 kHz, with an optional *glide* (raised-cosine
+frequency transition in the ignored first part of each symbol) and long frame fades. The
+lead-in pilot is inside the quiet band. Details: [V5.md](V5.md) §4–§6. Audible receivers do
+not listen for quiet profiles, and quiet receivers listen only for quiet profiles.

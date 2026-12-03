@@ -6,6 +6,10 @@ export interface RenderOptions {
   leadInMs: number;
   /** Silence after each unit (lets room echo decay before the next preamble). */
   gapMs: number;
+  /** Lead-in pilot frequency (default 500 Hz). V5 quiet transfers put it inside the quiet band. */
+  pilotHz?: number;
+  /** Lead-in pilot peak amplitude (default 0.05). */
+  pilotAmplitude?: number;
 }
 
 export const DEFAULT_RENDER: RenderOptions = { leadInMs: 400, gapMs: 30 };
@@ -20,14 +24,14 @@ export interface AudioChunk {
   frames: PlannedFrame[];
 }
 
-export function renderLeadIn(sampleRate: number, leadInMs: number): Float32Array {
+export function renderLeadIn(sampleRate: number, leadInMs: number, pilotHz = 500, pilotAmplitude = 0.05): Float32Array {
   const n = Math.round((leadInMs / 1000) * sampleRate);
   const out = new Float32Array(n);
   const pilot = Math.round(n * 0.75);
-  const f = 500;
+  const f = pilotHz;
   for (let i = 0; i < pilot; i++) {
     const env = Math.sin((Math.PI * i) / pilot);
-    out[i] = 0.05 * env * Math.sin((2 * Math.PI * f * i) / sampleRate);
+    out[i] = pilotAmplitude * env * Math.sin((2 * Math.PI * f * i) / sampleRate);
   }
   return out;
 }
@@ -39,7 +43,7 @@ export function* renderTransmission(
   tx: Transmitter,
   opts: RenderOptions = DEFAULT_RENDER,
 ): Generator<AudioChunk> {
-  if (opts.leadInMs > 0) yield { samples: renderLeadIn(tx.sampleRate, opts.leadInMs), index: -1, frames: [] };
+  if (opts.leadInMs > 0) yield { samples: renderLeadIn(tx.sampleRate, opts.leadInMs, opts.pilotHz, opts.pilotAmplitude), index: -1, frames: [] };
   const gap = Math.round((opts.gapMs / 1000) * tx.sampleRate);
   let index = 0;
   for (const unit of tx.units(plan, sequence)) {

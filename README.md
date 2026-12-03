@@ -1,4 +1,14 @@
-# Acoustic File Transfer — V4
+# Acoustic File Transfer — V5
+
+> **V5** adds **Quiet transmission**, an On/Off toggle on Send and Receive. It is a one-way
+> modem in the **18.5–20 kHz** band (tone-hopping FSK with frequency glides and long fades),
+> plus 17.5–19 kHz and an experimental 20–21 kHz band. Files are SHA-256 verified, and Quiet
+> Mode never switches to audible sound on its own. Simulated: generated-waveform energy
+> below 16 kHz is about 99 dB under the signal; payload rate is about 130 bit/s (Robust)
+> or 170 bit/s (Fast); the 50-byte test file verifies in 9.4 s. **No physical V5 test has
+> been made**: whether your speakers and microphones reproduce these frequencies, and how
+> audible it is, is unverified. Use the built-in frequency compatibility test. Details:
+> [docs/V5.md](docs/V5.md).
 
 > **V4** adds an optional **Nearby devices** mode. You can find devices by sound, connect
 > to one with the other user's consent, and share several files in either direction in one
@@ -54,6 +64,19 @@ The user chooses only a file and, optionally, a preference on the slider: **Spee
 4. Wait for *Transfer complete — receiver confirmed the SHA-256 match*; download on the
    receiver.
 
+## Using V5 (Quiet transmission)
+
+1. Both devices: tick **Quiet transmission** on the Send / Receive tab.
+2. Receiver: **Start listening**. Optionally run the *Frequency compatibility test* first.
+3. Sender: choose a file (or *Use the 50-byte test file*) and press **Start quiet
+   transmission**. Keep the device volume at a normal level.
+4. The receiver shows progress and offers the file only after its SHA-256 matches. One-way:
+   if packets are missing, send them again with *Send only packets*.
+
+The profile, band, amplitude and modem parameters are under *Advanced engineering settings →
+Quiet modem*. Children, young adults and animals may hear these frequencies: stop if
+anyone is bothered, and never test with headphones on.
+
 ## Using V4 (Nearby devices)
 
 1. Both devices: open the **Nearby devices** tab and set a device name (any label; names
@@ -78,6 +101,7 @@ npm test            # automated test suite (V1, V2 and V3)
 npm run e2e:built   # real-time V3 session between the two built worker bundles
 npm run e2e:v4      # real-time V4 discovery/connect/offer/transfer between built workers
 npm run bench:v4    # V4 simulated benchmark -> docs/benchmark-v4-results.md
+npm run bench:v5    # V5 quiet-mode simulated benchmark -> docs/benchmark-v5-results.md
 npm run bench:v3    # V3 simulated benchmark -> docs/benchmark-v3-results.md
 npm run dev         # http://localhost:5173 (one device: localhost is a secure context)
 npm run dev:lan     # https://<your-ip>:5173 with a self-signed certificate, for phones
@@ -150,6 +174,7 @@ transfers. Compression gains are reported separately and never counted as modem 
 
 ## Documentation
 
+- [docs/V5.md](docs/V5.md) — V5 quiet transmission: modulation choice (measured), profiles, spectrum, safety, results, physical procedure, limitations
 - [docs/V4.md](docs/V4.md) — V4 discovery, connections, sessions, file sharing, security, benchmarks, physical procedures, limitations
 - [docs/V3.2.md](docs/V3.2.md) — V3.2 regression investigation, root cause, fixes, results
 - [docs/V3.1.md](docs/V3.1.md) — V3.1 regression analysis, strategies, preference, results

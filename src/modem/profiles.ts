@@ -34,6 +34,15 @@ export interface MfskParams {
   windowFraction: number;
   /** Acquisition preamble: tone indices (within the active set) for each preamble symbol. */
   preamble: number[];
+  /**
+   * Optional waveform shaping (V5 quiet profiles). Absent = the V1 waveform, unchanged.
+   * rampMs: raised-cosine fade at the start and end of each frame (V1: 1.5 ms).
+   * glide: fraction of each symbol over which the frequency moves smoothly
+   * (raised-cosine) from the previous tone to the new one, instead of jumping. It lies
+   * in the part of the symbol the demodulator ignores (before its detection window), so
+   * keep glide ≤ 1 − windowFraction.
+   */
+  shaping?: { rampMs?: number; glide?: number };
 }
 
 /** V1 physical layer: tone-hopping MFSK (profile family "Reliable"). Wire format unchanged from V1. */
@@ -239,6 +248,12 @@ export function validateParams(p: MfskParams, sampleRate = 48000): string[] {
   if (new Set(all).size !== all.length) errs.push('tones must be distinct');
   if (!(p.windowFraction >= 0.4 && p.windowFraction <= 1)) errs.push('window fraction must be 0.4–1');
   if (p.preamble.length < 8 || p.preamble.some((v) => v < 0 || v >= m || !Number.isInteger(v))) errs.push('invalid preamble');
+  if (p.shaping) {
+    const { rampMs = 1.5, glide = 0 } = p.shaping;
+    if (!(rampMs >= 0.5 && rampMs <= 50)) errs.push('fade must be 0.5–50 ms');
+    if (!(glide >= 0 && glide <= 0.5)) errs.push('glide must be 0–0.5 of a symbol');
+    if (glide > 1 - p.windowFraction + 1e-9) errs.push('glide must not overlap the detection window (glide ≤ 1 − window fraction)');
+  }
   const sorted = [...all].sort((a, b) => a - b);
   const minSpacing = Math.min(...sorted.slice(1).map((f, i) => f - sorted[i]));
   const window = p.windowFraction / p.baud;

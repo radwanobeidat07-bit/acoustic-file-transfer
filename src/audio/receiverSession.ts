@@ -1,6 +1,6 @@
 import type { LinkProfile } from '../modem/profiles';
 import type { EngineSnapshot, LogEntry } from '../transfer/engine';
-import type { FromWorker, LinkCommand, SessionInit, ToWorker } from '../workers/messages';
+import type { FromWorker, LinkCommand, SessionInit, SpectrumRequest, ToWorker } from '../workers/messages';
 import { WaveformPlayer } from './waveformPlayer';
 import { acquireWakeLock, createAudioContext, describeMediaError } from './environment';
 import { decodeWav } from './wav';
@@ -18,6 +18,8 @@ export interface SessionCallbacks {
   onTransmit?(): void;
   /** V4 link-layer snapshots. */
   onLink?(m: Extract<FromWorker, { type: 'link' }>): void;
+  /** V5 quiet receive: input spectrum and test-tone reports. */
+  onSpectrum?(m: Extract<FromWorker, { type: 'spectrum' }>): void;
 }
 
 export interface MicInfo {
@@ -35,6 +37,8 @@ export interface DecoderConfig {
   detectionThreshold: number;
   /** False on a V3 sender: decode only control frames. */
   acceptData?: boolean;
+  /** V5 quiet receive: report the input spectrum (and test tones). */
+  spectrum?: SpectrumRequest;
 }
 
 function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Float32Array) => void): Worker {
@@ -47,6 +51,7 @@ function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Fl
     }
     else if (m.type === 'session') cb.onSession?.(m);
     else if (m.type === 'link') cb.onLink?.(m);
+    else if (m.type === 'spectrum') cb.onSpectrum?.(m);
     else if (m.type === 'snapshot') cb.onSnapshot(m.snapshot);
     else if (m.type === 'logs') cb.onLogs(m.entries);
     else if (m.type === 'file') cb.onFile(m);
@@ -191,6 +196,11 @@ export class MicReceiver {
     if (!this.worker) return;
     const transfer: Transferable[] = command.cmd === 'enqueue' ? command.files.map((f) => f.bytes.buffer) : [];
     send(this.worker, { type: 'link-cmd', command }, transfer);
+  }
+
+  /** V5: clear the test-tone maxima collected by the worker. */
+  resetSpectrum(): void {
+    if (this.worker) send(this.worker, { type: 'spectrum-reset' });
   }
 
   /** V3 session control (sender role). */

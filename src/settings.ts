@@ -18,6 +18,16 @@ import {
 } from './modem/profiles';
 import { validateOfdm } from './modem/ofdm/params';
 import type { RenderOptions } from './transfer/render';
+import {
+  DEFAULT_QUIET_PRESET,
+  getQuietPreset,
+  QUIET_PRESETS,
+  presetProfile,
+  quietProfile,
+  quietToneSpacing,
+  validateQuietConfig,
+  type QuietModemConfig,
+} from './modem/quiet/profiles';
 
 export interface CustomModemSettings {
   baud: number;
@@ -74,11 +84,31 @@ export interface V4Settings {
   reuseSession: boolean;
 }
 
+/** V5: quiet (high-frequency) transmission. Independent of V3/V4; one-way Send/Receive. */
+export interface V5Settings {
+  /** The "Quiet transmission" toggle (Send and Receive tabs). */
+  enabled: boolean;
+  /** Built-in preset key, or 'custom' (advanced controls). */
+  preset: string;
+  custom: QuietModemConfig;
+  /** Waveform peak amplitude (digital, not sound pressure). Capped at QUIET_MAX_AMPLITUDE. */
+  amplitude: number;
+  /** Receiver: listen for every built-in quiet profile (true) or only the selected one. */
+  listenAll: boolean;
+  detectionThreshold: number;
+  /** Repeat the file description (META) every N packets. */
+  metaInterval: number;
+}
+
+export const QUIET_MAX_AMPLITUDE = 0.7;
+export const QUIET_DEFAULT_AMPLITUDE = 0.35;
+
 export interface AppSettings {
   /** 'v3' = bidirectional adaptive sessions (default); 'legacy' = V1/V2 one-way tools. */
   engine: 'v3' | 'legacy';
   v3: V3Settings;
   v4: V4Settings;
+  v5: V5Settings;
   /** Profile used for sending. */
   profileId: number;
   /** What the receiver listens for: every profile ('auto') or one profile id. */
@@ -105,6 +135,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   engine: 'v3',
   v3: { preference: 'auto', manual: 'adaptive', adaptive: true, experimental256: false, probe: 'auto', turnaroundMs: 250, strategy: 'auto', timing: 'v3.2', reuseLink: true, schema: 32 },
   v4: { enabled: true, deviceName: '', reuseSession: true },
+  v5: { enabled: false, preset: DEFAULT_QUIET_PRESET.key, custom: { ...DEFAULT_QUIET_PRESET.config }, amplitude: QUIET_DEFAULT_AMPLITUDE, listenAll: true, detectionThreshold: 0.5, metaInterval: 8 },
   profileId: DEFAULT_PROFILE_ID,
   receiveMode: 'auto',
   custom: {
@@ -154,7 +185,9 @@ export function loadSettings(): AppSettings {
       customOfdm: { ...DEFAULT_SETTINGS.customOfdm, ...(parsed.customOfdm ?? {}) },
       v3: { ...DEFAULT_SETTINGS.v3, ...(parsed.v3 ?? {}) },
       v4: { ...DEFAULT_SETTINGS.v4, ...(parsed.v4 ?? {}) },
+      v5: { ...DEFAULT_SETTINGS.v5, ...(parsed.v5 ?? {}), custom: { ...DEFAULT_SETTINGS.v5.custom, ...(parsed.v5?.custom ?? {}) } },
     };
+    merged.v5.amplitude = Math.min(QUIET_MAX_AMPLITUDE, Math.max(0.02, Number(merged.v5.amplitude) || QUIET_DEFAULT_AMPLITUDE));
     // V3.0 stored the old 250 ms turnaround default: move untouched defaults to V3.1's 120 ms.
     if ((merged.v3.schema ?? 0) < 31) {
       if (merged.v3.turnaroundMs === 250) merged.v3.turnaroundMs = 120;
@@ -311,4 +344,43 @@ export function v3FixedConfig(m: V3Manual): import('./protocol/adaptive/linkCont
     default:
       return undefined;
   }
+}
+
+// ---------------------------------------------------------------- V5 quiet transmission
+export type QuietResolution = { ok: true; profile: MfskLinkProfile; config: QuietModemConfig; label: string } | { ok: false; errors: string[] };
+
+/** The quiet profile used for sending, validated against the actual sample rate. Never falls back to an audible profile. */
+export function quietSendProfile(s: AppSettings, sampleRate = 48000): QuietResolution {
+  if (s.v5.preset === 'custom') {
+    const errors = validateQuietConfig(s.v5.custom, sampleRate);
+    return errors.length ? { ok: false, errors } : { ok: true, profile: quietProfile(s.v5.custom), config: s.v5.custom, label: 'Custom quiet configuration' };
+  }
+  const p = getQuietPreset(s.v5.preset) ?? DEFAULT_QUIET_PRESET;
+  const errors = validateQuietConfig(p.config, sampleRate);
+  return errors.length ? { ok: false, errors } : { ok: true, profile: presetProfile(p), config: p.config, label: p.name };
+}
+
+/** Quiet profiles a receiver listens for at this sample rate (unsupported bands are skipped and reported). */
+export function quietListenProfiles(s: AppSettings, sampleRate = 48000): { profiles: MfskLinkProfile[]; skipped: string[]; errors: string[] } {
+  const skipped: string[] = [];
+  const profiles: MfskLinkProfile[] = [];
+  const selected = quietSendProfile(s, sampleRate);
+  if (s.v5.listenAll) {
+    for (const p of QUIET_PRESETS) {
+      if (validateQuietConfig(p.config, sampleRate).length) skipped.push(p.name);
+      else profiles.push(presetProfile(p));
+    }
+    if (s.v5.preset === 'custom' && selected.ok) profiles.push(selected.profile);
+  } else if (selected.ok) profiles.push(selected.profile);
+  return { profiles, skipped, errors: selected.ok || s.v5.listenAll ? [] : selected.errors };
+}
+
+/** Lead-in with the amplifier-wake pilot inside the quiet band, between two modem tones. */
+export function quietRenderOptions(c: QuietModemConfig, amplitude: number): RenderOptions {
+  const k = (1 << c.bitsPerSymbol) * c.sets;
+  return { leadInMs: 300, gapMs: 30, pilotHz: c.loHz + quietToneSpacing(c) * (k / 2), pilotAmplitude: Math.min(0.05, amplitude * 0.15) };
+}
+
+export function quietAmplitude(s: AppSettings): number {
+  return Math.min(QUIET_MAX_AMPLITUDE, Math.max(0.02, s.v5.amplitude));
 }

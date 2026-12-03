@@ -387,3 +387,19 @@ both commits.
 See [V4.md](V4.md) §18: two laptops, laptop + phone, two phones, three or more devices,
 and the log template. Record failures as well as successes. Do not record a V4 result as
 validated without the receiver's SHA-256 check.
+
+# V5 testing
+
+```bash
+npm test            # includes tests/v5quiet.test.ts (25)
+npm run bench:v5    # docs/benchmark-v5-results.md (simulation)
+```
+
+`tests/v5quiet.test.ts` covers maths, spectral checks, digital loopback of every quiet
+profile at 44.1 and 48 kHz, WAV round trips and simulated acoustic impairments: high-frequency
+roll-off, in-band noise, multipath, reverberation, drift, rate mismatch, a weak signal,
+clipping, nonlinear distortion, random start offsets, interruption with resend, corrupted
+frames, and hardware without high-frequency response. Regression: the whole suite, with V1
+waveforms checked bit-identical.
+
+Physical procedure and log template: [V5.md](V5.md) §12. Physical V5 results: **none yet**.

@@ -163,3 +163,12 @@ direct transfer, first transfer after discovery, first after connection, and sub
 transfers in a session. It also covers 10 small files (direct, separate sessions, one
 session with and without cache), bidirectional transfer and recovery. Summary and
 interpretation: [V4.md](V4.md) §17. All simulated. Physical figures are pending.
+
+## V5 (simulation)
+
+`npm run bench:v5` → [benchmark-v5-results.md](benchmark-v5-results.md). It covers every quiet
+profile across 12 simulated channels (3 seeds), file sizes up to 10 KiB, a cross-version
+comparison on the shared harness, generated-waveform spectra (with and without glide) and
+receiver processing cost. V5 is also part of `IMPLEMENTATIONS` in
+`tests/bench/harness.ts`, so `npm run bench:compare` includes it. The full compare matrix
+was not re-run for V5. Physical results, distance and audibility: unavailable.

@@ -3,6 +3,7 @@
  * SHA-256) off the main thread. Audio arrives either on a MessagePort fed directly
  * by the capture AudioWorklet (live microphone) or as 'samples' messages (WAV import).
  */
+import { analyzeWaveform, measureTone } from '../modem/quiet/spectrum';
 import { LinkNode } from '../protocol/link/node';
 import type { SessionIO } from '../protocol/session/air';
 import { localCapabilities, V3_PROFILE } from '../protocol/session/links';
@@ -12,7 +13,7 @@ import { ReceiverEngine, type LogEntry } from '../transfer/engine';
 import { TransmissionPlan } from '../transfer/sender';
 import { toHex } from '../utils/bytes';
 import { compressionAvailable } from '../utils/compression';
-import type { FromWorker, LinkCommand, SessionInit, ToWorker } from './messages';
+import type { FromWorker, LinkCommand, SessionInit, SpectrumRequest, ToneReport, ToWorker } from './messages';
 
 interface WorkerScope {
   postMessage(msg: FromWorker, transfer?: Transferable[]): void;
@@ -116,8 +117,52 @@ function post(msg: FromWorker, transfer?: Transferable[]): void {
   scope.postMessage(msg, transfer);
 }
 
+// ---- V5 quiet receive: input spectrum and test-tone measurement ----
+let spectrumReq: SpectrumRequest | null = null;
+let specRing: Float32Array | null = null;
+let specPos = 0;
+let specFilled = 0;
+let specTick = 0;
+let toneBest: ToneReport[] = [];
+
+function specPush(x: Float32Array): void {
+  if (!specRing) return;
+  for (let i = 0; i < x.length; i++) {
+    specRing[specPos] = x[i];
+    specPos = (specPos + 1) % specRing.length;
+  }
+  specFilled = Math.min(specRing.length, specFilled + x.length);
+}
+
+function specRecent(n: number): Float32Array {
+  const ring = specRing!;
+  const m = Math.min(n, specFilled);
+  const out = new Float32Array(m);
+  for (let i = 0; i < m; i++) out[i] = ring[(specPos - m + i + ring.length * 2) % ring.length];
+  return out;
+}
+
+function flushSpectrum(): void {
+  if (!spectrumReq || !specRing || specFilled < 4096) return;
+  // Test tones: measure the last ~0.17 s every UI tick so a 0.5 s tone is always seen whole.
+  if (spectrumReq.testTones?.length) {
+    const recent = specRecent(8192);
+    toneBest = spectrumReq.testTones.map((hz, i) => {
+      const m = measureTone(recent, engineRate, hz, 8192);
+      const prev = toneBest[i];
+      // Keep the best measurement taken while the tone was actually present (dominant).
+      const better = !prev || (m.detected && (!prev.detected || m.snrDb > prev.snrDb)) || (!prev.detected && !m.detected && m.snrDb > prev.snrDb);
+      return better ? { hz, detected: m.detected || (prev?.detected ?? false), snrDb: m.snrDb, levelDb: m.levelDb, noiseDb: m.noiseDb, detectedHz: m.detectedHz } : prev;
+    });
+  }
+  if (++specTick % 4 !== 0) return; // full spectrum about once a second
+  const analysis = analyzeWaveform(specRecent(specRing.length), engineRate, { loHz: spectrumReq.loHz, hiHz: spectrumReq.hiHz, displayPoints: 192 });
+  post({ type: 'spectrum', analysis, tones: toneBest });
+}
+
 function flushUi(): void {
   if (!engine) return;
+  flushSpectrum();
   if (pendingLogs.length) {
     post({ type: 'logs', entries: pendingLogs });
     pendingLogs = [];
@@ -132,6 +177,7 @@ function flushUi(): void {
 
 function feed(samples: Float32Array): void {
   if (!engine) return;
+  specPush(samples);
   try {
     engine.push(samples);
   } catch (e) {
@@ -190,6 +236,10 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
         },
       );
       engineRate = msg.sampleRate;
+      spectrumReq = msg.spectrum ?? null;
+      specRing = spectrumReq ? new Float32Array(1 << 15) : null;
+      specPos = specFilled = specTick = 0;
+      toneBest = [];
       if (timer) clearInterval(timer);
       timer = setInterval(flushUi, 250);
       break;
@@ -200,6 +250,9 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
       break;
     case 'samples':
       feed(msg.samples);
+      break;
+    case 'spectrum-reset':
+      toneBest = [];
       break;
     case 'session-init':
       startSession(msg.init).catch((err) => post({ type: 'error', message: `Could not start session: ${(err as Error).message}` }));
