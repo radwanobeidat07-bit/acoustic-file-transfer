@@ -155,3 +155,11 @@ calibration) 1.3 s without probe, 2.0 s with.
 See [V3.1.md §3b](V3.1.md) for the summary and [benchmark-compare-results.md](benchmark-compare-results.md) for every cell (`npm run bench:compare`, simulation only).
 
 V3.2 regression matrix: [benchmark-v32-results.md](benchmark-v32-results.md) (`BENCH_PLAN=v32 npm run bench:compare`), summary in [V3.2.md §4](V3.2.md).
+
+## V4 (simulation)
+
+`npm run bench:v4` → [benchmark-v4-results.md](benchmark-v4-results.md). It compares
+direct transfer, first transfer after discovery, first after connection, and subsequent
+transfers in a session. It also covers 10 small files (direct, separate sessions, one
+session with and without cache), bidirectional transfer and recovery. Summary and
+interpretation: [V4.md](V4.md) §17. All simulated. Physical figures are pending.

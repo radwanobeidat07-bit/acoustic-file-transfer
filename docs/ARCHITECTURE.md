@@ -162,3 +162,20 @@ same session code runs in the browser worker and in the test simulator.
 The preference and the strategy are separate inputs: the preference sets the controller's
 margins/modulation limits and the strategy selector's risk weight; the selector then picks
 whichever strategy it estimates finishes (receiver-confirmed) soonest under that weight.
+
+## V4 additions (optional link layer)
+
+| Path | Responsibility |
+|---|---|
+| `src/protocol/link/identity.ts` | name sanitising, temporary device ids, nonces |
+| `src/protocol/link/messages.ts` | link message codec (version 4) |
+| `src/protocol/link/registry.ts` | nearby-device registry and availability |
+| `src/protocol/link/scheduler.ts` | per-device acoustic channel scheduler (transfer > control > discovery) |
+| `src/protocol/link/node.ts` | `LinkNode`: discovery, connections, session lifecycle, offers, queue, recovery, diagnostics |
+| `src/components/NearbyPanel.tsx` | *Nearby devices* UI |
+| `tests/meshSim.ts` | N-device acoustic simulator |
+
+The node wraps the V3 sessions without changing them. The hooks it uses
+(`ReceiverEngine.setTransferFilter`, `ReceiverSession` `accept`, `renderControlPayload`,
+`SenderStats.cacheUsed`) are no-ops in direct mode. In link mode the worker routes every
+engine event to the node instead of a direct session. Details: [V4.md](V4.md) §3.

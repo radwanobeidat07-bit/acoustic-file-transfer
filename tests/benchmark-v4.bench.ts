@@ -207,7 +207,8 @@ it('V4 benchmark', async () => {
         if (o) mesh.node(1).acceptOffer();
         const q = mesh.node(0).snapshot().queue.find((x) => x.qid === qids[0])!;
         if (q.acked > 0 && muteFrom === Infinity) muteFrom = mesh.seconds + 0.5;
-        return terminal.includes(q.state);
+        // 'interrupted' is where session recovery starts, not an end state here.
+        return ['complete', 'failed', 'cancelled'].includes(q.state);
       }, 600);
       const q = mesh.node(0).snapshot().queue[0];
       const m = mesh.node(0).metrics;

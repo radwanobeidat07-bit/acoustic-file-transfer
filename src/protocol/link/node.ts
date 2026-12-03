@@ -1358,6 +1358,15 @@ export class LinkNode {
   // ================================================================== offers & queue
   private pumpQueue(): void {
     const s = this.session;
+    // Our own files are waiting while an incoming batch has fully settled (every file
+    // verified, DONE replied): end it now rather than after the settle window. If the sender
+    // missed our DONE it is still busy and answers our OFFER with BUSY (bounded retry).
+    if (s && this.channel === 'in' && this.offerIn && this.offerIn.decided === OfferStatus.Accept
+        && this.queue.some((q) => q.state === 'pending' && this.plans.has(q.qid))
+        && !this.incomingItems.some((x) => x.offerId === this.offerIn!.offerId && (x.state === 'accepted' || x.state === 'receiving'))) {
+      this.finishIncomingBatch('own files waiting');
+      return; // finishIncomingBatch calls pumpQueue again
+    }
     if (!s || this.channel !== 'free' || this.offerOut || this.reconnect) return;
     if (!['connected', 'connecting'].includes(this.state) || (s.role === 'acceptor' && !s.confirmed)) return;
     const batch = this.queue.filter((q) => q.state === 'pending' && this.plans.has(q.qid)).slice(0, MAX_OFFER_FILES);
@@ -1421,6 +1430,11 @@ export class LinkNode {
     if (this.offerIn && this.offerIn.offerId === m.offerId) {
       if (this.offerIn.decided !== null) this.reply({ type: LinkType.OfferReply, to: from, sessionId: s.id, offerId: m.offerId, status: this.offerIn.decided }, s.id, link, 'control');
       return; // otherwise still waiting for our user
+    }
+    // A new offer while our previous incoming batch has fully settled: that batch is over
+    // (its sender omits BATCH_DONE when every file was confirmed).
+    if (this.offerIn && this.offerIn.decided === OfferStatus.Accept && !this.incomingItems.some((x) => x.offerId === this.offerIn!.offerId && (x.state === 'accepted' || x.state === 'receiving'))) {
+      this.finishIncomingBatch('next offer arrived');
     }
     // Our own offer is pending too: the higher device id goes first.
     if (this.offerOut && !this.offerOut.accepted) {
@@ -1535,8 +1549,11 @@ export class LinkNode {
     if (!of || !s) return;
     const it = of.qids.map((id) => this.queue.find((q) => q.qid === id)).find((q) => q && q.state === 'accepted');
     if (!it) {
-      // Batch finished: tell the receiver and free the channel.
-      this.sendLink({ type: LinkType.BatchDone, to: s.peerId, sessionId: s.id, offerId: of.offerId }, s.id, s.robustControl ? 'mfsk' : 'ofdm', 'control');
+      // Batch finished. When every file was confirmed the receiver already knows (it verified
+      // them all), so BATCH_DONE (~0.5 s of air) is only sent if something was cancelled,
+      // skipped or failed and the receiver could otherwise wait for it.
+      const all = of.qids.map((id) => this.queue.find((q) => q.qid === id)).filter((q): q is QueueItem => !!q);
+      if (!all.every((q) => q.state === 'complete')) this.sendLink({ type: LinkType.BatchDone, to: s.peerId, sessionId: s.id, offerId: of.offerId }, s.id, s.robustControl ? 'mfsk' : 'ofdm', 'control');
       if (this.batchStartedAt !== null) this.metrics.queueDurationsMs.push(this.io.now() - this.batchStartedAt);
       this.offerOut = null;
       this.channel = 'free';
@@ -1617,8 +1634,8 @@ export class LinkNode {
       this.ev(st.state === 'complete' ? 'file-confirmed' : `file-${st.state}`, `${it.name}${it.confirmedMs != null ? ` in ${(it.confirmedMs / 1000).toFixed(2)} s` : ''} (${st.strategy}${st.cacheUsed ? ', cached config' : ''})`);
       this.activeSender = null;
       this.activeQid = null;
-      // Small guard so the receiver's last reply has ended before the next file starts.
-      this.io.setTimer(200, () => this.nextFile());
+      // Short guard (as V3.2's post-reply gap) so the receiver's input settles after its reply.
+      this.io.setTimer(150, () => this.nextFile());
       this.update();
       return;
     }
@@ -1636,6 +1653,13 @@ export class LinkNode {
 
   private touchBatch(): void {
     if (this.channel !== 'in') return;
+    const oi = this.offerIn;
+    // Once every accepted file has settled, activity (late POLLs) only extends the short
+    // settle window; it must not re-arm the long idle timer.
+    if (oi && oi.decided === OfferStatus.Accept && !this.incomingItems.some((x) => x.offerId === oi.offerId && (x.state === 'accepted' || x.state === 'receiving'))) {
+      this.maybeFinishIncomingBatch();
+      return;
+    }
     this.clear(this.batchIdleTimer);
     this.batchIdleTimer = this.io.setTimer(this.t.batchIdleMs, () => {
       this.batchIdleTimer = null;
@@ -1647,6 +1671,10 @@ export class LinkNode {
     const oi = this.offerIn;
     if (!oi || oi.decided !== OfferStatus.Accept) return;
     const open = this.incomingItems.some((x) => x.offerId === oi.offerId && (x.state === 'accepted' || x.state === 'receiving'));
+    if (!open && this.queue.some((q) => q.state === 'pending' && this.plans.has(q.qid))) {
+      this.pumpQueue(); // our own files are waiting: hand the channel over now
+      return;
+    }
     if (!open) {
       // Keep listening briefly for late POLLs (our DONE may need repeating), then free the channel.
       this.clear(this.batchIdleTimer);

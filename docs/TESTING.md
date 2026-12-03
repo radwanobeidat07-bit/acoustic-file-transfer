@@ -360,3 +360,30 @@ What to read from the timelines:
 Expected (simulation, not physical): V3.2 Speed ≈ 1.3–1.5 s sender-confirmed when replies
 are heard; ≈ 4.7 s when the receiver's OFDM replies are lost (one timeout, then a robust
 MFSK reply); repeat transfers within 15 min then avoid the timeout.
+
+# V4 testing
+
+## Automated (V4 additions)
+
+```bash
+npm test            # includes tests/v4link.test.ts (30) and tests/v4mesh.test.ts (19)
+npm run e2e:v4      # real-time discovery → connect → offer → transfer both ways (built workers)
+npm run bench:v4    # docs/benchmark-v4-results.md
+```
+
+`tests/v4mesh.test.ts` runs independent `LinkNode` instances that exchange **rendered
+audio** through `tests/meshSim.ts`. The simulator mixes every device's playback into every
+other device's microphone through per-pair channels: latency, noise, band-limiting,
+reverberation, clock drift, blocked pairs (hidden terminals), self-echo and dropped
+transmissions. It covers discovery, connections, sessions, the file queue, recovery and a
+harsh room. List in [V4.md](V4.md) §16.
+
+Regression policy: the direct-mode path must stay sample-identical to the V3.2 checkpoint
+(tag `v3.2.0`). It was checked for V4 by running the same direct-transfer simulation at
+both commits.
+
+## V4 physical test procedure
+
+See [V4.md](V4.md) §18: two laptops, laptop + phone, two phones, three or more devices,
+and the log template. Record failures as well as successes. Do not record a V4 result as
+validated without the receiver's SHA-256 check.

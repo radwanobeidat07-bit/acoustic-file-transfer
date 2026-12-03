@@ -322,3 +322,19 @@ changes — all additive; V1/V2 encodings are unchanged:
 
 Receivers try the V2 header length first, then V3; V1/V2 receivers reject CONTROL frames
 and 0xA3 headers as unknown, safely.
+
+# Version 4 additions (link layer: discovery, connections, sessions)
+
+Full specification: [V4.md](V4.md) §5–§13. Wire-level summary (additive; V1–V3 encodings
+unchanged):
+
+| Element | Identifier | Purpose |
+|---|---|---|
+| Link message | CONTROL frame (type 5), payload version byte **4** | discovery, connection, session, offer messages |
+| Prefix | `u8 version=4, u8 type, u32 from` | `from` = sender's temporary device id |
+| Frame `transferId` | discovery request id or session id | `seq` = per-device message counter |
+| Types | 1–3, 5 discovery · 10–15 connection · 20–21 session check · 30–32 offers | table in V4.md §5 |
+
+V3 builds reject version-4 control payloads as unknown. V4 sends each file as a normal V3
+session (version-3 control messages, V3 bursts), and only transfer ids accepted in an
+OFFER_REPLY are reassembled.

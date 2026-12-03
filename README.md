@@ -1,4 +1,13 @@
-# Acoustic File Transfer — V3.2
+# Acoustic File Transfer — V4
+
+> **V4** adds an optional **Nearby devices** mode. You can find devices by sound, connect
+> to one with the other user's consent, and share several files in either direction in one
+> session (multi-file queue, per-batch consent, cancel/retry, bounded reconnection). It is
+> still sound only, offline, and SHA-256 verified. **Direct Send/Receive are unchanged**
+> (sample-identical in simulation). In simulation a single small file is *slower*
+> connected than direct (offer/consent round trip), and batches and repeated transfers gain
+> over separate sessions. **Physical V4 tests: pending. Physical V3.2 validation: still
+> pending.** Not encrypted or authenticated. Details: [docs/V4.md](docs/V4.md).
 
 > **V3.2** fixes the 38-second small-file transfers seen with V3.1. The file arrived in under
 > a second; the time went into retries because the receiver's confirmation was not heard
@@ -45,6 +54,20 @@ The user chooses only a file and, optionally, a preference on the slider: **Spee
 4. Wait for *Transfer complete — receiver confirmed the SHA-256 match*; download on the
    receiver.
 
+## Using V4 (Nearby devices)
+
+1. Both devices: open the **Nearby devices** tab and set a device name (any label; names
+   are not verified).
+2. Receiving device: tick **Discoverable** (allow the microphone).
+3. Other device: **Find devices** → **Connect** next to the listed name.
+4. Receiving device: **Accept** the connection prompt.
+5. Either device: **Send files…** (several at once). The other device accepts the offer,
+   and each file is verified by SHA-256. More files can follow in the same session, in
+   either direction.
+6. **Disconnect** or **Go offline** when finished (releases microphone and speaker).
+
+V4 can be switched off in *Advanced engineering settings → Nearby devices*.
+
 ## Quick start
 
 Requires Node.js 20+ (developed on Node 26).
@@ -53,6 +76,8 @@ Requires Node.js 20+ (developed on Node 26).
 npm install
 npm test            # automated test suite (V1, V2 and V3)
 npm run e2e:built   # real-time V3 session between the two built worker bundles
+npm run e2e:v4      # real-time V4 discovery/connect/offer/transfer between built workers
+npm run bench:v4    # V4 simulated benchmark -> docs/benchmark-v4-results.md
 npm run bench:v3    # V3 simulated benchmark -> docs/benchmark-v3-results.md
 npm run dev         # http://localhost:5173 (one device: localhost is a secure context)
 npm run dev:lan     # https://<your-ip>:5173 with a self-signed certificate, for phones
@@ -125,6 +150,7 @@ transfers. Compression gains are reported separately and never counted as modem 
 
 ## Documentation
 
+- [docs/V4.md](docs/V4.md) — V4 discovery, connections, sessions, file sharing, security, benchmarks, physical procedures, limitations
 - [docs/V3.2.md](docs/V3.2.md) — V3.2 regression investigation, root cause, fixes, results
 - [docs/V3.1.md](docs/V3.1.md) — V3.1 regression analysis, strategies, preference, results
 - [docs/V3.md](docs/V3.md) — V3 session protocol, control channel, adaptation, ARQ, compatibility matrix, security, status
@@ -147,5 +173,7 @@ transfers. Compression gains are reported separately and never counted as modem 
 - Browsers may ignore requests to disable echo cancellation / AGC / noise suppression;
   the app shows the applied settings.
 - iOS before 17 mutes Web Audio when the silent switch is on; keep the screen on.
+- V4 sessions are logical, not authenticated: names, device ids and session ids can be
+  imitated by anyone in earshot; consent prompts are the safeguard, not proof of identity.
 - No encryption or authentication: anyone in earshot can receive; frames can be forged.
   SHA-256 protects against channel errors, not attackers.

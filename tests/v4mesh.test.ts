@@ -263,16 +263,22 @@ describe('V4 sessions and file sharing (rendered audio)', () => {
     expect(items.map((i) => i.state)).toEqual(['complete', 'complete', 'complete']);
     for (const f of files) expect(await verifiedOn(mesh, 1, f)).toBe(true);
     expect(mesh.devices[0].files.size).toBe(0); // the sender never reassembles its own echo
-    // One OFFER + one BATCH_DONE for the whole batch: no discovery or connection traffic.
-    expect(mesh.node(0).metrics.linkControlFrames - linkFramesBefore).toBe(2);
+    // One OFFER for the whole batch (no BATCH_DONE needed: every file was confirmed), and no
+    // discovery or connection traffic.
+    expect(mesh.node(0).metrics.linkControlFrames - linkFramesBefore).toBe(1);
+    // A second batch right away is accepted (not BUSY): the receiver's settled batch is over.
+    const again = await sendFiles(mesh, 0, 1, [randomBytes(60, 30)]);
+    expect(again.items[0].state).toBe('complete');
+    expect(again.items[0].cacheUsed).toBe(true);
+    expect(mesh.node(1).timeline.filter((e) => e.event === 'tx' && e.detail === 'OFFER_REPLY')).toHaveLength(2);
     expect(txCount(mesh, 0, 'DISCOVER')).toBe(1);
     expect(txCount(mesh, 0, 'CONNECT_REQUEST')).toBe(1);
     expect(items[0].firstInSession).toBe(true);
     expect(items.slice(1).every((i) => !i.firstInSession)).toBe(true);
     expect(items[1].cacheUsed || items[2].cacheUsed).toBe(true);
     expect(items.every((i) => i.strategy !== 'full')).toBe(true);
-    expect(mesh.node(0).metrics.sessionReuseEvents).toBe(2);
-    expect(mesh.node(1).snapshot().incoming.filter((x) => x.state === 'verified')).toHaveLength(3);
+    expect(mesh.node(0).metrics.sessionReuseEvents).toBe(3); // files 2, 3 and the second batch
+    expect(mesh.node(1).snapshot().incoming.filter((x) => x.state === 'verified')).toHaveLength(4);
   }, T);
 
   it('bidirectional: either side sends in the same session; simultaneous offers are arbitrated', async () => {
@@ -326,6 +332,7 @@ describe('V4 sessions and file sharing (rendered audio)', () => {
     expect(await verifiedOn(mesh, 1, small)).toBe(true);
     expect(await verifiedOn(mesh, 1, big)).toBe(false);
     expect(mesh.node(1).snapshot().incoming.find((x) => x.name === 'big')!.state).toBe('cancelled');
+    expect(txCount(mesh, 0, 'BATCH_DONE')).toBeGreaterThanOrEqual(1); // sent because not every file completed
     // Retry the cancelled file: same transfer id, new consent, delivered.
     mesh.node(0).retryItem(qids[0]);
     const r = await mesh.run(() => mesh.node(1).snapshot().incomingOffer !== null, 30);
