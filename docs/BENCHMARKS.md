@@ -103,3 +103,47 @@ high "Decoder processing load", select a single profile under *Receiver listens 
 3. OFDM acquisition at low SNR (bootstrap is BPSK rate ½ over only 49 carriers).
 4. Browser audio processing (AGC, noise suppression) that ignores our request to disable it.
 5. Loudspeaker non-linearity at high volume — 16-QAM is the first casualty.
+
+---
+
+# V3 benchmark summary (simulation only)
+
+Raw tables: [benchmark-v3-results.md](benchmark-v3-results.md) (`npm run bench:v3`). V2 baseline
+before V3 work: [benchmark-v2-baseline.md](benchmark-v2-baseline.md). No physical results yet.
+
+**Goodput here = original file bits ÷ total session time** (connection, calibration,
+feedback turnarounds and retransmissions included). Every run is counted, failures included.
+
+## Headline numbers (median of 2–3 trials)
+
+| Channel (simulated) | V2 one-way Balanced, 50 KiB | V3 Automatic, 50 KiB | V3 Max speed, 50 KiB |
+|---|---|---|---|
+| clean | 70.6 s (5.8 kbit/s), 3/3 | **25.9 s (15.8 kbit/s)**, 3/3 | **18.8 s (21.9 kbit/s)**, 2/2 |
+| speaker/mic response + noise | 70.6 s, 3/3 | **35.1 s (11.7 kbit/s)**, 3/3 | 28.5 s (14.4 kbit/s), 2/2 |
+| room (desk echo + reverb) | 70.6 s, 3/3 | 60.9 s (6.7 kbit/s), 3/3 | — |
+| clock ±300 ppm | 70.6 s, 3/3 | **42.9 s (9.5 kbit/s)**, 3/3 | — |
+| interference 8–20 s | 70.6 s, 3/3 | **39.4 s (10.4 kbit/s)**, 3/3 (40 frames retransmitted) | — |
+| uniform noise, in-band SNR ≈ 8 dB | **70.6 s**, 3/3 | 155.2 s (2.6 kbit/s), 3/3 | 114.3 s (3.6 kbit/s), 2/2 |
+
+File-size scaling (clean, Automatic): 50 B 3.3 s · 1 KiB 4.7 s · 10 KiB 7.8 s ·
+100 KiB 46.9 s (17.5 kbit/s) · 250 KiB 109 s (18.8 kbit/s). Setup (connection +
+calibration) 1.3 s without probe, 2.0 s with.
+
+## What the numbers show — including where V3 is worse
+
+- **Faster on favourable and moderately impaired channels:** 2–3× V2 one-way, and up to
+  ~22 kbit/s with Maximum speed in the clean simulation.
+- **Completion rate:** V3 completed 100 % of its simulated sessions; V2 one-way also
+  verified in one pass on every channel in this table, so these channels do **not**
+  demonstrate a completion-rate advantage. (V3's advantage under loss is shown in the
+  session tests: interference, lost feedback and interruption are recovered automatically,
+  whereas V2 requires the user to notice and repeat manually.)
+- **Slower on uniform noise (SNR ≈ 8 dB):** the controller is too conservative there
+  (3 dB margin + 2 dB report quantisation → BPSK in a trimmed band), while V2's fixed
+  QPSK r½ succeeded. **Known issue, top priority for tuning** (margin / quantisation /
+  faster margin reduction at low rates).
+- **Small files:** the session costs 1.3–2 s before data flows; a 50-byte file takes
+  3.3 s (V2 one-way: 1.7 s, but without any delivery confirmation).
+- **Control channel:** the OFDM control link decoded 8/12 messages in the room model vs
+  12/12 for V1 MFSK; it is ~3.5× faster (0.64 s vs 2.2 s). Fallback to MFSK after failed
+  attempts covers this, at the cost of time.
