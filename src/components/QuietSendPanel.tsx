@@ -11,6 +11,7 @@ import { TransmissionPlan, type PlannedFrame } from '../transfer/sender';
 import { benchName, benchPayload } from '../utils/benchmark';
 import { formatBytes, formatDuration, parseRanges, toHex } from '../utils/bytes';
 import { AnalysisStats, QUIET_DESCRIPTION, QuietSafetyNote, SpectrumChart, supportedTestTones } from './QuietCommon';
+import { QuietSendV6 } from './QuietSendV6';
 import { Notice, Progress, Stat } from './ui';
 
 type Status = 'idle' | 'playing' | 'finished' | 'stopped';
@@ -18,7 +19,12 @@ type Status = 'idle' | 'playing' | 'finished' | 'stopped';
 /** Seconds of the transmission analysed for the spectrum display (bounded work). */
 const ANALYSIS_SECONDS = 20;
 
-export function QuietSendPanel({ settings, onSettings, onBusy }: { settings: AppSettings; onSettings: (s: AppSettings) => void; onBusy: (b: boolean) => void }) {
+/** Quiet sender: V6 by default; the original V5 modem when selected in the quiet settings. */
+export function QuietSendPanel(props: { settings: AppSettings; onSettings: (s: AppSettings) => void; onBusy: (b: boolean) => void }) {
+  return props.settings.v6.modem === 'v6' ? <QuietSendV6 {...props} /> : <QuietSendPanelV5 {...props} />;
+}
+
+function QuietSendPanelV5({ settings, onSettings, onBusy }: { settings: AppSettings; onSettings: (s: AppSettings) => void; onBusy: (b: boolean) => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [plan, setPlan] = useState<TransmissionPlan | null>(null);
   const [error, setError] = useState<string | null>(null);

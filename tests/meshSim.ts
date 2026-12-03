@@ -71,7 +71,7 @@ export class Mesh {
       const engine = new ReceiverEngine({ profiles: PROFILES, sampleRate: SR, maxFileSize }, (e) => {
         if (!node) return;
         if (e.kind === 'control') node.handleControl(e.frame, e.origin);
-        else if (e.kind === 'sync') node.handleSync(e.link);
+        else if (e.kind === 'sync' && e.link !== 'q6') node.handleSync(e.link);
         else if (e.kind === 'burst') node.handleBurst(e.info, e.transferIds);
         else if (e.kind === 'receiver') {
           node.handleReceiverEvent(e.event);

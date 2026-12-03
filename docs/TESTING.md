@@ -403,3 +403,28 @@ frames, and hardware without high-frequency response. Regression: the whole suit
 waveforms checked bit-identical.
 
 Physical procedure and log template: [V5.md](V5.md) §12. Physical V5 results: **none yet**.
+
+# V6 testing
+
+```bash
+npm test                    # includes tests/v6quiet.test.ts (40)
+npm run bench:v6            # docs/benchmark-v6-results.md (simulation, ≈ 16 min)
+npm run bench:v6-diagnosis  # docs/v6-diagnosis.md (V5 failure analysis)
+```
+
+`tests/v6quiet.test.ts` covers:
+- **front end:** rejection, flatness, 44.1 kHz, downconversion sign, chunk invariance;
+- **filter designs** (Kaiser, Butterworth) and **parameters:** rates, band edges, Nyquist
+  validation without substitution;
+- **header** CRC and **preamble** cross-correlation between bands;
+- **generated spectrum:** peak limit and energy below 16 kHz;
+- **raw modem loopback:** every mode at 44.1 and 48 kHz with irregular chunking;
+- **CFO** at +500 ppm and **noise-only** false detections;
+- **frame round trips** with corruption rejection;
+- **end to end:** every profile from a 48 kHz sender to a 44.1 kHz receiver; empty and
+  compressed files; interrupted reception with selective resend; a lying SHA-256; speech,
+  in-band tone and keyboard; a deep comb; a device without high frequencies;
+- **V5 reception** by the V6 receiver.
+
+Synthetic environmental sounds are in `tests/envNoise.ts`. Physical procedure: [V6.md](V6.md)
+§11. Physical V6 results: **none yet**.

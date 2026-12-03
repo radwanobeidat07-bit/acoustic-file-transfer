@@ -158,7 +158,9 @@ export function App() {
           <strong>V3</strong> = bidirectional adaptive sessions, <strong>V3.1</strong> = V3 with low-latency strategies and the speed/reliability
           preference, <strong>V3.2</strong> = V3.1 with reverse-link recovery, <strong>V4</strong> = optional nearby-device discovery,
           connections and multi-file sessions around the V3.2 engine (direct Send/Receive do not use it), <strong>V5</strong> = optional
-          one-way quiet transmission at 17.5–21 kHz (Quiet transmission toggle on Send/Receive; both devices must enable it).
+          one-way quiet transmission at 17.5–21 kHz (Quiet transmission toggle on Send/Receive; both devices must enable it), <strong>V6</strong> = the
+          improved quiet modem (narrowband OFDM, band-filtered receiver with interference rejection; default when Quiet transmission is on — the
+          original V5 modem remains selectable under Advanced engineering settings → Quiet modem).
         </p>
         SHA-256 and CRC-32 verify integrity only: transmissions are not encrypted or authenticated, and anyone within earshot can
         receive them. Received files are offered for download only and are never opened automatically.

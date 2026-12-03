@@ -193,3 +193,20 @@ The quiet modem is the V1 MFSK modem with optional shaping (`MfskParams.shaping`
 renders at the device's own sample rate and is never resampled. The streaming resampler's
 0.45 × rate cut-off would remove most of the band at 44.1 kHz. The decoder worker computes
 an input spectrum only when `init.spectrum` is set (quiet receive).
+
+## V6 additions (quiet modem V6)
+
+| Path | Responsibility |
+|---|---|
+| `src/modem/quiet6/dsp.ts` | `QuietFrontEnd`: complex mixer → Kaiser FIR decimator → polyphase resampler to a fixed 3 kHz baseband; Butterworth cascade (V5 prefilter, filtered spectrum) |
+| `src/modem/quiet6/params.ts` | baseband OFDM constants, bands, modes, profiles, header, preambles, rate validation |
+| `src/modem/quiet6/modulator.ts` | burst synthesis directly at the device rate, crest-factor reduction |
+| `src/modem/quiet6/demodulator.ts` | streaming acquisition, CFO, adaptive notches, impulse blanking, noise tracking, soft decoding |
+| `src/modem/quiet6/frames.ts`, `plan.ts` | FILE / META / DATA frames, burst plans and rendering |
+| `src/components/QuietSendV6.tsx` | V6 send panel; `QuietSendPanel` picks V6 or the unchanged V5 panel |
+
+`ReceiverEngine` gains `quiet6` (one front end and demodulator per V6 band; bands the input
+rate cannot carry are skipped), `mfskPrefilterHz` (a high-pass in front of the MFSK
+demodulators only) and a `quiet6` diagnostics snapshot. The worker returns a second, filtered
+input spectrum when `spectrum.filteredHz` is set. `AcousticPlayer.playStream` plays units
+synthesised at the context's real rate (no resampler).

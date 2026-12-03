@@ -1,3 +1,4 @@
+import { DEFAULT_Q6_PROFILE, getQ6Profile, validateBand, type Q6Profile } from './modem/quiet6/params';
 import type { BitsPerCarrier } from './dsp/constellation';
 import type { CodeRate } from './dsp/convolutional';
 import {
@@ -100,6 +101,28 @@ export interface V5Settings {
   metaInterval: number;
 }
 
+/**
+ * V6: improved quiet modem (narrowband OFDM + band-isolating receiver). Shares the V5
+ * "Quiet transmission" toggle and amplitude; `modem: 'v5'` restores the original V5
+ * transmitter and receiver unchanged.
+ */
+export interface V6Settings {
+  modem: 'v6' | 'v5';
+  /** Q6 profile key (send). Receivers detect every V6 profile and mode automatically. */
+  profile: string;
+  /** V6 receiver also listens for V5 quiet transmissions. */
+  listenV5: boolean;
+  /** V6 receiver: 16 kHz high-pass in front of the V5 demodulators (rejects speech, music, fans). */
+  v5Prefilter: boolean;
+  /** Preamble acquisition threshold (normalized matched-filter correlation, 0.1–0.6). */
+  threshold: number;
+  /** Receiver stages (engineering). */
+  blanking: boolean;
+  notch: boolean;
+}
+
+export const DEFAULT_V6: V6Settings = { modem: 'v6', profile: 'q6-auto', listenV5: true, v5Prefilter: true, threshold: 0.2, blanking: true, notch: true };
+
 export const QUIET_MAX_AMPLITUDE = 0.7;
 export const QUIET_DEFAULT_AMPLITUDE = 0.35;
 
@@ -109,6 +132,7 @@ export interface AppSettings {
   v3: V3Settings;
   v4: V4Settings;
   v5: V5Settings;
+  v6: V6Settings;
   /** Profile used for sending. */
   profileId: number;
   /** What the receiver listens for: every profile ('auto') or one profile id. */
@@ -136,6 +160,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   v3: { preference: 'auto', manual: 'adaptive', adaptive: true, experimental256: false, probe: 'auto', turnaroundMs: 250, strategy: 'auto', timing: 'v3.2', reuseLink: true, schema: 32 },
   v4: { enabled: true, deviceName: '', reuseSession: true },
   v5: { enabled: false, preset: DEFAULT_QUIET_PRESET.key, custom: { ...DEFAULT_QUIET_PRESET.config }, amplitude: QUIET_DEFAULT_AMPLITUDE, listenAll: true, detectionThreshold: 0.5, metaInterval: 8 },
+  v6: { ...DEFAULT_V6 },
   profileId: DEFAULT_PROFILE_ID,
   receiveMode: 'auto',
   custom: {
@@ -186,7 +211,11 @@ export function loadSettings(): AppSettings {
       v3: { ...DEFAULT_SETTINGS.v3, ...(parsed.v3 ?? {}) },
       v4: { ...DEFAULT_SETTINGS.v4, ...(parsed.v4 ?? {}) },
       v5: { ...DEFAULT_SETTINGS.v5, ...(parsed.v5 ?? {}), custom: { ...DEFAULT_SETTINGS.v5.custom, ...(parsed.v5?.custom ?? {}) } },
+      v6: { ...DEFAULT_V6, ...(parsed.v6 ?? {}) },
     };
+    if (!getQ6Profile(merged.v6.profile)) merged.v6.profile = DEFAULT_V6.profile;
+    if (merged.v6.modem !== 'v5') merged.v6.modem = 'v6';
+    merged.v6.threshold = Math.min(0.6, Math.max(0.1, Number(merged.v6.threshold) || DEFAULT_V6.threshold));
     merged.v5.amplitude = Math.min(QUIET_MAX_AMPLITUDE, Math.max(0.02, Number(merged.v5.amplitude) || QUIET_DEFAULT_AMPLITUDE));
     // V3.0 stored the old 250 ms turnaround default: move untouched defaults to V3.1's 120 ms.
     if ((merged.v3.schema ?? 0) < 31) {
@@ -383,4 +412,11 @@ export function quietRenderOptions(c: QuietModemConfig, amplitude: number): Rend
 
 export function quietAmplitude(s: AppSettings): number {
   return Math.min(QUIET_MAX_AMPLITUDE, Math.max(0.02, s.v5.amplitude));
+}
+
+/** V6 send profile (never substitutes another band: an unsupported band is an error). */
+export function q6SendProfile(s: AppSettings, sampleRate = 48000): { ok: true; profile: Q6Profile } | { ok: false; errors: string[] } {
+  const p = getQ6Profile(s.v6.profile) ?? DEFAULT_Q6_PROFILE;
+  const errors = validateBand(p.band, sampleRate);
+  return errors.length ? { ok: false, errors } : { ok: true, profile: p };
 }

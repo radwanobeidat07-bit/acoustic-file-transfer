@@ -4,6 +4,7 @@
  * by the capture AudioWorklet (live microphone) or as 'samples' messages (WAV import).
  */
 import { analyzeWaveform, measureTone } from '../modem/quiet/spectrum';
+import { BiquadCascade } from '../modem/quiet6/dsp';
 import { LinkNode } from '../protocol/link/node';
 import type { SessionIO } from '../protocol/session/air';
 import { localCapabilities, V3_PROFILE } from '../protocol/session/links';
@@ -156,8 +157,17 @@ function flushSpectrum(): void {
     });
   }
   if (++specTick % 4 !== 0) return; // full spectrum about once a second
-  const analysis = analyzeWaveform(specRecent(specRing.length), engineRate, { loHz: spectrumReq.loHz, hiHz: spectrumReq.hiHz, displayPoints: 192 });
-  post({ type: 'spectrum', analysis, tones: toneBest });
+  const recent = specRecent(specRing.length);
+  const analysis = analyzeWaveform(recent, engineRate, { loHz: spectrumReq.loHz, hiHz: spectrumReq.hiHz, displayPoints: 192 });
+  // Raw vs filtered: the same audio through the receiver's band filter (fresh filter; the
+  // first 10 ms of start-up transient are skipped).
+  let filtered: ReturnType<typeof analyzeWaveform> | undefined;
+  if (spectrumReq.filteredHz) {
+    const hp = BiquadCascade.butterworthHighpass(spectrumReq.filteredHz, engineRate, 8);
+    const y = hp.process(recent);
+    filtered = analyzeWaveform(y.subarray(Math.round(engineRate * 0.01)), engineRate, { loHz: spectrumReq.loHz, hiHz: spectrumReq.hiHz, displayPoints: 192 });
+  }
+  post({ type: 'spectrum', analysis, filtered, tones: toneBest });
 }
 
 function flushUi(): void {
@@ -190,18 +200,28 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
   switch (msg.type) {
     case 'init': {
       engine = new ReceiverEngine(
-        { profiles: msg.profiles, sampleRate: msg.sampleRate, maxFileSize: msg.maxFileSize, detectionThreshold: msg.detectionThreshold, acceptData: msg.acceptData },
+        {
+          profiles: msg.profiles,
+          sampleRate: msg.sampleRate,
+          maxFileSize: msg.maxFileSize,
+          detectionThreshold: msg.detectionThreshold,
+          acceptData: msg.acceptData,
+          quiet6: msg.quiet6,
+          mfskPrefilterHz: msg.mfskPrefilterHz,
+          q6Threshold: msg.q6Threshold,
+          q6Stages: msg.q6Stages,
+        },
         (e) => {
           if (link) {
             // V4 mode: the link node owns every session on this device.
             if (e.kind === 'control') link.handleControl(e.frame, e.origin);
-            else if (e.kind === 'sync') link.handleSync(e.link);
+            else if (e.kind === 'sync' && e.link !== 'q6') link.handleSync(e.link);
             else if (e.kind === 'burst') link.handleBurst(e.info, e.transferIds);
             else if (e.kind === 'receiver') link.handleReceiverEvent(e.event);
           } else if (e.kind === 'control') {
             sender?.handleControl(e.frame, e.origin);
             rxSession?.handleControl(e.frame, e.origin);
-          } else if (e.kind === 'sync') {
+          } else if (e.kind === 'sync' && e.link !== 'q6') {
             sender?.handleSync(e.link);
           } else if (e.kind === 'burst') {
             rxSession?.handleBurst(e.info, e.transferIds);

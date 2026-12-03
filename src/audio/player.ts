@@ -145,6 +145,67 @@ export class AcousticPlayer {
     tick();
   }
 
+  /**
+   * Play units synthesised directly at the output rate (V6: rate-independent modem, no
+   * resampling). `prepare` receives the context's real sample rate and may throw (e.g. a
+   * band the output cannot reproduce): nothing is played then.
+   */
+  async playStream(opts: {
+    prepare: (sampleRate: number) => { units: Iterator<{ samples: Float32Array; index: number }>; duration: number; total: number };
+    onProgress: (p: PlaybackProgress) => void;
+    onEnded: (completed: boolean) => void;
+  }): Promise<void> {
+    this.stop();
+    preferPlaybackSession();
+    const ctx = createAudioContext({ latencyHint: 'playback' });
+    this.ctx = ctx;
+    await ctx.resume();
+    const sr = ctx.sampleRate;
+    let prepared;
+    try {
+      prepared = opts.prepare(sr);
+    } catch (e) {
+      this.stop();
+      throw e;
+    }
+    const { units, duration, total } = prepared;
+    const t0 = ctx.currentTime + 0.15;
+    let next = t0;
+    let exhausted = false;
+    let peak = 0, rms = 0;
+    this.wakeLock = await acquireWakeLock();
+    const tick = () => {
+      const now = ctx.currentTime;
+      while (!exhausted && next - now < LOOKAHEAD) {
+        const r = units.next();
+        if (r.done) { exhausted = true; break; }
+        const samples = r.value.samples;
+        if (!samples.length) continue;
+        let pk = 0, sq = 0;
+        for (let i = 0; i < samples.length; i++) { const a = Math.abs(samples[i]); if (a > pk) pk = a; sq += samples[i] * samples[i]; }
+        if (r.value.index >= 0) { peak = pk; rms = Math.sqrt(sq / samples.length); }
+        const buf = ctx.createBuffer(1, samples.length, sr);
+        buf.getChannelData(0).set(samples);
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(ctx.destination);
+        src.start(next);
+        const end = next + samples.length / sr;
+        this.scheduled.push({ start: next, end, index: r.value.index, frame: null, source: src });
+        next = end;
+      }
+      this.scheduled = this.scheduled.filter((x) => x.end > now - 1);
+      const cur = this.scheduled.find((x) => x.start <= now && now < x.end);
+      opts.onProgress({ index: cur ? cur.index : now < t0 ? -1 : total, total, frame: null, elapsed: Math.max(0, now - t0), duration, sampleRate: sr, signalRate: sr, peak, rms, clipped: null });
+      if (exhausted && now >= next) {
+        this.stopTimer();
+        opts.onEnded(true);
+      }
+    };
+    this.timer = setInterval(tick, 100);
+    tick();
+  }
+
   private stopTimer(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;

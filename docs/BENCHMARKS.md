@@ -172,3 +172,18 @@ comparison on the shared harness, generated-waveform spectra (with and without g
 receiver processing cost. V5 is also part of `IMPLEMENTATIONS` in
 `tests/bench/harness.ts`, so `npm run bench:compare` includes it. The full compare matrix
 was not re-run for V5. Physical results, distance and audibility: unavailable.
+
+## V6 (simulation)
+
+`npm run bench:v6` → [benchmark-v6-results.md](benchmark-v6-results.md). The run covers
+V5 against V6 profiles on 13 channel models, 13 synthetic sounds at 4 levels with three
+receivers (with Wilson intervals), disturbance timing, sizes from 50 B to 100 KiB with V2 for
+scale, 13 minutes of noise only, generated spectra, front-end response, CPU and a stage
+ablation.
+
+- **Headline:** 50 B in 1.75 s (V5: 9.43 s); ≈ 975 bit/s sustained; 92 % completion at
+  +10…+30 dB sound.
+- **Worse than V5:** broadband noise, sound loud enough to clip the microphone (+40 dB), and
+  RT60 0.6 s reverberation.
+
+Summary and limitations: [V6.md](V6.md) §7–§8. Physical results: unavailable.

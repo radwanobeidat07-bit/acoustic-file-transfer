@@ -170,7 +170,7 @@ export async function sessionPair(o: SessionPairOptions): Promise<SessionPair> {
   let receiver: ReceiverSession | null = null;
   const txEngine = new ReceiverEngine({ profiles: PROFILES, sampleRate: SR, maxFileSize: 1 << 20, acceptData: false }, (e) => {
     if (e.kind === 'control') sender?.handleControl(e.frame, e.origin);
-    else if (e.kind === 'sync') sender?.handleSync(e.link);
+    else if (e.kind === 'sync' && e.link !== 'q6') sender?.handleSync(e.link);
   });
   const rxEngine = new ReceiverEngine({ profiles: PROFILES, sampleRate: SR, maxFileSize: 1 << 20 }, (e) => {
     if (e.kind === 'control') receiver?.handleControl(e.frame, e.origin);

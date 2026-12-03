@@ -9,7 +9,8 @@ import {
   validateQuietConfig,
   type QuietModemConfig,
 } from '../modem/quiet/profiles';
-import { QUIET_DEFAULT_AMPLITUDE, QUIET_MAX_AMPLITUDE, quietSendProfile, type AppSettings } from '../settings';
+import { bandEdges, getQ6Profile, infoBitrate, Q6_PROFILES, rawBitrate, validateBand } from '../modem/quiet6/params';
+import { DEFAULT_V6, QUIET_DEFAULT_AMPLITUDE, QUIET_MAX_AMPLITUDE, quietSendProfile, type AppSettings } from '../settings';
 import { Notice } from './ui';
 
 export const QUIET_DESCRIPTION = 'Transfers files using high-frequency sound. Compatibility and speed may vary.';
@@ -95,6 +96,68 @@ export function AnalysisStats({ a }: { a: WaveformAnalysis }) {
   );
 }
 
+/** V6 quiet modem controls. */
+function Quiet6Settings({ settings, onSettings }: { settings: AppSettings; onSettings: (s: AppSettings) => void }) {
+  const v6 = settings.v6;
+  const set = (patch: Partial<AppSettings['v6']>) => onSettings({ ...settings, v6: { ...v6, ...patch } });
+  const p = getQ6Profile(v6.profile) ?? Q6_PROFILES[0];
+  const e = bandEdges(p.band);
+  const bad48 = validateBand(p.band, 48000), bad44 = validateBand(p.band, 44100);
+  return (
+    <>
+      <div className="grid2">
+        <label>
+          Quiet modem
+          <select value={v6.modem} onChange={(ev) => set({ modem: ev.target.value as 'v6' | 'v5' })}>
+            <option value="v6">V6 — narrowband OFDM, band-filtered receiver (default)</option>
+            <option value="v5">Original V5 modem (MFSK, unchanged sender and receiver)</option>
+          </select>
+        </label>
+        <label>
+          V6 profile (send; receivers detect every V6 profile automatically)
+          <select value={v6.profile} disabled={v6.modem !== 'v6'} onChange={(ev) => set({ profile: ev.target.value })}>
+            {Q6_PROFILES.map((x) => <option key={x.key} value={x.key}>{x.name}{x.key === Q6_PROFILES[0].key ? ' (default)' : ''}</option>)}
+          </select>
+        </label>
+        <label>
+          V6 receiver also listens for V5 transmissions
+          <select value={v6.listenV5 ? 'yes' : 'no'} disabled={v6.modem !== 'v6'} onChange={(ev) => set({ listenV5: ev.target.value === 'yes' })}>
+            <option value="yes">Yes (default)</option>
+            <option value="no">No (V6 only, less processing)</option>
+          </select>
+        </label>
+        <label>
+          Band filter in front of the V5 demodulators (16 kHz high-pass)
+          <select value={v6.v5Prefilter ? 'on' : 'off'} disabled={v6.modem !== 'v6' || !v6.listenV5} onChange={(ev) => set({ v5Prefilter: ev.target.value === 'on' })}>
+            <option value="on">On (default: rejects speech, music, fans)</option>
+            <option value="off">Off (as the original V5 receiver)</option>
+          </select>
+        </label>
+        <label>
+          V6 acquisition threshold (normalized correlation 0.1–0.6; lower = more sensitive)
+          <input type="number" step={0.05} min={0.1} max={0.6} value={v6.threshold} disabled={v6.modem !== 'v6'} onChange={(ev) => set({ threshold: Math.min(0.6, Math.max(0.1, Number(ev.target.value) || 0.2)) })} />
+        </label>
+        <label>
+          Interference rejection
+          <span>
+            <label className="inline"><input type="checkbox" checked={v6.blanking} disabled={v6.modem !== 'v6'} onChange={(ev) => set({ blanking: ev.target.checked })} /> impulse blanking</label>{' '}
+            <label className="inline"><input type="checkbox" checked={v6.notch} disabled={v6.modem !== 'v6'} onChange={(ev) => set({ notch: ev.target.checked })} /> adaptive tone notches</label>
+          </span>
+        </label>
+      </div>
+      {v6.modem === 'v6' && (
+        <p className="small">
+          {(e.lo / 1000).toFixed(2)}–{(e.hi / 1000).toFixed(2)} kHz · {p.band.hiK - p.band.loK + 1} carriers of 46.9 Hz · metadata {p.metaMode.label} · data {p.mode.label} ({rawBitrate(p.band, p.mode)} bit/s raw,{' '}
+          {Math.round(infoBitrate(p.band, p.mode))} bit/s coded) · {bad48.length ? <strong>not usable at 48 kHz</strong> : bad44.length ? 'needs 48 kHz' : 'usable at 44.1 and 48 kHz'}
+          {p.experimental ? ' · experimental: many speakers and microphones do not reproduce 20–21 kHz' : ''}
+        </p>
+      )}
+      <button type="button" onClick={() => set({ ...DEFAULT_V6 })}>Reset V6 settings</button>
+      <p className="small muted">The V5 settings below apply when the original V5 modem is selected (and to V5 reception by the V6 receiver). Volume is shared.</p>
+    </>
+  );
+}
+
 /** Advanced quiet modem controls (inside "Advanced engineering settings"). */
 export function QuietSettings({ settings, onSettings }: { settings: AppSettings; onSettings: (s: AppSettings) => void }) {
   const v5 = settings.v5;
@@ -108,7 +171,9 @@ export function QuietSettings({ settings, onSettings }: { settings: AppSettings;
   const num = (v: string, d: number) => (Number.isFinite(Number(v)) && v !== '' ? Number(v) : d);
   return (
     <details className="panel">
-      <summary>Quiet modem (V5)</summary>
+      <summary>Quiet modem (V6 / V5)</summary>
+      <Quiet6Settings settings={settings} onSettings={onSettings} />
+      <h4>V5 quiet modem</h4>
       <div className="grid2">
         <label>
           Quiet profile (send; the receiver listens for all built-in profiles by default)

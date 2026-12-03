@@ -1,5 +1,6 @@
 import type { WaveformAnalysis } from '../modem/quiet/spectrum';
 import type { LinkProfile } from '../modem/profiles';
+import type { Q6Band } from '../modem/quiet6/params';
 import type { Preference, TxConfig } from '../protocol/adaptive/linkController';
 import type { LinkCache, StrategyChoice } from '../protocol/adaptive/strategy';
 import type { LinkSnapshot } from '../protocol/link/node';
@@ -67,7 +68,7 @@ export type LinkCommand =
   | { cmd: 'announce' };
 
 export type ToWorker =
-  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean; spectrum?: SpectrumRequest }
+  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean; spectrum?: SpectrumRequest; quiet6?: Q6Band[]; mfskPrefilterHz?: number | null; q6Threshold?: number; q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean } }
   /** V5: clear the test-tone maxima collected so far. */
   | { type: 'spectrum-reset' }
   /** A MessagePort on which raw Float32Array sample blocks arrive (from the capture AudioWorklet). */
@@ -86,6 +87,8 @@ export interface SpectrumRequest {
   loHz: number;
   hiHz: number;
   testTones?: number[];
+  /** Also report the spectrum after the receiver's band filter (high-pass at this frequency), for a raw-vs-filtered comparison. */
+  filteredHz?: number;
 }
 
 /** Best measurement of a test tone since the last reset (digital levels, not sound pressure). */
@@ -99,7 +102,7 @@ export interface ToneReport {
 }
 
 export type FromWorker =
-  | { type: 'spectrum'; analysis: WaveformAnalysis; tones: ToneReport[] }
+  | { type: 'spectrum'; analysis: WaveformAnalysis; filtered?: WaveformAnalysis; tones: ToneReport[] }
   | { type: 'snapshot'; snapshot: EngineSnapshot }
   | { type: 'logs'; entries: LogEntry[] }
   | {

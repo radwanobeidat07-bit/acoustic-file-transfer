@@ -170,3 +170,32 @@ export function reverb(x: Float32Array, sr: number, rt60: number, wet: number, s
   }
   return out;
 }
+
+/**
+ * Band-limited resampling (Kaiser-windowed sinc, 64 taps, cutoff 0.45 × the lower rate):
+ * models a real clock-rate difference, which ADC/DAC filtering keeps free of the
+ * in-band images and droop that linear interpolation adds near 19 kHz.
+ */
+export function resampleSinc(x: Float32Array, ratio: number): Float32Array {
+  const n = Math.floor((x.length - 1) * ratio);
+  const out = new Float32Array(n);
+  const half = 32;
+  const fc = 0.45 * Math.min(1, ratio);
+  const beta = 8;
+  const i0 = (v: number) => { let s = 1, t = 1; const q = (v * v) / 4; for (let k = 1; k < 40; k++) { t *= q / (k * k); s += t; } return s; };
+  const ib = i0(beta);
+  for (let i = 0; i < n; i++) {
+    const t = i / ratio;
+    const c = Math.floor(t);
+    let acc = 0;
+    for (let k = c - half + 1; k <= c + half; k++) {
+      if (k < 0 || k >= x.length) continue;
+      const d = t - k;
+      const s = Math.abs(d) < 1e-9 ? 2 * fc : Math.sin(2 * Math.PI * fc * d) / (Math.PI * d);
+      const r = d / half;
+      acc += x[k] * s * (Math.abs(r) < 1 ? i0(beta * Math.sqrt(1 - r * r)) / ib : 0);
+    }
+    out[i] = acc;
+  }
+  return out;
+}

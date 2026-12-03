@@ -10,6 +10,10 @@ import type { DemodulatorStatus, FrameInfo } from '../modem/types';
 import { frameTypeName, FrameType, type Frame } from '../protocol/frame';
 import { FrameCodec, type FrameDecodeResult } from '../protocol/frameCodec';
 import { formatBytes } from '../utils/bytes';
+import { BiquadCascade, QuietFrontEnd } from '../modem/quiet6/dsp';
+import { Q6Demodulator, type Q6BurstInfo, type Q6DemodStatus } from '../modem/quiet6/demodulator';
+import { decodeQ6Frame, toV1Frames } from '../modem/quiet6/frames';
+import { FB as Q6_FB, Q6_PROFILES, rawBitrate as q6RawBitrate, validateBand, type Q6Band } from '../modem/quiet6/params';
 import { TransferReceiver, type ReceiverEvent, type TransferSnapshot } from './receiver';
 
 export interface EngineOptions {
@@ -31,6 +35,14 @@ export interface EngineOptions {
    * false: it only needs CONTROL frames and must not reassemble its own playback.
    */
   acceptData?: boolean;
+  /** V6 quiet receive: bands to listen on (each gets a band-isolating front end and a V6 demodulator). */
+  quiet6?: Q6Band[];
+  /** V6 receiver: high-pass the input of the V5 MFSK demodulators at this frequency (null/undefined = off, the V5 behaviour). */
+  mfskPrefilterHz?: number | null;
+  /** V6 acquisition threshold (0..1, default 0.2). */
+  q6Threshold?: number;
+  /** V6 receiver stages (engineering / ablation; all default on). */
+  q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean };
 }
 
 export type LogLevel = 'info' | 'ok' | 'warn' | 'error';
@@ -51,9 +63,9 @@ export interface FrameStats {
 }
 
 export interface DetectedLink {
-  kind: 'mfsk' | 'ofdm';
+  kind: 'mfsk' | 'ofdm' | 'q6';
   /** Physical-layer generation of the detected signal. */
-  generation: 'V1' | 'V2';
+  generation: 'V1' | 'V2' | 'V6';
   profileName: string;
   modulation: string;
   /** Stream time of the last frame decoded on this link. */
@@ -70,6 +82,33 @@ export interface OfdmSnapshot {
 }
 
 export type SyncState = 'searching' | 'signal detected' | 'acquiring sync' | 'decoding header' | 'receiving payload';
+
+export interface Q6BandSnapshot extends Q6DemodStatus {
+  key: string;
+  label: string;
+  /** In-band (filtered) input level, passband RMS equivalent (dBFS). */
+  bandRmsDb: number;
+}
+
+export interface Q6Snapshot {
+  bands: Q6BandSnapshot[];
+  /** Full-band microphone level (dBFS) and clipping since the previous snapshot. */
+  rawRmsDb: number;
+  rawPeakDb: number;
+  clippedSamples: number;
+  /** Bursts whose header was valid but whose frame failed CRC-32 or parsing. */
+  corruptBursts: number;
+  /** Most recent rejected acquisition candidates (stage and reason). */
+  rejections: Array<{ t: number; band: string; score: number; reason: string }>;
+  /** V5 MFSK prefilter in use (Hz) or null. */
+  mfskPrefilterHz: number | null;
+  /** Bursts decoded with a valid frame (all bands). */
+  bursts: number;
+  /** Impulse-blanker sub-blocks zeroed (all bands). */
+  blanked: number;
+  /** Most recent successfully demodulated burst (any band). */
+  lastBurst: (Q6BurstInfo & { band: string; modeLabel: string }) | null;
+}
 
 export interface EngineSnapshot {
   sampleRate: number;
@@ -90,6 +129,8 @@ export interface EngineSnapshot {
   /** Decoder CPU time / audio time since the previous snapshot (100 % = just keeping up). */
   processingLoad: number;
   transfers: TransferSnapshot[];
+  /** V6 quiet receiver state (null when not listening for V6). */
+  quiet6: Q6Snapshot | null;
 }
 
 /** Physical-layer context of a decoded frame (for V3 sessions: reply in kind, measure the link). */
@@ -109,7 +150,7 @@ export type EngineEvent =
   /** A CONTROL frame (V3 session message) decoded and integrity-checked. */
   | { kind: 'control'; frame: Frame; origin: FrameOrigin }
   /** A preamble was detected and the decoder is acquiring a frame/burst (something is arriving). */
-  | { kind: 'sync'; link: 'ofdm' | 'mfsk' }
+  | { kind: 'sync'; link: 'ofdm' | 'mfsk' | 'q6' }
   /** An OFDM burst was demodulated (whatever its frames' fate) — link measurement. */
   | { kind: 'burst'; info: OfdmBurstInfo; header: BurstHeader; framesOk: number; framesBad: number; transferIds: number[] };
 
@@ -142,6 +183,10 @@ export class ReceiverEngine {
   private cpuSamples = 0;
   private mfskOn = true;
   readonly listeningFor: string[];
+  private readonly prefilter: BiquadCascade | null = null;
+  private readonly q6: Array<{ band: Q6Band; fe: QuietFrontEnd; demod: Q6Demodulator; bandE: number; bandN: number }> = [];
+  private q6Rejections: Q6Snapshot['rejections'] = [];
+  private q6Corrupt = 0;
 
   constructor(
     readonly options: EngineOptions,
@@ -172,7 +217,33 @@ export class ReceiverEngine {
         }),
       };
     }
-    this.listeningFor = [...this.mfsk.map((c) => c.profile.name), ...(this.ofdm ? ['V2 · OFDM (any configuration, read from each burst header)'] : [])];
+    if (options.mfskPrefilterHz && this.mfsk.length) this.prefilter = BiquadCascade.butterworthHighpass(options.mfskPrefilterHz, options.sampleRate, 8);
+    for (const band of options.quiet6 ?? []) {
+      if (validateBand(band, options.sampleRate).length) continue;
+      const fe = new QuietFrontEnd({ sampleRate: options.sampleRate, centerHz: band.centerHz });
+      const entry = { band, fe, demod: null as unknown as Q6Demodulator, bandE: 0, bandN: 0 };
+      entry.demod = new Q6Demodulator(
+        band,
+        {
+          burst: (body, info) => this.onQ6Burst(band, body, info),
+          locked: () => {
+            this.stats.preambles++;
+            this.onEvent({ kind: 'sync', link: 'q6' });
+          },
+          rejected: (r) => {
+            this.stats.abandoned++;
+            this.noteQ6Rejection(band, r.sample / Q6_FB, r.score, `header: ${r.reason}`);
+          },
+        },
+        { threshold: options.q6Threshold, ...options.q6Stages },
+      );
+      this.q6.push(entry);
+    }
+    this.listeningFor = [
+      ...this.mfsk.map((c) => `${c.profile.name}${this.prefilter ? ` (input high-passed at ${(options.mfskPrefilterHz! / 1000).toFixed(1)} kHz)` : ''}`),
+      ...(this.ofdm ? ['V2 · OFDM (any configuration, read from each burst header)'] : []),
+      ...this.q6.map((q) => `V6 · ${q.band.label} (any V6 mode, read from each burst header)`),
+    ];
   }
 
   private makeMfskDemod(ch: MfskChannel): MfskDemodulator {
@@ -241,8 +312,15 @@ export class ReceiverEngine {
     this.count += x.length;
     this.peak = pk;
     const t0 = performance.now();
-    if (this.mfskOn) for (const ch of this.mfsk) ch.demod.push(x);
+    if (this.mfskOn && this.mfsk.length) {
+      const xm = this.prefilter ? this.prefilter.process(x) : x;
+      for (const ch of this.mfsk) ch.demod.push(xm);
+    }
     if (this.ofdm) this.ofdm.demod.push(this.ofdm.resampler.push(x));
+    for (const q of this.q6) {
+      const r = q.fe.push(x);
+      q.demod.push(r.re, r.im, r.count);
+    }
     this.cpuMs += performance.now() - t0;
     this.cpuSamples += x.length;
     this.samples += x.length;
@@ -326,6 +404,38 @@ export class ReceiverEngine {
     );
   }
 
+  private noteQ6Rejection(band: Q6Band, t: number, score: number, reason: string): void {
+    this.q6Rejections.push({ t, band: band.label, score, reason });
+    if (this.q6Rejections.length > 12) this.q6Rejections.shift();
+  }
+
+  private onQ6Burst(band: Q6Band, body: Uint8Array, info: Q6BurstInfo): void {
+    const t0 = info.startSample / Q6_FB;
+    const t1 = info.endSample / Q6_FB;
+    const quality = `${info.mode.label}, SNR ${info.snrDb.toFixed(1)} dB, EVM ${info.evmDb.toFixed(1)} dB, offset ${info.cfoHz.toFixed(1)} Hz, sync ${info.score.toFixed(2)}, bits corrected ${info.correctedBits}${info.impulseCells ? `, impulse cells ${info.impulseCells}` : ''}${info.weakCarriers ? `, weak carriers ${info.weakCarriers}` : ''}`;
+    const r = decodeQ6Frame(body, this.options.maxFileSize);
+    if (!r.ok) {
+      this.stats.corrupt++;
+      this.q6Corrupt++;
+      this.noteQ6Rejection(band, t1, info.score, `frame: ${r.reason}`);
+      this.log('warn', `V6 burst (${band.label}) rejected: ${r.reason} — ${quality}`, t1);
+      this.receiver.noteCorrupt(undefined, r.reason, t1);
+      return;
+    }
+    // The burst header carries band-independent mode only; report the first profile of this band using it.
+    const profile = Q6_PROFILES.find((p) => p.band.key === band.key && p.mode.id === info.mode.id) ?? Q6_PROFILES.find((p) => p.band.key === band.key)!;
+    this.stats.valid++;
+    if (this.options.acceptData === false) return;
+    const tid = (r.frame.type === 'data' ? r.frame.tid : r.frame.info.tid) | 0x51600000;
+    if (this.transferFilter && !this.transferFilter(tid >>> 0)) return;
+    this.detected = { kind: 'q6', generation: 'V6', profileName: profile.name, modulation: `V6 OFDM ${info.mode.label}`, t: t1 };
+    this.lastQ6Bitrate = q6RawBitrate(band, info.mode);
+    const what = r.frame.type === 'data' ? `DATA #${r.frame.seq} (${r.frame.data.length} B)` : r.frame.type === 'file' ? `FILE (metadata + ${r.frame.data.length} B)` : 'META';
+    this.log('info', `V6 ${what} ok — ${quality}`, t1);
+    for (const f of toV1Frames(r.frame, profile.id)) this.receiver.acceptFrame(f, t0, t1);
+  }
+  private lastQ6Bitrate = 0;
+
   private onReceiverEvent(e: ReceiverEvent): void {
     this.onEvent({ kind: 'receiver', event: e });
     const t = this.time(this.samples);
@@ -364,13 +474,45 @@ export class ReceiverEngine {
       if (!primary || score > primary.score) primary = { ch, st, score };
     }
     const os = this.ofdm?.demod.status() ?? null;
+    let q6snap: Q6Snapshot | null = null;
+    let q6State = 'search' as Q6DemodStatus['state'];
+    let q6Peak = 0;
+    if (this.q6.length) {
+      const raw = this.q6[0].fe.takeStats();
+      const bands: Q6BandSnapshot[] = this.q6.map((q, i) => {
+        const st = q.demod.status();
+        const lv = i === 0 ? raw : q.fe.takeStats();
+        if (st.state !== 'search') q6State = st.state;
+        q6Peak = Math.max(q6Peak, st.recentPeak);
+        return { ...st, key: q.band.key, label: q.band.label, bandRmsDb: 20 * Math.log10(Math.max(lv.bandRms, 1e-10)) };
+      });
+      q6snap = {
+        bands,
+        rawRmsDb: 20 * Math.log10(Math.max(raw.rawRms, 1e-10)),
+        rawPeakDb: 20 * Math.log10(Math.max(raw.rawPeak, 1e-10)),
+        clippedSamples: raw.clipped,
+        corruptBursts: this.q6Corrupt,
+        rejections: [...this.q6Rejections],
+        mfskPrefilterHz: this.options.mfskPrefilterHz ?? null,
+        bursts: bands.reduce((a, b) => a + b.bursts, 0),
+        blanked: this.q6.reduce((a, q) => a + q.demod.blanked, 0),
+        lastBurst: (() => {
+          let best: (Q6BurstInfo & { band: string; modeLabel: string }) | null = null;
+          for (const b of bands) if (b.lastBurst && (!best || b.lastBurst.endSample > best.endSample)) best = { ...b.lastBurst, band: b.label, modeLabel: b.lastBurst.mode.label };
+          return best;
+        })(),
+      };
+    }
     let sync: SyncState = 'searching';
     if (os && os.state === 'payload') sync = 'receiving payload';
     else if (os && os.state === 'header') sync = 'decoding header';
     else if (os && os.state === 'acquire') sync = 'acquiring sync';
+    else if (q6State === 'body') sync = 'receiving payload';
+    else if (q6State === 'header') sync = 'decoding header';
+    else if (q6State === 'peak') sync = 'acquiring sync';
     else if (primary?.st.state === 'data') sync = 'receiving payload';
     else if (primary?.st.state === 'acquire') sync = 'acquiring sync';
-    else if ((primary?.st.recentPeakScore ?? 0) > 0.35 || (os?.recentSyncScore ?? 0) > 0.4) sync = 'signal detected';
+    else if ((primary?.st.recentPeakScore ?? 0) > 0.35 || (os?.recentSyncScore ?? 0) > 0.4 || q6Peak > 0.12) sync = 'signal detected';
 
     const detectedOfdm = this.detected?.kind === 'ofdm';
     const audioMs = (this.cpuSamples / this.options.sampleRate) * 1000;
@@ -389,9 +531,10 @@ export class ReceiverEngine {
       detected: this.detected,
       inputRmsDb: 20 * Math.log10(Math.max(rms, 1e-10)),
       inputPeakDb: 20 * Math.log10(Math.max(this.peak, 1e-10)),
-      rawBitrate: detectedOfdm && this.lastBurst ? this.lastBurst.rawBitrate : primary ? rawBitrate(primary.ch.profile.modem) : 0,
+      rawBitrate: this.detected?.kind === 'q6' ? this.lastQ6Bitrate : detectedOfdm && this.lastBurst ? this.lastBurst.rawBitrate : primary ? rawBitrate(primary.ch.profile.modem) : 0,
       processingLoad: audioMs > 0 ? (this.cpuMs / audioMs) * 100 : 0,
       transfers: this.receiver.snapshots(),
+      quiet6: q6snap,
     };
     this.sumSq = 0;
     this.count = 0;

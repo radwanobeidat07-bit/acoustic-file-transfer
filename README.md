@@ -1,4 +1,19 @@
-# Acoustic File Transfer — V5
+# Acoustic File Transfer — V6
+
+> **V6** makes Quiet transmission faster and more resistant to nearby sounds. The new default
+> quiet modem is narrowband OFDM in **18.5–20 kHz** (32 carriers, differential PSK,
+> convolutional code with soft decoding). The receiver removes everything below 17 kHz
+> (≥ 79 dB), notches persistent in-band tones and blanks clicks.
+>
+> **Simulated, receiver-verified:**
+> - the 50-byte test file takes **1.75 s** (V5: 9.4 s; V6 Standard: 1.07 s);
+> - sustained rate is **≈ 975 bit/s** (V5: 131);
+> - completion is **92 %** with sound up to 30 dB louder than the signal (V5: 77 %).
+>
+> **Worse than V5:** broadband noise, sound loud enough to clip the microphone, and very
+> reverberant rooms. For these, choose the *Original V5 modem*, which is still available and
+> unchanged; the V6 receiver also decodes V5. **No physical V6 test has been made.** Details:
+> [docs/V6.md](docs/V6.md).
 
 > **V5** adds **Quiet transmission**, an On/Off toggle on Send and Receive. It is a one-way
 > modem in the **18.5–20 kHz** band (tone-hopping FSK with frequency glides and long fades),
@@ -73,8 +88,10 @@ The user chooses only a file and, optionally, a preference on the slider: **Spee
 4. The receiver shows progress and offers the file only after its SHA-256 matches. One-way:
    if packets are missing, send them again with *Send only packets*.
 
-The profile, band, amplitude and modem parameters are under *Advanced engineering settings →
-Quiet modem*. Children, young adults and animals may hear these frequencies: stop if
+The modem (V6, default, or the original V5), profile, band, amplitude and receiver stages are
+under *Advanced engineering settings → Quiet modem*. If V6 fails in a very loud or very
+reverberant room, try *V6 Robust*, then the *Original V5 modem* on the sender; a V6 receiver
+decodes both. Children, young adults and animals may hear these frequencies: stop if
 anyone is bothered, and never test with headphones on.
 
 ## Using V4 (Nearby devices)
@@ -102,6 +119,7 @@ npm run e2e:built   # real-time V3 session between the two built worker bundles
 npm run e2e:v4      # real-time V4 discovery/connect/offer/transfer between built workers
 npm run bench:v4    # V4 simulated benchmark -> docs/benchmark-v4-results.md
 npm run bench:v5    # V5 quiet-mode simulated benchmark -> docs/benchmark-v5-results.md
+npm run bench:v6    # V6 quiet-mode benchmark (V5 vs V6, noise, sizes) -> docs/benchmark-v6-results.md
 npm run bench:v3    # V3 simulated benchmark -> docs/benchmark-v3-results.md
 npm run dev         # http://localhost:5173 (one device: localhost is a secure context)
 npm run dev:lan     # https://<your-ip>:5173 with a self-signed certificate, for phones
@@ -174,6 +192,7 @@ transfers. Compression gains are reported separately and never counted as modem 
 
 ## Documentation
 
+- [docs/V6.md](docs/V6.md) — V6 quiet modem: diagnosis of V5 failures, design, interference rejection, results, where it is worse, physical procedure
 - [docs/V5.md](docs/V5.md) — V5 quiet transmission: modulation choice (measured), profiles, spectrum, safety, results, physical procedure, limitations
 - [docs/V4.md](docs/V4.md) — V4 discovery, connections, sessions, file sharing, security, benchmarks, physical procedures, limitations
 - [docs/V3.2.md](docs/V3.2.md) — V3.2 regression investigation, root cause, fixes, results

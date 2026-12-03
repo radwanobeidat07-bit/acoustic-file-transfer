@@ -10,6 +10,34 @@ import { formatBytes } from '../utils/bytes';
 import { AnalysisStats, QUIET_DESCRIPTION, QuietSafetyNote, SpectrumChart, TEST_TONES } from './QuietCommon';
 import { ReceivedFileCard } from './ReceivePanel';
 import { Notice, Progress, Stat } from './ui';
+import { bandEdges, getQ6Profile, Q6_BANDS } from '../modem/quiet6/params';
+import type { Q6Snapshot } from '../transfer/engine';
+
+const db = (x: number | null | undefined, d = 1) => (x == null || !Number.isFinite(x) ? '—' : `${x.toFixed(d)} dB`);
+
+/** V6 receiver diagnostics (engineering detail, collapsed by default). */
+function Q6Diagnostics({ q }: { q: Q6Snapshot }) {
+  const live = q.bands.filter((b) => b.detections || b.state !== 'search');
+  const last = q.lastBurst;
+  return (
+    <details>
+      <summary>V6 receiver diagnostics</summary>
+      <table className="kv small">
+        <tbody>
+          <tr><th>Microphone level (raw / in band)</th><td>{db(q.rawRmsDb)}FS / {db(Math.max(...q.bands.map((b) => b.bandRmsDb)))}FS{q.clippedSamples ? ` · ${q.clippedSamples} clipped samples (input overload: lower the sender volume or move apart)` : ''}</td></tr>
+          <tr><th>Last burst</th><td>{last ? `${last.band} · ${last.modeLabel} · SNR ${db(last.snrDb)} · EVM ${db(last.evmDb)} · correlation ${(last.score * 100).toFixed(0)} % · CFO ${last.cfoHz.toFixed(1)} Hz · ${last.impulseCells} impulse-hit cells · ${last.correctedBits} corrected bits` : '—'}</td></tr>
+          <tr><th>Bursts OK / corrupt (CRC-32) / header rejected</th><td>{q.bursts} / {q.corruptBursts} / {q.bands.reduce((a, b) => a + b.headerFailures, 0)}</td></tr>
+          <tr><th>Impulses blanked</th><td>{q.blanked}</td></tr>
+          {q.bands.map((b) => (
+            <tr key={b.key}><th>{b.label}</th><td>{b.state} · peak correlation {(b.recentPeak * 100).toFixed(0)} % · noise floor {db(b.noiseFloorDb)}FS · detections {b.detections}{b.tonalHz.length ? ` · tones removed at ${b.tonalHz.map((h) => (h / 1000).toFixed(2)).join(', ')} kHz` : ''}</td></tr>
+          ))}
+          {q.rejections.length > 0 && <tr><th>Recent rejections</th><td>{q.rejections.slice(-5).map((r) => r.reason).join(' · ')}</td></tr>}
+        </tbody>
+      </table>
+      {live.length === 0 && <p className="small muted">No V6 preamble detected yet.</p>}
+    </details>
+  );
+}
 
 export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings; onBusy: (b: boolean) => void }) {
   const env = useMemo(() => checkEnvironment(), []);
@@ -17,7 +45,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
   const [mic, setMic] = useState<MicInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [snap, setSnap] = useState<EngineSnapshot | null>(null);
-  const [spectrum, setSpectrum] = useState<{ analysis: WaveformAnalysis; tones: ToneReport[] } | null>(null);
+  const [spectrum, setSpectrum] = useState<{ analysis: WaveformAnalysis; filtered?: WaveformAnalysis; tones: ToneReport[] } | null>(null);
   const [files, setFiles] = useState<Array<ReceivedFile & { url: string }>>([]);
   const [importing, setImporting] = useState(false);
   const [source, setSource] = useState<'mic' | 'wav' | null>(null);
@@ -33,7 +61,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
         setFiles((list) => (list.some((x) => x.transferId === f.transferId) ? list : [{ ...f, url }, ...list]));
       },
       onError: setError,
-      onSpectrum: (m) => setSpectrum({ analysis: m.analysis, tones: m.tones }),
+      onSpectrum: (m) => setSpectrum({ analysis: m.analysis, filtered: m.filtered, tones: m.tones }),
     }),
     [],
   );
@@ -42,13 +70,26 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
   useEffect(() => () => receiverRef.current?.reset(), []);
   useEffect(() => onBusy(listening || importing), [listening, importing, onBusy]);
 
-  const listen = quietListenProfiles(settings);
+  const v6 = settings.v6.modem === 'v6';
+  const listen5 = quietListenProfiles(settings);
+  // V6 receiver: all V6 bands (each validated against the real rate by the engine) plus,
+  // optionally, the V5 profiles behind a band filter. Original V5: unchanged receiver.
+  const listen = v6 ? { ...listen5, profiles: settings.v6.listenV5 ? listen5.profiles : [] } : listen5;
   const selected = quietSendProfile(settings);
-  // Spectrum band shown: the selected profile's band, or the union of the listened profiles.
-  const band = selected.ok ? { loHz: selected.config.loHz, hiHz: selected.config.hiHz } : { loHz: 17500, hiHz: 21000 };
+  const q6sel = getQ6Profile(settings.v6.profile);
+  // Spectrum band shown: the selected profile's band.
+  const band = v6 && q6sel ? bandEdges(q6sel.band) : selected.ok ? { loHz: selected.config.loHz, hiHz: selected.config.hiHz } : { loHz: 17500, hiHz: 21000 };
+  const bandShown = { loHz: 'lo' in band ? band.lo : band.loHz, hiHz: 'hi' in band ? band.hi : band.hiHz };
+  const canListen = v6 || listen.profiles.length > 0;
   const config = (): DecoderConfig | null =>
-    listen.profiles.length
-      ? { profiles: listen.profiles, maxFileSize: maxFileSize(settings), detectionThreshold: settings.v5.detectionThreshold, spectrum: { ...band, testTones: TEST_TONES } }
+    canListen
+      ? {
+          profiles: listen.profiles,
+          maxFileSize: maxFileSize(settings),
+          detectionThreshold: settings.v5.detectionThreshold,
+          spectrum: { ...bandShown, testTones: TEST_TONES, filteredHz: v6 ? 16000 : undefined },
+          ...(v6 ? { quiet6: Q6_BANDS, mfskPrefilterHz: settings.v6.v5Prefilter ? 16000 : null, q6Threshold: settings.v6.threshold, q6Stages: { blanking: settings.v6.blanking, notch: settings.v6.notch } } : {}),
+        }
       : null;
 
   const start = async () => {
@@ -110,10 +151,10 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       </Notice>
       <QuietSafetyNote />
       {env.problems.map((p) => <Notice kind="error" key={p}>{p}</Notice>)}
-      {!listen.profiles.length && <Notice kind="error">No valid quiet profile to listen for{listen.errors.length ? `: ${listen.errors.join('; ')}` : ''}.</Notice>}
+      {!canListen && <Notice kind="error">No valid quiet profile to listen for{listen.errors.length ? `: ${listen.errors.join('; ')}` : ''}.</Notice>}
 
       <div className="buttons">
-        <button className="primary" disabled={listening || importing || !listen.profiles.length || !env.getUserMedia} onClick={start}>Start listening</button>
+        <button className="primary" disabled={listening || importing || !canListen || !env.getUserMedia} onClick={start}>Start listening</button>
         <button disabled={!listening} onClick={stop}>Stop listening</button>
         <button disabled={importing} onClick={() => wavInput.current?.click()}>{importing ? 'Decoding…' : 'Import WAV…'}</button>
         <button disabled={listening || importing} onClick={reset}>Clear</button>
@@ -124,11 +165,12 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       <div className="stats">
         <Stat label="Source">{source === 'mic' ? (listening ? 'microphone (live)' : 'microphone (stopped)') : source === 'wav' ? 'imported WAV' : '—'}</Stat>
         <Stat label="Sample rate">{snap ? `${snap.sampleRate} Hz` : mic ? `${mic.sampleRate} Hz` : '—'}</Stat>
-        <Stat label="Listening for">{listen.profiles.length === 1 ? listen.profiles[0].name : `${listen.profiles.length} quiet profiles`}</Stat>
+        <Stat label="Listening for">{v6 ? `V6 (all profiles)${listen.profiles.length ? ` + ${listen.profiles.length} V5 profiles` : ''}` : listen.profiles.length === 1 ? listen.profiles[0].name : `${listen.profiles.length} quiet profiles`}</Stat>
         <Stat label="Signal">{!snap ? '—' : detecting ? `quiet signal: ${snap.sync}` : snap.frames.valid ? 'idle (frames received earlier)' : 'searching'}</Stat>
         <Stat label="Frames OK / failed">{snap ? `${snap.frames.valid} / ${snap.frames.corrupt}` : '—'}</Stat>
         <Stat label="Last frame">{snap?.lastFrame ? `${snap.lastFrame.type} · tone contrast ${snap.lastFrame.contrastDb.toFixed(1)} dB · sync ${(snap.lastFrame.preambleScore * 100).toFixed(0)} %` : '—'}</Stat>
       </div>
+      {v6 && snap?.quiet6 && <Q6Diagnostics q={snap.quiet6} />}
       {mic && (
         <p className="small muted">
           Microphone: {mic.label || 'default'} · echo cancellation {String(mic.applied.echoCancellation ?? 'unknown')} · noise suppression{' '}
@@ -159,8 +201,11 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       {spectrum && (
         <details open>
           <summary>Input spectrum (microphone, digital levels)</summary>
-          <SpectrumChart analysis={spectrum.analysis} loHz={band.loHz} hiHz={band.hiHz} title={`Last ${spectrum.analysis.seconds.toFixed(2)} s of microphone input`} />
+          <SpectrumChart analysis={spectrum.analysis} loHz={bandShown.loHz} hiHz={bandShown.hiHz} title={`Last ${spectrum.analysis.seconds.toFixed(2)} s of microphone input (raw)`} />
           <AnalysisStats a={spectrum.analysis} />
+          {spectrum.filtered && (
+            <SpectrumChart analysis={spectrum.filtered} loHz={bandShown.loHz} hiHz={bandShown.hiHz} title="The same input after the receiver's band filter (16 kHz high-pass): what the demodulators see" />
+          )}
           <p className="small muted">These are recorded sample levels (they include the microphone and browser processing), not sound-pressure measurements.</p>
         </details>
       )}

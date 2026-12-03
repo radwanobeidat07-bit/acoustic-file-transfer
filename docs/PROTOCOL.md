@@ -348,3 +348,24 @@ tone-hopping MFSK with tones in 17.5–21 kHz, with an optional *glide* (raised-
 frequency transition in the ignored first part of each symbol) and long frame fades. The
 lead-in pilot is inside the quiet band. Details: [V5.md](V5.md) §4–§6. Audible receivers do
 not listen for quiet profiles, and quiet receivers listen only for quiet profiles.
+
+# Version 6 additions (V6 quiet modem)
+
+V6 bursts are separate from the V1 frame format:
+
+- **Burst:** preamble (16 + 4 × 64 baseband samples at 3 kHz; chirp root per band) ·
+  header · body.
+- **Header:** 24 bits, rate-1/2 coded and repeated twice: mode (3 bits) · body length
+  (11 bits, 1–2047) · reserved (2 bits, 0) · CRC-8 (poly 0x07).
+- **Body:** one link-layer frame, scrambled, convolutionally coded (K=7) and interleaved.
+
+Frames are `[type<<4 | version 1] … [CRC-32]`:
+
+- **FILE (1):** tid u16 · flags (bit 0 = DEFLATE) · original size varint ·
+  [payload size varint] · SHA-256 (32 bytes) · name length u8 + UTF-8 · MIME (index into
+  `COMMON_MIME`, or 0 + length + ASCII) · payload. A whole small file in one burst.
+- **META (2):** the same metadata fields plus packet size u16, without the payload.
+- **DATA (3):** tid u16 · seq varint · payload.
+
+The receiver maps V6 frames onto V1 frames, with transfer id `0x5160_0000 | tid`, and reuses
+the V1 receiver, including mandatory SHA-256 verification. Details: [V6.md](V6.md) §3.

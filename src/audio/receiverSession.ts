@@ -1,4 +1,5 @@
 import type { LinkProfile } from '../modem/profiles';
+import type { Q6Band } from '../modem/quiet6/params';
 import type { EngineSnapshot, LogEntry } from '../transfer/engine';
 import type { FromWorker, LinkCommand, SessionInit, SpectrumRequest, ToWorker } from '../workers/messages';
 import { WaveformPlayer } from './waveformPlayer';
@@ -39,6 +40,12 @@ export interface DecoderConfig {
   acceptData?: boolean;
   /** V5 quiet receive: report the input spectrum (and test tones). */
   spectrum?: SpectrumRequest;
+  /** V6 quiet receive: bands for the V6 demodulators. */
+  quiet6?: Q6Band[];
+  /** V6 receiver: high-pass prefilter for the V5 MFSK demodulators (Hz), null = off. */
+  mfskPrefilterHz?: number | null;
+  q6Threshold?: number;
+  q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean };
 }
 
 function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Float32Array) => void): Worker {
