@@ -6,7 +6,7 @@ cable or server carries file data. It is a browser-based, software-defined acous
 tone-hopping MFSK + Reed–Solomon FEC + CRC-32 packets + SHA-256 whole-file verification.
 
 > **Validation status.** The full chain (file → audio → decoder → verified file) passes
-> 69 automated tests, including simulated noise, echo, clock drift, clipping, interruption
+> 74 automated tests, including simulated noise, echo, clock drift, clipping, interruption
 > and WAV round-trips (see [docs/BENCHMARKS.md](docs/BENCHMARKS.md)). **Physical
 > device-to-device transmission has not yet been tested.** Follow
 > [docs/TESTING.md](docs/TESTING.md) Stage E and record the results.
@@ -79,7 +79,7 @@ Expect about 36 s for 1 KiB and 5 min for 10 KiB on the Standard profile (single
   repeat, selective resend of packet ranges, playback progress, **WAV export**.
 - **Receive**: live microphone decoding in an AudioWorklet + Web Worker, signal state,
   filename/size from metadata, received/missing/corrupted counts, missing packet list,
-  progress, verification status, download, **WAV/recording import**.
+  progress, verification status, **inline preview** (images, audio, video, PDF, text, hex dump; type detected from content, HTML/scripts shown as source only), download, **WAV/recording import**.
 - **Diagnostics**: live spectrum with tone markers, per-tone detector levels, input
   level, preamble correlation, frame counters, FEC repairs, tone contrast, symbol
   confidence, timing drift, measured throughput and ETA, event log.
@@ -91,7 +91,7 @@ Expect about 36 s for 1 KiB and 5 min for 10 KiB on the Standard profile (single
   CRC-32 body, META/DATA/END, periodic META, transfer ids, validated untrusted metadata.
   Spec + test vectors: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 - **Safety**: configurable file-size limit (default 1 MiB), bounded memory, sanitised
-  filenames, files downloaded as `application/octet-stream` and never opened.
+  filenames, files downloaded as `application/octet-stream` and never executed; previews are inert and typed from content, not the sender's MIME type.
 
 ## Raw bitrate vs effective throughput
 

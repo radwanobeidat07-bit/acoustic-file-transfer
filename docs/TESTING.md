@@ -3,7 +3,7 @@
 ## Automated (Stages A–D)
 
 ```bash
-npm test          # 69 tests: protocol, RS, CRC, transfer logic, full audio loopback, impairments, WAV
+npm test          # 74 tests: protocol, RS, CRC, transfer logic, full audio loopback, impairments, WAV
 npm run bench     # simulated-channel success rates -> docs/benchmark-results.md
 npm run typecheck
 ```

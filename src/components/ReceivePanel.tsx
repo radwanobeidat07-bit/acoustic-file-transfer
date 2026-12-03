@@ -5,6 +5,8 @@ import { maxFileSize, resolveProfile, type AppSettings } from '../settings';
 import type { EngineSnapshot, LogEntry } from '../transfer/engine';
 import type { TransferSnapshot } from '../transfer/receiver';
 import { formatBytes, formatDuration } from '../utils/bytes';
+import { classify } from '../utils/preview';
+import { FilePreview } from './FilePreview';
 import { Spectrum } from './Spectrum';
 import { fmtDb, Notice, Progress, Stat } from './ui';
 
@@ -171,12 +173,7 @@ export function ReceivePanel({ settings, onBusy }: { settings: AppSettings; onBu
       )}
 
       {files.map((f) => (
-        <Notice kind="ok" key={f.transferId}>
-          Received and verified <strong>{f.name}</strong> ({formatBytes(f.bytes.length)}) — SHA-256 <code className="hash">{f.sha256}</code>{' '}
-          <a className="button primary" href={f.url} download={f.name}>
-            Download
-          </a>
-        </Notice>
+        <ReceivedFileCard key={f.transferId} file={f} />
       ))}
 
       <h3>Incoming transfer</h3>
@@ -222,6 +219,23 @@ export function ReceivePanel({ settings, onBusy }: { settings: AppSettings; onBu
 
       <Diagnostics snap={snap} logs={logs} analyser={listening ? (receiverRef.current?.analyser ?? null) : null} tones={tones} />
     </section>
+  );
+}
+
+function ReceivedFileCard({ file }: { file: ReceivedFile & { url: string } }) {
+  // Inert previews open immediately; PDFs (browser viewer) wait for an explicit click.
+  const [open, setOpen] = useState(() => classify(file.bytes).kind !== 'pdf');
+  return (
+    <Notice kind="ok">
+      Received and verified <strong>{file.name}</strong> ({formatBytes(file.bytes.length)}) — SHA-256 <code className="hash">{file.sha256}</code>
+      <div className="buttons">
+        <button onClick={() => setOpen((o) => !o)}>{open ? 'Hide preview' : 'Preview'}</button>
+        <a className="button primary" href={file.url} download={file.name}>
+          Download
+        </a>
+      </div>
+      {open && <FilePreview bytes={file.bytes} name={file.name} />}
+    </Notice>
   );
 }
 
