@@ -526,3 +526,34 @@ table.bench td {
 .pref-hint {
   margin: 0.1rem 0 0;
 }
+
+/* V4 nearby devices */
+.mic-on {
+  color: #b42318;
+  font-weight: 600;
+  margin: 4px 0;
+}
+label.inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+table.devices,
+table.queue {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 6px 0;
+  font-size: 0.9rem;
+}
+table.devices th,
+table.devices td,
+table.queue th,
+table.queue td {
+  text-align: left;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+}
+table.queue td.buttons {
+  display: flex;
+  gap: 4px;
+}

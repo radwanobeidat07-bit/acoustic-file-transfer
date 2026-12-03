@@ -1,6 +1,7 @@
 import type { LinkProfile } from '../modem/profiles';
 import type { Preference, TxConfig } from '../protocol/adaptive/linkController';
 import type { LinkCache, StrategyChoice } from '../protocol/adaptive/strategy';
+import type { LinkSnapshot } from '../protocol/link/node';
 import type { ReceiverSessionSnapshot } from '../protocol/session/receiverSession';
 import type { SenderStats } from '../protocol/session/senderSession';
 import type { EngineSnapshot, LogEntry } from '../transfer/engine';
@@ -25,7 +26,44 @@ export type SessionInit =
       timing: 'v3.0' | 'v3.1' | 'v3.2';
       cache: LinkCache | null;
     }
-  | { role: 'receiver'; maxFileSize: number; amplitude: number; turnaroundMs: number; timing: 'v3.0' | 'v3.1' | 'v3.2' };
+  | { role: 'receiver'; maxFileSize: number; amplitude: number; turnaroundMs: number; timing: 'v3.0' | 'v3.1' | 'v3.2' }
+  /** V4: discovery / connections / sessions (an optional layer around the V3 transfer engine). */
+  | {
+      role: 'link';
+      name: string;
+      discoverable: boolean;
+      maxFileSize: number;
+      amplitude: number;
+      preference: Preference;
+      compression: 'auto' | 'off';
+      turnaroundMs: number;
+      timing: 'v3.0' | 'v3.1' | 'v3.2';
+      reuseSession: boolean;
+    };
+
+/** V4 link-layer commands from the UI. */
+export type LinkCommand =
+  | { cmd: 'setName'; name: string }
+  | { cmd: 'setDiscoverable'; on: boolean }
+  | { cmd: 'preference'; value: Preference }
+  | { cmd: 'scan' }
+  | { cmd: 'stopScan' }
+  | { cmd: 'connect'; id: number }
+  | { cmd: 'cancelConnect' }
+  | { cmd: 'accept' }
+  | { cmd: 'decline' }
+  | { cmd: 'disconnect' }
+  | { cmd: 'enqueue'; files: Array<{ name: string; mime: string; bytes: Uint8Array }> }
+  | { cmd: 'remove'; qid: number }
+  | { cmd: 'retry'; qid: number }
+  | { cmd: 'cancelActive' }
+  | { cmd: 'cancelQueue' }
+  | { cmd: 'acceptOffer' }
+  | { cmd: 'declineOffer' }
+  | { cmd: 'check' }
+  | { cmd: 'retryRecovery' }
+  | { cmd: 'cancelRecovery' }
+  | { cmd: 'announce' };
 
 export type ToWorker =
   | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean }
@@ -37,7 +75,8 @@ export type ToWorker =
   | { type: 'session-init'; init: SessionInit }
   | { type: 'session-cmd'; cmd: 'pause' | 'resume' | 'cancel' }
   /** The main thread finished playing transmission `id`. */
-  | { type: 'tx-done'; id: number };
+  | { type: 'tx-done'; id: number }
+  | { type: 'link-cmd'; command: LinkCommand };
 
 export type FromWorker =
   | { type: 'snapshot'; snapshot: EngineSnapshot }
@@ -62,4 +101,6 @@ export type FromWorker =
   | { type: 'error'; message: string }
   /** V3: play these 48 kHz samples through the speaker, then answer with 'tx-done'. */
   | { type: 'transmit'; id: number; samples: Float32Array }
+  /** V4 link-layer state (discovery, connection, session, queue). */
+  | { type: 'link'; link: LinkSnapshot; error?: string }
   | { type: 'session'; sender: SenderStats | null; receiver: ReceiverSessionSnapshot | null; planInfo: { originalSize: number; payloadSize: number; compression: number; name: string; sha256: string; prepMs: number } | null };

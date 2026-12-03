@@ -138,6 +138,8 @@ export interface SenderStats {
   strategyEstimates: StrategyEstimate[];
   /** True when a handshake-free start had to fall back to the full handshake. */
   escalated: boolean;
+  /** The starting configuration came from the link cache (a recent confirmed session). */
+  cacheUsed: boolean;
   timing: SenderTiming;
   /** Link knowledge to cache after a receiver-confirmed session (null otherwise). */
   cacheCandidate: LinkCache | null;
@@ -179,6 +181,7 @@ export class SenderSession {
   private strategyReason = '';
   private strategyEstimates: StrategyEstimate[] = [];
   private escalated = false;
+  private cacheUsed = false;
   private everAcked = false;
   /** The special-sized first window of a fast/light start has not been acknowledged yet. */
   private firstWindowPending = false;
@@ -327,6 +330,7 @@ export class SenderSession {
     this.strategy = d.strategy;
     this.strategyReason = d.reason;
     this.strategyEstimates = d.estimates;
+    this.cacheUsed = d.usedCache;
     this.note(`Strategy: ${d.strategy} — ${d.reason}`);
     this.ev('strategy', { reason: d.reason, link: d.start?.label });
     if (d.strategy === 'full' || !d.start) {
@@ -792,6 +796,7 @@ export class SenderSession {
       strategyReason: this.strategyReason,
       strategyEstimates: this.strategyEstimates,
       escalated: this.escalated,
+      cacheUsed: this.cacheUsed,
       timing: {
         firstAudioMs: rel(this.tm.firstAudioAt),
         setupMs: rel(this.setupDoneAt),

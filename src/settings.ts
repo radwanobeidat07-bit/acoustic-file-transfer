@@ -64,10 +64,21 @@ export interface V3Settings {
   schema?: number;
 }
 
+/** V4: nearby-device discovery and persistent sessions (optional; direct mode never needs them). */
+export interface V4Settings {
+  /** Feature flag: show the Nearby devices mode. Off leaves only direct Send/Receive. */
+  enabled: boolean;
+  /** Display name advertised to nearby devices (sanitised and length-limited when used). */
+  deviceName: string;
+  /** Reuse link knowledge between files of a session (engineering switch for benchmarking). */
+  reuseSession: boolean;
+}
+
 export interface AppSettings {
   /** 'v3' = bidirectional adaptive sessions (default); 'legacy' = V1/V2 one-way tools. */
   engine: 'v3' | 'legacy';
   v3: V3Settings;
+  v4: V4Settings;
   /** Profile used for sending. */
   profileId: number;
   /** What the receiver listens for: every profile ('auto') or one profile id. */
@@ -93,6 +104,7 @@ const std = getMfskProfile(DEFAULT_PROFILE_ID)!.modem;
 export const DEFAULT_SETTINGS: AppSettings = {
   engine: 'v3',
   v3: { preference: 'auto', manual: 'adaptive', adaptive: true, experimental256: false, probe: 'auto', turnaroundMs: 250, strategy: 'auto', timing: 'v3.2', reuseLink: true, schema: 32 },
+  v4: { enabled: true, deviceName: '', reuseSession: true },
   profileId: DEFAULT_PROFILE_ID,
   receiveMode: 'auto',
   custom: {
@@ -141,6 +153,7 @@ export function loadSettings(): AppSettings {
       custom: { ...DEFAULT_SETTINGS.custom, ...(parsed.custom ?? {}) },
       customOfdm: { ...DEFAULT_SETTINGS.customOfdm, ...(parsed.customOfdm ?? {}) },
       v3: { ...DEFAULT_SETTINGS.v3, ...(parsed.v3 ?? {}) },
+      v4: { ...DEFAULT_SETTINGS.v4, ...(parsed.v4 ?? {}) },
     };
     // V3.0 stored the old 250 ms turnaround default: move untouched defaults to V3.1's 120 ms.
     if ((merged.v3.schema ?? 0) < 31) {

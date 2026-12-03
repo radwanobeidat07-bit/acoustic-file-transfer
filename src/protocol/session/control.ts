@@ -57,11 +57,11 @@ export function intersectCaps(a: Capabilities, b: Capabilities): Capabilities {
   return { flags: a.flags & b.flags, maxHz: Math.min(a.maxHz, b.maxHz), maxFileSize: Math.min(a.maxFileSize, b.maxFileSize) };
 }
 
-function writeCaps(w: ByteWriter, c: Capabilities): void {
+export function writeCaps(w: ByteWriter, c: Capabilities): void {
   w.u16(c.flags & 0xffff).u16(Math.min(0xffff, Math.round(c.maxHz / 10))).u32(c.maxFileSize);
 }
 
-function readCaps(r: ByteReader): Capabilities {
+export function readCaps(r: ByteReader): Capabilities {
   return { flags: r.u16(), maxHz: r.u16() * 10, maxFileSize: r.u32() };
 }
 
@@ -84,7 +84,7 @@ export interface ChannelReport {
   sync: number;
 }
 
-function writeReport(w: ByteWriter, rep: ChannelReport): void {
+export function writeReport(w: ByteWriter, rep: ChannelReport): void {
   w.u16(Math.round(rep.loHz / 10)).u16(Math.round(rep.hiHz / 10));
   for (let g = 0; g < REPORT_GROUPS; g += 2) {
     const q = (x: number) => Math.max(0, Math.min(15, Math.floor(x / 2)));
@@ -94,7 +94,7 @@ function writeReport(w: ByteWriter, rep: ChannelReport): void {
   w.u8(i8(rep.snrDb)).u8(i8(rep.evmDb)).u16(Math.max(-32768, Math.min(32767, Math.round(rep.clockPpm))) & 0xffff).u8(Math.round(Math.max(0, Math.min(1, rep.sync)) * 200));
 }
 
-function readReport(r: ByteReader): ChannelReport {
+export function readReport(r: ByteReader): ChannelReport {
   const loHz = r.u16() * 10;
   const hiHz = r.u16() * 10;
   const groupDb: number[] = [];

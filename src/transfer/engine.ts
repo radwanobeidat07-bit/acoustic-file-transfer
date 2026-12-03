@@ -201,6 +201,15 @@ export class ReceiverEngine {
    * Enable/disable the MFSK detectors (V3.1 sender: only needed while the session uses
    * an MFSK control link — they dominate decoder CPU). Re-enabling starts them fresh.
    */
+  /**
+   * V4 connected mode: reassemble only transfers the user accepted (null = all, the
+   * default and the behaviour of every direct mode). CONTROL frames are never filtered.
+   */
+  setTransferFilter(accept: ((transferId: number) => boolean) | null): void {
+    this.transferFilter = accept;
+  }
+  private transferFilter: ((transferId: number) => boolean) | null = null;
+
   setMfskEnabled(on: boolean): void {
     if (on === this.mfskOn) return;
     this.mfskOn = on;
@@ -247,7 +256,7 @@ export class ReceiverEngine {
       this.onEvent({ kind: 'control', frame: r.frame, origin });
       return true;
     }
-    if (r.ok && this.options.acceptData === false) {
+    if (r.ok && (this.options.acceptData === false || (this.transferFilter && !this.transferFilter(r.frame.transferId)))) {
       this.stats.valid++;
       return true;
     }

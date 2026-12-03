@@ -3,6 +3,7 @@
  * SHA-256) off the main thread. Audio arrives either on a MessagePort fed directly
  * by the capture AudioWorklet (live microphone) or as 'samples' messages (WAV import).
  */
+import { LinkNode } from '../protocol/link/node';
 import type { SessionIO } from '../protocol/session/air';
 import { localCapabilities, V3_PROFILE } from '../protocol/session/links';
 import { ReceiverSession } from '../protocol/session/receiverSession';
@@ -11,7 +12,7 @@ import { ReceiverEngine, type LogEntry } from '../transfer/engine';
 import { TransmissionPlan } from '../transfer/sender';
 import { toHex } from '../utils/bytes';
 import { compressionAvailable } from '../utils/compression';
-import type { FromWorker, SessionInit, ToWorker } from './messages';
+import type { FromWorker, LinkCommand, SessionInit, ToWorker } from './messages';
 
 interface WorkerScope {
   postMessage(msg: FromWorker, transfer?: Transferable[]): void;
@@ -23,6 +24,9 @@ let engine: ReceiverEngine | null = null;
 let engineRate = 48000;
 let sender: SenderSession | null = null;
 let rxSession: ReceiverSession | null = null;
+/** V4 link node (only in "Nearby devices" mode; null in every direct mode). */
+let link: LinkNode | null = null;
+let linkError: string | undefined;
 let planInfo: Extract<FromWorker, { type: 'session' }>['planInfo'] = null;
 let txSeq = 0;
 const txPending = new Map<number, () => void>();
@@ -46,7 +50,32 @@ async function startSession(init: SessionInit): Promise<void> {
   sender?.dispose();
   sender = null;
   rxSession = null;
+  link?.dispose();
+  link = null;
   planInfo = null;
+  if (init.role === 'link') {
+    const node: LinkNode = new LinkNode({
+      host: {
+        io,
+        receiver: engine!.receiver,
+        setTransferFilter: (f) => engine?.setTransferFilter(f),
+        setMfskEnabled: (on) => engine?.setMfskEnabled(on),
+      },
+      caps,
+      name: init.name,
+      amplitude: init.amplitude,
+      preference: init.preference,
+      compression: init.compression,
+      maxFileSize: init.maxFileSize,
+      transferTiming: init.timing,
+      transferTurnaroundMs: init.turnaroundMs,
+      reuseSession: init.reuseSession,
+      onUpdate: () => engine?.setMfskEnabled(node.listensForMfsk),
+    });
+    link = node;
+    if (init.discoverable) node.setDiscoverable(true);
+    return;
+  }
   if (init.role === 'receiver') {
     rxSession = new ReceiverSession({ io, receiver: engine!.receiver, caps, turnaroundMs: init.turnaroundMs, amplitude: init.amplitude, timing: init.timing });
     engine!.setMfskEnabled(true);
@@ -94,6 +123,10 @@ function flushUi(): void {
     pendingLogs = [];
   }
   post({ type: 'snapshot', snapshot: engine.snapshot() });
+  if (link) {
+    post({ type: 'link', link: link.snapshot(), error: linkError });
+    linkError = undefined;
+  }
   if (sender || rxSession) post({ type: 'session', sender: sender?.snapshot() ?? null, receiver: rxSession?.snapshot() ?? null, planInfo });
 }
 
@@ -113,7 +146,13 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
       engine = new ReceiverEngine(
         { profiles: msg.profiles, sampleRate: msg.sampleRate, maxFileSize: msg.maxFileSize, detectionThreshold: msg.detectionThreshold, acceptData: msg.acceptData },
         (e) => {
-          if (e.kind === 'control') {
+          if (link) {
+            // V4 mode: the link node owns every session on this device.
+            if (e.kind === 'control') link.handleControl(e.frame, e.origin);
+            else if (e.kind === 'sync') link.handleSync(e.link);
+            else if (e.kind === 'burst') link.handleBurst(e.info, e.transferIds);
+            else if (e.kind === 'receiver') link.handleReceiverEvent(e.event);
+          } else if (e.kind === 'control') {
             sender?.handleControl(e.frame, e.origin);
             rxSession?.handleControl(e.frame, e.origin);
           } else if (e.kind === 'sync') {
@@ -170,6 +209,9 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
       else if (msg.cmd === 'resume') sender?.resume();
       else sender?.cancel();
       break;
+    case 'link-cmd':
+      if (link) runLinkCommand(link, msg.command);
+      break;
     case 'tx-done': {
       const done = txPending.get(msg.id);
       txPending.delete(msg.id);
@@ -184,3 +226,74 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
       break;
   }
 };
+
+function runLinkCommand(n: LinkNode, c: LinkCommand): void {
+  let err: string | null = null;
+  switch (c.cmd) {
+    case 'setName':
+      n.setName(c.name);
+      break;
+    case 'setDiscoverable':
+      n.setDiscoverable(c.on);
+      break;
+    case 'preference':
+      n.setPreference(c.value);
+      break;
+    case 'scan':
+      err = n.startScan();
+      break;
+    case 'stopScan':
+      n.stopScan();
+      break;
+    case 'connect':
+      err = n.connect(c.id);
+      break;
+    case 'cancelConnect':
+      n.cancelConnect();
+      break;
+    case 'accept':
+      n.acceptIncoming();
+      break;
+    case 'decline':
+      n.declineIncoming();
+      break;
+    case 'disconnect':
+      n.disconnect();
+      break;
+    case 'enqueue':
+      void n.enqueue(c.files);
+      break;
+    case 'remove':
+      n.removeItem(c.qid);
+      break;
+    case 'retry':
+      n.retryItem(c.qid);
+      break;
+    case 'cancelActive':
+      n.cancelActive();
+      break;
+    case 'cancelQueue':
+      n.cancelQueue();
+      break;
+    case 'acceptOffer':
+      n.acceptOffer();
+      break;
+    case 'declineOffer':
+      n.declineOffer();
+      break;
+    case 'check':
+      n.checkConnection();
+      break;
+    case 'retryRecovery':
+      n.retryRecovery();
+      break;
+    case 'cancelRecovery':
+      n.cancelRecovery();
+      break;
+    case 'announce':
+      n.announceOnce();
+      break;
+  }
+  if (err) linkError = err;
+  flushUi();
+}

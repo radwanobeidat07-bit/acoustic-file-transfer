@@ -56,17 +56,26 @@ export function controlFrameBytes(codec: FrameCodec, transferId: number, seq: nu
 
 /** Render one control message on the given control link. */
 export function renderControl(link: ControlLink, transferId: number, seq: number, env: ControlEnvelope, amplitude: number): Float32Array {
+  return renderControlPayload(link, transferId, seq, encodeControl(env), amplitude);
+}
+
+/**
+ * Render an already-encoded CONTROL payload (V3 session message, or a V4 link message,
+ * which carries version byte 4) on the given control link.
+ */
+export function renderControlPayload(link: ControlLink, transferId: number, seq: number, payload: Uint8Array, amplitude: number): Float32Array {
+  const frame = (codec: FrameCodec) => codec.encode({ version: PROTOCOL_VERSION, type: FrameType.Control, transferId, seq, payloadLength: payload.length, payload });
   if (link === 'ofdm') {
     let mod = ctrlMod.get(amplitude);
     if (!mod) {
       mod = new OfdmModulator(CONTROL_OFDM, { amplitude });
       ctrlMod.set(amplitude, mod);
     }
-    return concat([mod.renderBurst([controlFrameBytes(controlCodec, transferId, seq, env)], CONTROL_FEC), gap()]);
+    return concat([mod.renderBurst([frame(controlCodec)], CONTROL_FEC), gap()]);
   }
   const profile = link === 'mfsk' ? CONTROL_MFSK : CONTROL_MFSK_ROBUST;
   const mod = new MfskModulator(profile.modem, SESSION_RATE, amplitude);
-  return concat([mod.renderFrame(controlFrameBytes(mfskCodec, transferId, seq, env)), gap()]);
+  return concat([mod.renderFrame(frame(mfskCodec)), gap()]);
 }
 
 /** Wideband calibration probe: one BPSK burst carrying a PROBE control message as filler. */

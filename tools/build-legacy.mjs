@@ -40,7 +40,7 @@ function walk(dir, out = []) {
 }
 
 function picker(current) {
-  const opts = [['../../', 'V3 (current)'], ...LEGACY.map((l) => [`../${l.id}/`, l.label])]
+  const opts = [['../../', 'Latest version'], ...LEGACY.map((l) => [`../${l.id}/`, l.label])]
     .map(([href, text]) => `<option value="${href}"${text === current.label ? ' selected' : ''}>${text}</option>`)
     .join('');
   return (

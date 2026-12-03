@@ -1,6 +1,6 @@
 import type { LinkProfile } from '../modem/profiles';
 import type { EngineSnapshot, LogEntry } from '../transfer/engine';
-import type { FromWorker, SessionInit, ToWorker } from '../workers/messages';
+import type { FromWorker, LinkCommand, SessionInit, ToWorker } from '../workers/messages';
 import { WaveformPlayer } from './waveformPlayer';
 import { acquireWakeLock, createAudioContext, describeMediaError } from './environment';
 import { decodeWav } from './wav';
@@ -16,6 +16,8 @@ export interface SessionCallbacks {
   onSession?(m: Extract<FromWorker, { type: 'session' }>): void;
   /** The session asked to play something (instrumentation: start-up latency). */
   onTransmit?(): void;
+  /** V4 link-layer snapshots. */
+  onLink?(m: Extract<FromWorker, { type: 'link' }>): void;
 }
 
 export interface MicInfo {
@@ -44,6 +46,7 @@ function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Fl
       onTransmit?.(m.id, m.samples);
     }
     else if (m.type === 'session') cb.onSession?.(m);
+    else if (m.type === 'link') cb.onLink?.(m);
     else if (m.type === 'snapshot') cb.onSnapshot(m.snapshot);
     else if (m.type === 'logs') cb.onLogs(m.entries);
     else if (m.type === 'file') cb.onFile(m);
@@ -181,6 +184,13 @@ export class MicReceiver {
         autoGainControl: capBool(caps.autoGainControl),
       },
     };
+  }
+
+  /** V4 link-layer command (Nearby devices mode). */
+  linkCommand(command: LinkCommand): void {
+    if (!this.worker) return;
+    const transfer: Transferable[] = command.cmd === 'enqueue' ? command.files.map((f) => f.bytes.buffer) : [];
+    send(this.worker, { type: 'link-cmd', command }, transfer);
   }
 
   /** V3 session control (sender role). */

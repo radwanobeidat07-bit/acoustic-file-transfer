@@ -35,6 +35,11 @@ export interface ReceiverSessionOptions {
   amplitude?: number;
   /** Protocol profile (see Timing in senderSession.ts). */
   timing?: Timing;
+  /**
+   * V4 connected mode: answer only transfers the user accepted (default: every transfer,
+   * as in direct mode). Also keeps a device from answering its own POLLs heard as echo.
+   */
+  accept?: (transferId: number) => boolean;
   onUpdate?: () => void;
 }
 
@@ -179,6 +184,7 @@ export class ReceiverSession {
     }
     const env = r.env;
     if (env.direction !== 'toReceiver') return; // our own reply heard through the air
+    if (this.opts.accept && !this.opts.accept(frame.transferId)) return;
     this.ev('rx', { reason: controlTypeName(env.msg.type), link: origin.kind === 'ofdm' ? 'ofdm' : `mfsk(${origin.profileId})`, transferId: frame.transferId });
     if (this.state === 'cancelled' && frame.transferId === this.transferId) return;
     // Duplicate decodes of the same message (e.g. heard via two paths) are answered once.
@@ -232,6 +238,8 @@ export class ReceiverSession {
   }
 
   handleBurst(info: OfdmBurstInfo, transferIds: number[]): void {
+    if (this.opts.accept) transferIds = transferIds.filter((id) => this.opts.accept!(id));
+    if (!transferIds.length) return;
     if (this.transferId === null || !transferIds.includes(this.transferId)) {
       // Not (yet) our session: a V3.1 sender may be starting without a handshake.
       if (!this.legacy && transferIds.length === 1 && this.state !== 'measuring') {

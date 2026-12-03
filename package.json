@@ -1,7 +1,7 @@
 {
   "name": "acoustic-file-transfer",
   "private": true,
-  "version": "3.2.0",
+  "version": "4.0.0",
   "description": "Proof-of-concept acoustic modem: transfer arbitrary files between devices using only speakers and microphones.",
   "type": "module",
   "scripts": {
@@ -16,7 +16,9 @@
     "bench": "vitest run --config vitest.bench.config.ts tests/benchmark.bench.ts",
     "bench:v3": "vitest run --config vitest.bench.config.ts tests/benchmark-v3.bench.ts",
     "e2e:built": "vite build && node tools/v3-e2e.mjs",
-    "bench:compare": "vitest run --config vitest.bench.config.ts tests/benchmark-compare.bench.ts"
+    "e2e:v4": "vite build && node tools/v4-e2e.mjs",
+    "bench:compare": "vitest run --config vitest.bench.config.ts tests/benchmark-compare.bench.ts",
+    "bench:v4": "vitest run --config vitest.bench.config.ts tests/benchmark-v4.bench.ts"
   },
   "dependencies": {
     "react": "^19.3.1",
