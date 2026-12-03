@@ -55,6 +55,13 @@ header h1 {
   margin: 4px 0 0;
 }
 
+header .version-picker {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+}
+
 h2 {
   font-size: 1.15rem;
   margin: 0 0 8px;

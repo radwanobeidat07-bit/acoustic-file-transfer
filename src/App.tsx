@@ -38,6 +38,21 @@ export function App() {
         <h1>
           Acoustic File Transfer <span className="version-badge" title={`App version ${APP_VERSION_LABEL}`}>{APP_GENERATION}</span>
         </h1>
+        <label className="version-picker small">
+          App version{' '}
+          <select
+            value=""
+            disabled={busy}
+            title="Switch to an earlier app version. V1 and V2 are the original one-way apps, unchanged; each has a picker to come back."
+            onChange={(e) => {
+              if (e.target.value) location.href = e.target.value;
+            }}
+          >
+            <option value="">{APP_GENERATION} (current)</option>
+            <option value="./legacy/v2/">Revert to V2 (OFDM, one-way)</option>
+            <option value="./legacy/v1/">Revert to V1 (MFSK, one-way)</option>
+          </select>
+        </label>
         <span className="muted small">
           App {APP_VERSION_LABEL} · data travels only as sound · {online ? 'network: online (not used for transfers)' : 'network: offline'}
         </span>

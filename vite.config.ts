@@ -29,7 +29,8 @@ function offlineShell(): Plugin {
         }
       };
       walk(outDir);
-      const assets = files.filter((f) => f !== 'sw.js' && !f.endsWith('.map'));
+      // legacy/ holds the frozen V1/V2 apps, which cache themselves with their own service workers.
+      const assets = files.filter((f) => f !== 'sw.js' && !f.endsWith('.map') && !f.startsWith('legacy/'));
       const hash = createHash('sha256');
       for (const f of assets.sort()) hash.update(f).update(readFileSync(join(outDir, f)));
       const version = hash.digest('hex').slice(0, 12);
