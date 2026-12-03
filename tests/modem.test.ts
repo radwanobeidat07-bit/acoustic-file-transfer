@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { bytesToSymbols, MfskModulator, symbolsToBytes } from '../src/modem/mfskModulator';
-import { getProfile, PROFILES, validateParams } from '../src/modem/profiles';
+import { getMfskProfile, MFSK_PROFILES, validateParams } from '../src/modem/profiles';
 import { concatF32, randomBytes, rawModemRoundTrip, silence } from './helpers';
 
-const standard = getProfile(2)!.modem;
+const standard = getMfskProfile(2)!.modem;
 
 describe('symbol packing', () => {
   for (const bits of [1, 2, 3, 4]) {
@@ -23,7 +23,7 @@ describe('symbol packing', () => {
 });
 
 describe('profiles', () => {
-  for (const p of PROFILES) {
+  for (const p of MFSK_PROFILES) {
     it(`${p.name} is valid at 44.1 and 48 kHz`, () => {
       expect(validateParams(p.modem, 44100)).toEqual([]);
       expect(validateParams(p.modem, 48000)).toEqual([]);
@@ -48,7 +48,7 @@ describe('modulator', () => {
 });
 
 describe('digital loopback (raw modem)', () => {
-  for (const p of PROFILES) {
+  for (const p of MFSK_PROFILES) {
     for (const sr of [44100, 48000]) {
       it(`${p.name} @ ${sr} Hz recovers random frames exactly`, () => {
         const frames = [randomBytes(64, 1), randomBytes(64, 2), randomBytes(64, 3)];

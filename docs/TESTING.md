@@ -1,27 +1,32 @@
 # Testing
 
-## Automated (Stages A–D)
+## Automated tests
 
 ```bash
-npm test          # 74 tests: protocol, RS, CRC, transfer logic, full audio loopback, impairments, WAV
-npm run bench     # simulated-channel success rates -> docs/benchmark-results.md
+npm test          # all suites (V1 regression + V2)
+npm run bench     # simulated channels + performance -> docs/benchmark-results.md (~15 min)
 npm run typecheck
+npm run build
 ```
 
-| Stage | File | Covers |
+| Stage | Files | Covers |
 |---|---|---|
-| A | `tests/protocol.test.ts`, `tests/transfer.test.ts`, `tests/modem.test.ts` | CRC/SHA vectors, RS correction, header/frame/META serialisation + wire test vector, malicious metadata, fuzzing, duplicates, missing, out-of-order, corrupted, hash-mismatch never reported as success, empty file, concurrent transfers, symbol packing |
-| B | `tests/endToEnd.test.ts` | text message, 100 B binary, all byte values, 1 KiB × 3 profiles × {44.1, 48} kHz, 10 KiB, 44.1→48 kHz resampled |
-| C | `tests/endToEnd.test.ts`, `npm run bench` | noise, −46 dBFS signal, leading silence + random offset, ±300/−1000 ppm (bench: ±5000), clipping, multipath echo, combined, 1-sample..20k-sample chunking, pure noise/steady tones (no false frames), interrupted pass + repeat recovery, in-band bursts corrected by RS |
-| D | `tests/endToEnd.test.ts` | file → 16-bit WAV (48 k and 44.1 k) → parse → decode → identical |
+| A — maths & framing | `tests/dsp.test.ts`, `tests/ofdm.test.ts`, `tests/protocol.test.ts`, `tests/modem.test.ts`, `tests/transfer.test.ts` | FFT vs reference DFT (8 sizes), impulse/DC/tone vectors, FFT↔IFFT round trip, Hermitian → real signal; BPSK/QPSK/16-QAM unit power, every point demapped, Gray adjacency, documented mappings; bit packing; interleaver bijection and burst spreading; resampler accuracy, anti-aliasing, chunk independence; carrier plan maths; CP = copy of symbol end; burst header round trip, RS repair, malformed-field rejection, fuzzing; convolutional code at ½, ⅔, ¾; scrambler / PAPR; V1: CRC/SHA vectors, RS, frame/META test vectors, malicious metadata, duplicates/missing/out-of-order |
+| B — digital loopback | `tests/ofdm.test.ts`, `tests/endToEnd.test.ts` | OFDM raw bursts for 8 configurations (FFT 256–2048, CP 64–512, BPSK/QPSK/16-QAM, uncoded and coded, narrow/balanced/extended bands); full protocol transfers incl. every byte value, multi-burst files, 50-byte file, text message; V1 suite unchanged; 1 KiB on every profile (V1 and OFDM) at 44.1 and 48 kHz |
+| C — impairments | `tests/ofdm.test.ts`, `tests/endToEnd.test.ts`, `npm run bench` | noise, −40 dBFS signal, speaker/mic response, multipath beyond the CP, reverberation, ±300/−500/−1000 ppm clocks, fractional offsets, clipping, combined channel, interruption + repeat, no false detection on noise / tones / V1 audio; clock-offset estimate accuracy; automatic detection of V1 + OFDM in one mixed stream |
+| D — WAV | `tests/ofdm.test.ts`, `tests/endToEnd.test.ts` | V1 WAV round trip (unchanged); OFDM QPSK and 16-QAM → 16-bit WAV → decode at 48 kHz and 44.1 kHz; 44.1 kHz capture of a 48 kHz signal through the resampler |
+| E — regression | all | the complete V1 suite runs unmodified in intent (only type names changed for the profile union) |
+| F — performance | `npm run bench` §6 | FFT time, encode/decode speed vs real time for own-profile and auto mode |
+| compression | `tests/ofdm.test.ts` | DEFLATE choice, incompressible skip, exact round trip, zip-bomb bound, META2 validation, compressed transfers on V1 and OFDM verified against the original SHA-256 |
 
-A digital loopback proves the software chain; it does **not** prove that real speakers,
-microphones and rooms work. That is Stage E.
+Digital loopback proves the software chain only. Physical speaker → air → microphone
+performance is Stage E below.
 
 ## Stage E — physical acoustic tests (manual)
 
-> Status: **not yet performed.** No physical device-to-device transfer had been run when V1
-> was written. Fill in the log below as you test.
+> Status: V1 (Reliable) was physically validated by the developer with a small text file.
+> **V2 OFDM profiles have not been tested physically.** Nothing in this repository claims
+> otherwise. Fill in the log below as you test.
 
 ### Setup
 
@@ -97,3 +102,54 @@ transmitted signal for comparison.
 | Mic settings show `true` | Browser ignored the request; try Chrome, or another browser |
 | Nothing plays on iPhone | Silent switch / low-power mode; tap Start again; iOS < 17 mutes Web Audio in silent mode |
 | Mic button fails with "not a secure context" | Use HTTPS (not plain `http://<ip>`) |
+
+
+## V2 physical comparison procedure (V1 vs Balanced vs High Speed)
+
+Goal: measure real acoustic performance of the OFDM profiles against the V1 baseline under
+identical conditions, with repeated trials.
+
+1. Deploy the current build (HTTPS) and load it once on both devices; then disable
+   networking on both (airplane mode) and reload to confirm the offline shell works.
+2. Receiver: **Link settings → Receiver listens for: Auto-detect**. Start listening. Note
+   the "Decoder processing load" (must stay well below 100 %).
+3. Sender: open **Benchmark mode**, choose *Random*, seed 1, size 10 KiB. Compression is
+   irrelevant for random data (it will be skipped) — this isolates the modem.
+4. For each profile — Reliable/Standard, Balanced, High Speed — and each distance
+   (10, 30, 50, 100, 200 cm):
+   - run **3 trials** (same seed, same volume, same orientation: speaker facing mic);
+   - per trial record: passes needed, receiver "Measured payload throughput", transfer
+     time, valid/invalid frames, packet error rate, RS-repaired bytes, mean subcarrier
+     SNR, EVM, clock offset, SHA-256 result;
+   - use the receiver's **Receiver measurements → Export CSV** and the sender's
+     **Sender run log → Export CSV** after each series.
+5. Inspect the OFDM diagnostics when a profile struggles:
+   - per-subcarrier SNR bars: amber bars (< 8 dB) above some frequency → speaker or mic
+     roll-off → try a narrower band (Custom OFDM, band preset "Narrow 1.5–6 kHz");
+   - EVM worse than about −10 dB (QPSK) or −17 dB (16-QAM) → too noisy / reverberant →
+     reduce distance or use Balanced / Reliable;
+   - many "header / timing failures" → acquisition problem; note the environment.
+6. Repeat the 10 KiB test at 30 cm with **compressible text** to observe compression
+   separately (report original-file rate and payload rate separately; compression is not
+   a modem speed-up).
+7. Acceptance benchmark (prompt §25): 100 KiB random, Balanced profile, favourable
+   conditions (quiet room, 10–30 cm), **5 consecutive verified transfers**. Record median
+   and spread of throughput and the number of passes.
+
+### V2 log template
+
+| Date | Sender device / browser | Receiver device / browser | Profile | Distance | Environment | Volume | Payload (type, size) | Trial | Passes | Transfer time | Measured payload goodput | Valid / invalid frames | PER | RS bytes | Mean SNR | EVM | Clock ppm | Processing load | SHA-256 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| | | | | | | | | | | | | | | | | | | | |
+
+Summarise each condition as median goodput, min–max, completion rate (verified in one
+pass / trials) and median PER. Report failures as well as successes.
+
+### Interpreting V2 results honestly
+
+- The sender's estimate is computed from air time; only the **receiver's measured**
+  throughput of a **verified** transfer counts as a result.
+- Simulated results (docs/benchmark-results.md) are upper bounds under modelled channels;
+  real speakers add distortion, AGC and noise processing the models do not capture.
+- If High Speed fails where Balanced works, keep Balanced as the stable OFDM profile —
+  that is the expected outcome on many consumer devices.

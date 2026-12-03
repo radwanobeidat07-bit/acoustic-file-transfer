@@ -44,7 +44,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
   switch (msg.type) {
     case 'init': {
       engine = new ReceiverEngine(
-        { profile: msg.profile, sampleRate: msg.sampleRate, maxFileSize: msg.maxFileSize, detectionThreshold: msg.detectionThreshold },
+        { profiles: msg.profiles, sampleRate: msg.sampleRate, maxFileSize: msg.maxFileSize, detectionThreshold: msg.detectionThreshold },
         (e) => {
           if (e.kind === 'log') {
             pendingLogs.push(e.entry);
@@ -52,7 +52,24 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
           } else if (e.event.kind === 'verified') {
             const { meta, file, transferId } = e.event;
             const copy = file.slice();
-            post({ type: 'file', transferId, name: meta.name, mime: meta.mime, sha256: toHex(meta.sha256), bytes: copy }, [copy.buffer]);
+            const snap = engine?.receiver.snapshots().find((t) => t.transferId === transferId);
+            post(
+              {
+                type: 'file',
+                transferId,
+                name: meta.name,
+                mime: meta.mime,
+                sha256: toHex(meta.sha256),
+                bytes: copy,
+                payloadSize: meta.fileSize,
+                compression: meta.compression,
+                firstTime: snap?.firstTime ?? 0,
+                lastTime: snap?.lastTime ?? 0,
+                packetCount: meta.packetCount,
+                profileId: meta.profileId,
+              },
+              [copy.buffer],
+            );
           }
         },
       );

@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { checkEnvironment } from '../audio/environment';
 import { decodeRecording, MicReceiver, type DecoderConfig, type MicInfo, type ReceivedFile, type SessionCallbacks } from '../audio/receiverSession';
-import { maxFileSize, resolveProfile, type AppSettings } from '../settings';
+import { getProfile } from '../modem/profiles';
+import { listenProfiles, maxFileSize, type AppSettings } from '../settings';
+import { BENCH_STORAGE, loadRecords, saveRecords, type BenchRecord } from '../utils/benchmark';
+import { compressionName } from '../utils/compression';
+import { BenchmarkLog } from './BenchmarkLog';
+import { OfdmDiagnostics } from './OfdmDiagnostics';
 import type { EngineSnapshot, LogEntry } from '../transfer/engine';
 import type { TransferSnapshot } from '../transfer/receiver';
 import { formatBytes, formatDuration } from '../utils/bytes';
@@ -28,10 +33,11 @@ function statusText(t: TransferSnapshot): string {
 }
 
 function demodText(s: EngineSnapshot): string {
-  if (s.demod.state === 'data') return `receiving frame (${s.demod.frameBytes} bytes so far)`;
-  if (s.demod.state === 'acquire') return 'preamble detected — synchronising';
-  return s.demod.recentPeakScore > 0.3 ? 'searching (partial preamble match)' : 'searching for preamble';
+  if (s.demod?.state === 'data') return `receiving MFSK frame (${s.demod.frameBytes} bytes so far)`;
+  return s.sync;
 }
+
+const RX_COLUMNS = ['time', 'source', 'detected', 'file', 'originalBytes', 'payloadBytes', 'compression', 'packets', 'transferSec', 'payloadGoodputBps', 'originalGoodputBps', 'framesValid', 'framesInvalid', 'rsCorrectedBytes', 'sha256Verified'];
 
 export function ReceivePanel({ settings, onBusy }: { settings: AppSettings; onBusy: (b: boolean) => void }) {
   const env = useMemo(() => checkEnvironment(), []);
@@ -53,20 +59,53 @@ export function ReceivePanel({ settings, onBusy }: { settings: AppSettings; onBu
       onFile: (f) => {
         const url = URL.createObjectURL(new Blob([f.bytes.buffer as ArrayBuffer], { type: 'application/octet-stream' }));
         setFiles((list) => (list.some((x) => x.transferId === f.transferId) ? list : [{ ...f, url }, ...list]));
+        pendingRecord.current = f;
       },
       onError: setError,
     }),
     [],
   );
+  const [records, setRecords] = useState<BenchRecord[]>(() => loadRecords(BENCH_STORAGE.receive));
+  const pendingRecord = useRef<ReceivedFile | null>(null);
+  const sourceRef = useRef<'mic' | 'wav' | null>(null);
+  sourceRef.current = source;
+  useEffect(() => saveRecords(BENCH_STORAGE.receive, records), [records]);
+  // Turn a verified file into a measurement record once the next snapshot (with frame counters) arrives.
+  useEffect(() => {
+    const f = pendingRecord.current;
+    if (!f || !snap) return;
+    pendingRecord.current = null;
+    const sec = f.lastTime - f.firstTime;
+    setRecords((r) => [
+      ...r,
+      {
+        time: new Date().toISOString(),
+        source: sourceRef.current === 'wav' ? 'WAV import' : 'microphone',
+        detected: snap.detected ? snap.detected.modulation : getProfile(f.profileId)?.name ?? `profile ${f.profileId}`,
+        file: f.name,
+        originalBytes: f.bytes.length,
+        payloadBytes: f.payloadSize,
+        compression: compressionName(f.compression),
+        packets: f.packetCount,
+        transferSec: Number(sec.toFixed(2)),
+        payloadGoodputBps: sec > 0 ? Math.round((f.payloadSize * 8) / sec) : null,
+        originalGoodputBps: sec > 0 ? Math.round((f.bytes.length * 8) / sec) : null,
+        framesValid: snap.frames.valid,
+        framesInvalid: snap.frames.corrupt,
+        rsCorrectedBytes: snap.frames.correctedBytes,
+        sha256Verified: true,
+      },
+    ]);
+  }, [snap]);
   const receiverRef = useRef<MicReceiver | null>(null);
   receiverRef.current ??= new MicReceiver(callbacks);
 
   useEffect(() => () => receiverRef.current?.reset(), []);
   useEffect(() => onBusy(listening || importing), [listening, importing, onBusy]);
 
-  const resolved = resolveProfile(settings);
+  const resolved = listenProfiles(settings);
   const config = (): DecoderConfig | null =>
-    resolved.ok ? { profile: resolved.profile, maxFileSize: maxFileSize(settings), detectionThreshold: settings.detectionThreshold } : null;
+    resolved.ok ? { profiles: resolved.profiles, maxFileSize: maxFileSize(settings), detectionThreshold: settings.detectionThreshold } : null;
 
   const start = async () => {
     const cfg = config();
@@ -117,7 +156,7 @@ export function ReceivePanel({ settings, onBusy }: { settings: AppSettings; onBu
   };
 
   const t = snap?.transfers[0] ?? null;
-  const tones = resolved.ok ? resolved.profile.modem.toneSets.flat() : [];
+  const tones = snap?.detected?.kind === 'ofdm' ? [] : (snap?.toneFrequencies ?? []);
 
   return (
     <section className="panel">
@@ -127,7 +166,7 @@ export function ReceivePanel({ settings, onBusy }: { settings: AppSettings; onBu
           {p}
         </Notice>
       ))}
-      {!resolved.ok && <Notice kind="error">Custom profile is invalid: {resolved.errors.join('; ')}</Notice>}
+      {!resolved.ok && <Notice kind="error">Receiver profile is invalid: {resolved.errors.join('; ')}</Notice>}
 
       <div className="buttons">
         <button className="primary" disabled={listening || importing || !resolved.ok || !env.getUserMedia} onClick={start}>
@@ -159,7 +198,9 @@ export function ReceivePanel({ settings, onBusy }: { settings: AppSettings; onBu
         <Stat label="Microphone permission">{permission}</Stat>
         <Stat label="Source">{source === 'mic' ? (listening ? 'microphone (live)' : 'microphone (stopped)') : source === 'wav' ? 'imported recording' : '—'}</Stat>
         <Stat label="Sample rate">{snap ? `${snap.sampleRate} Hz` : mic ? `${mic.sampleRate} Hz` : '—'}</Stat>
-        <Stat label="Signal">{snap ? demodText(snap) : '—'}</Stat>
+        <Stat label="Detected link">{snap?.detected ? `${snap.detected.modulation} (${snap.detected.profileName})` : '—'}</Stat>
+        <Stat label="Listening for">{snap ? (snap.listeningFor.length > 1 ? `${snap.listeningFor.length} physical layers (auto)` : snap.listeningFor[0]) : settings.receiveMode === 'auto' ? 'auto (all profiles)' : 'one profile'}</Stat>
+        <Stat label="Synchronisation">{snap ? demodText(snap) : '—'}</Stat>
       </div>
 
       {mic && (
@@ -191,6 +232,7 @@ export function ReceivePanel({ settings, onBusy }: { settings: AppSettings; onBu
             </Stat>
             <Stat label="Filename">{t.name ?? '(awaiting metadata)'}</Stat>
             <Stat label="Expected size">{t.fileSize !== null ? `${formatBytes(t.fileSize)} (${t.fileSize} B)` : '—'}</Stat>
+            <Stat label="Transmitted payload">{t.payloadSize !== null ? `${formatBytes(t.payloadSize)} (${t.compression})` : '—'}</Stat>
             <Stat label="Received packets">{t.received}</Stat>
             <Stat label="Missing packets">{t.missing ?? '—'}</Stat>
             <Stat label="Corrupted frames">{t.corrupted}</Stat>
@@ -218,6 +260,7 @@ export function ReceivePanel({ settings, onBusy }: { settings: AppSettings; onBu
       )}
 
       <Diagnostics snap={snap} logs={logs} analyser={listening ? (receiverRef.current?.analyser ?? null) : null} tones={tones} />
+      <BenchmarkLog title="Receiver measurements (verified transfers)" rows={records} columns={RX_COLUMNS} onClear={() => setRecords([])} filePrefix="afx-receiver-runs" />
     </section>
   );
 }
@@ -227,7 +270,8 @@ function ReceivedFileCard({ file }: { file: ReceivedFile & { url: string } }) {
   const [open, setOpen] = useState(() => classify(file.bytes).kind !== 'pdf');
   return (
     <Notice kind="ok">
-      Received and verified <strong>{file.name}</strong> ({formatBytes(file.bytes.length)}) — SHA-256 <code className="hash">{file.sha256}</code>
+      Received and verified <strong>{file.name}</strong> ({formatBytes(file.bytes.length)}
+      {file.compression ? `, sent as ${formatBytes(file.payloadSize)} ${compressionName(file.compression)}` : ''}) — SHA-256 <code className="hash">{file.sha256}</code>
       <div className="buttons">
         <button onClick={() => setOpen((o) => !o)}>{open ? 'Hide preview' : 'Preview'}</button>
         <a className="button primary" href={file.url} download={file.name}>
@@ -245,52 +289,68 @@ function Diagnostics({ snap, logs, analyser, tones }: { snap: EngineSnapshot | n
     const el = logRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [logs]);
-  const toneDb = snap ? snap.demod.toneEnergies.map((e) => 10 * Math.log10(Math.max(e, 1e-12))) : [];
+  const toneDb = snap?.demod ? snap.demod.toneEnergies.map((e) => 10 * Math.log10(Math.max(e, 1e-12))) : [];
   const lf = snap?.lastFrame;
+  const total = snap ? snap.frames.valid + snap.frames.corrupt : 0;
 
   return (
     <details className="diagnostics" open>
-      <summary>Diagnostics</summary>
+      <summary>Engineering diagnostics</summary>
       <Spectrum analyser={analyser} tones={tones} />
       {snap && (
         <>
-          <div className="tonebars" title="Energy at each modulation tone (detector output)">
-            {toneDb.map((d, i) => (
-              <div key={i} className="tonebar">
-                <div className="tonebar-fill" style={{ height: `${Math.max(0, Math.min(100, ((d + 100) / 100) * 100))}%` }} />
-                <span>{(snap.toneFrequencies[i] / 1000).toFixed(2)}k</span>
-              </div>
-            ))}
-          </div>
           <div className="stats">
             <Stat label="Input level (RMS / peak)">
               {fmtDb(snap.inputRmsDb)} / {fmtDb(snap.inputPeakDb)} FS
             </Stat>
-            <Stat label="Preamble correlation (recent max)">{snap.demod.recentPeakScore.toFixed(2)}</Stat>
-            <Stat label="Preambles detected">{snap.frames.preambles}</Stat>
+            <Stat label="Sample rate">{snap.sampleRate} Hz{snap.ofdm && snap.sampleRate !== 48000 ? ' (OFDM path resampled to 48 kHz)' : ''}</Stat>
+            <Stat label="Decoder processing load" title="Decoder CPU time / audio time over the last interval. Must stay below 100 % to keep up in real time.">
+              {snap.processingLoad.toFixed(1)}%
+            </Stat>
+            <Stat label="Sync attempts">{snap.frames.preambles}</Stat>
             <Stat label="Valid frames">{snap.frames.valid}</Stat>
-            <Stat label="Invalid frames (body)">{snap.frames.corrupt}</Stat>
-            <Stat label="Abandoned (bad header)">{snap.frames.abandoned}</Stat>
-            <Stat label="Bytes repaired by FEC">{snap.frames.correctedBytes}</Stat>
-            <Stat label="Raw modulation rate">{snap.rawBitrate} bit/s</Stat>
+            <Stat label="Invalid frames">{snap.frames.corrupt}</Stat>
+            <Stat label="Packet error rate" title="Invalid / (valid + invalid) frames that reached the frame decoder">
+              {total ? `${((snap.frames.corrupt / total) * 100).toFixed(1)}%` : '—'}
+            </Stat>
+            <Stat label="Abandoned syncs (bad header)">{snap.frames.abandoned}</Stat>
+            <Stat label="Bytes repaired by Reed–Solomon">{snap.frames.correctedBytes}</Stat>
+            <Stat label="Raw modulation rate (detected link)">{snap.rawBitrate ? `${(snap.rawBitrate / 1000).toFixed(2)} kbit/s` : '—'}</Stat>
             <Stat label="Audio processed">{formatDuration(snap.streamSeconds)}</Stat>
-            {lf && (
-              <>
-                <Stat label="Last frame">
-                  {lf.type} {lf.ok ? 'ok' : 'rejected'}
-                </Stat>
-                <Stat label="Last frame tone contrast" title="Winning tone vs. other tones in its set; > 10 dB is comfortable">
-                  {fmtDb(lf.contrastDb)}
-                </Stat>
-                <Stat label="Last frame symbol confidence">
-                  {(lf.meanConfidence * 100).toFixed(0)}% ({lf.weakSymbols} weak)
-                </Stat>
-                <Stat label="Last frame timing drift" title="Total timing correction during the frame — indicates clock offset between devices">
-                  {lf.timingCorrection.toFixed(1)} samples
-                </Stat>
-              </>
-            )}
           </div>
+          {snap.ofdm && <OfdmDiagnostics ofdm={snap.ofdm} />}
+          {snap.demod && (
+            <details>
+              <summary className="small">V1 MFSK detector</summary>
+              <div className="tonebars" title="Energy at each modulation tone (detector output)">
+                {toneDb.map((d, i) => (
+                  <div key={i} className="tonebar">
+                    <div className="tonebar-fill" style={{ height: `${Math.max(0, Math.min(100, ((d + 100) / 100) * 100))}%` }} />
+                    <span>{(snap.toneFrequencies[i] / 1000).toFixed(2)}k</span>
+                  </div>
+                ))}
+              </div>
+              <div className="stats">
+                <Stat label="MFSK preamble correlation (recent max)">{snap.demod.recentPeakScore.toFixed(2)}</Stat>
+                {lf && (
+                  <>
+                    <Stat label="Last frame">
+                      {lf.type} {lf.ok ? 'ok' : 'rejected'}
+                    </Stat>
+                    <Stat label="Last frame tone contrast" title="Winning tone vs. other tones in its set; > 10 dB is comfortable">
+                      {fmtDb(lf.contrastDb)}
+                    </Stat>
+                    <Stat label="Last frame symbol confidence">
+                      {(lf.meanConfidence * 100).toFixed(0)}% ({lf.weakSymbols} weak)
+                    </Stat>
+                    <Stat label="Last frame timing drift" title="Total timing correction during the frame — indicates clock offset between devices">
+                      {lf.timingCorrection.toFixed(1)} samples
+                    </Stat>
+                  </>
+                )}
+              </div>
+            </details>
+          )}
         </>
       )}
       <div className="log" ref={logRef}>

@@ -1,17 +1,26 @@
-import { MfskModulator } from '../modem/mfskModulator';
+import { Resampler } from '../dsp/resampler';
+import type { LinkProfile } from '../modem/profiles';
+import { createTransmitter, type Transmitter } from '../modem/transmitter';
 import { renderTransmission, transmissionSampleCount, type RenderOptions } from '../transfer/render';
 import type { PlannedFrame, TransmissionPlan } from '../transfer/sender';
 import { acquireWakeLock, createAudioContext, preferPlaybackSession } from './environment';
 import { encodeWav, floatToPcm16, wavHeader } from './wav';
 
 export interface PlaybackProgress {
-  /** Index of the frame now playing (-1 during lead-in). */
+  /** Index of the first frame of the unit now playing (-1 during lead-in). */
   index: number;
   total: number;
   frame: PlannedFrame | null;
   elapsed: number;
   duration: number;
   sampleRate: number;
+  /** Signal rate the transmitter synthesises at (differs from sampleRate if resampled). */
+  signalRate: number;
+  /** Measured peak / RMS of the most recently scheduled audio unit. */
+  peak: number;
+  rms: number;
+  /** OFDM only: fraction of samples limited by the PAPR clipper in the last unit. */
+  clipped: number | null;
 }
 
 interface Scheduled {
@@ -25,10 +34,21 @@ interface Scheduled {
 /** Seconds of audio kept scheduled ahead of the playback position. */
 const LOOKAHEAD = 6;
 
+function contextFor(tx: Transmitter): AudioContext {
+  if (tx.fixedRate) {
+    try {
+      return createAudioContext({ latencyHint: 'playback', sampleRate: tx.sampleRate });
+    } catch {
+      /* fall through: resample instead */
+    }
+  }
+  return createAudioContext({ latencyHint: 'playback' });
+}
+
 /**
- * Plays a transmission through the default audio output. Frames are synthesised
- * lazily and scheduled back-to-back with sample-accurate AudioBufferSourceNode
- * start times, keeping only a few seconds of audio in memory.
+ * Plays a transmission through the default audio output. Units (MFSK frames or OFDM
+ * bursts) are synthesised lazily and scheduled back-to-back with sample-accurate
+ * AudioBufferSourceNode start times, keeping only a few seconds of audio in memory.
  */
 export class AcousticPlayer {
   private ctx: AudioContext | null = null;
@@ -49,41 +69,61 @@ export class AcousticPlayer {
     onProgress: (p: PlaybackProgress) => void;
     onEnded: (completed: boolean) => void;
   }): Promise<void> {
-    this.stop(false);
+    this.stop();
     preferPlaybackSession();
-    if (!this.ctx || this.ctx.state === 'closed') this.ctx = createAudioContext({ latencyHint: 'playback' });
-    const ctx = this.ctx;
+    const profile: LinkProfile = opts.plan.options.profile;
+    // MFSK synthesises at whatever rate the device uses; OFDM needs its own rate.
+    let tx = createTransmitter(profile, 48000, opts.amplitude);
+    const ctx = contextFor(tx);
+    this.ctx = ctx;
     await ctx.resume();
     const sr = ctx.sampleRate;
-    const modulator = new MfskModulator(opts.plan.options.profile.modem, sr, opts.amplitude);
-    const duration = transmissionSampleCount(opts.plan, opts.sequence, modulator, opts.render) / sr;
-    const gen = renderTransmission(opts.plan, opts.sequence, modulator, opts.render);
+    if (!tx.fixedRate) tx = createTransmitter(profile, sr, opts.amplitude);
+    const resampler = tx.sampleRate !== sr ? new Resampler(tx.sampleRate, sr) : null;
+    const duration = transmissionSampleCount(opts.plan, opts.sequence, tx, opts.render) / tx.sampleRate;
+    const gen = renderTransmission(opts.plan, opts.sequence, tx, opts.render);
     const t0 = ctx.currentTime + 0.15;
     let next = t0;
     let exhausted = false;
+    let peak = 0;
+    let rms = 0;
     this.wakeLock = await acquireWakeLock();
 
     const tick = () => {
       const now = ctx.currentTime;
       while (!exhausted && next - now < LOOKAHEAD) {
         const r = gen.next();
+        let samples: Float32Array;
         if (r.done) {
           exhausted = true;
-          break;
+          if (!resampler) break;
+          samples = resampler.push(new Float32Array(64)); // flush resampler tail
+          if (!samples.length) break;
+        } else samples = resampler ? resampler.push(r.value.samples) : r.value.samples;
+        if (!samples.length) continue;
+        let pk = 0;
+        let sq = 0;
+        for (let i = 0; i < samples.length; i++) {
+          const a = Math.abs(samples[i]);
+          if (a > pk) pk = a;
+          sq += samples[i] * samples[i];
         }
-        const chunk = r.value;
-        const buf = ctx.createBuffer(1, chunk.samples.length, sr);
-        buf.getChannelData(0).set(chunk.samples);
+        if (!r.done && r.value.index >= 0) {
+          peak = pk;
+          rms = Math.sqrt(sq / samples.length);
+        }
+        const buf = ctx.createBuffer(1, samples.length, sr);
+        buf.getChannelData(0).set(samples);
         const src = ctx.createBufferSource();
         src.buffer = buf;
         src.connect(ctx.destination);
         src.start(next);
-        const end = next + chunk.samples.length / sr;
-        this.scheduled.push({ start: next, end, index: chunk.index, frame: chunk.frame ?? null, source: src });
+        const end = next + samples.length / sr;
+        this.scheduled.push({ start: next, end, index: r.done ? -2 : r.value.index, frame: r.done ? null : (r.value.frame ?? null), source: src });
         next = end;
       }
       this.scheduled = this.scheduled.filter((s) => s.end > now - 1);
-      const cur = this.scheduled.find((s) => s.start <= now && now < s.end);
+      const cur = this.scheduled.find((s) => s.start <= now && now < s.end && s.index !== -2);
       opts.onProgress({
         index: cur ? cur.index : now < t0 ? -1 : opts.sequence.length,
         total: opts.sequence.length,
@@ -91,9 +131,13 @@ export class AcousticPlayer {
         elapsed: Math.max(0, now - t0),
         duration,
         sampleRate: sr,
+        signalRate: tx.sampleRate,
+        peak,
+        rms,
+        clipped: tx.lastStats ? tx.lastStats.clippedFraction : null,
       });
       if (exhausted && now >= next) {
-        this.stop(false);
+        this.stopTimer();
         opts.onEnded(true);
       }
     };
@@ -101,9 +145,15 @@ export class AcousticPlayer {
     tick();
   }
 
-  stop(closeContext = true): void {
+  private stopTimer(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    void this.wakeLock?.release();
+    this.wakeLock = null;
+  }
+
+  stop(): void {
+    this.stopTimer();
     for (const s of this.scheduled) {
       try {
         s.source.stop();
@@ -112,17 +162,20 @@ export class AcousticPlayer {
       }
     }
     this.scheduled = [];
-    void this.wakeLock?.release();
-    this.wakeLock = null;
-    if (closeContext && this.ctx) {
+    if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;
     }
   }
 }
 
+/** The transmitter used for WAV export (OFDM: its own 48 kHz; MFSK: 48 kHz). */
+export function exportTransmitter(profile: LinkProfile, amplitude: number): Transmitter {
+  return createTransmitter(profile, 48000, amplitude);
+}
+
 /**
- * Render a transmission to a 16-bit mono WAV Blob, one frame at a time (bounded
+ * Render a transmission to a 16-bit mono WAV Blob, one unit at a time (bounded
  * working memory; the Blob parts are held by the browser).
  */
 export async function exportWav(
@@ -130,29 +183,26 @@ export async function exportWav(
   sequence: PlannedFrame[],
   amplitude: number,
   render: RenderOptions,
-  sampleRate = 48000,
   onProgress?: (fraction: number) => void,
 ): Promise<Blob> {
-  const modulator = new MfskModulator(plan.options.profile.modem, sampleRate, amplitude);
-  const total = transmissionSampleCount(plan, sequence, modulator, render);
-  if (total < 1e6) {
-    // Small enough to build in one go.
-    const parts: Float32Array[] = [];
-    for (const c of renderTransmission(plan, sequence, modulator, render)) parts.push(c.samples);
+  const tx = exportTransmitter(plan.options.profile, amplitude);
+  const sampleRate = tx.sampleRate;
+  const total = transmissionSampleCount(plan, sequence, tx, render);
+  if (total < 2e6) {
     const all = new Float32Array(total);
     let o = 0;
-    for (const p of parts) {
-      all.set(p, o);
-      o += p.length;
+    for (const c of renderTransmission(plan, sequence, tx, render)) {
+      all.set(c.samples, o);
+      o += c.samples.length;
     }
     const wav = encodeWav(all, sampleRate);
     return new Blob([wav.buffer as ArrayBuffer], { type: 'audio/wav' });
   }
   const parts: BlobPart[] = [wavHeader(total, sampleRate).buffer as ArrayBuffer];
   let i = 0;
-  for (const c of renderTransmission(plan, sequence, modulator, render)) {
+  for (const c of renderTransmission(plan, sequence, tx, render)) {
     parts.push(floatToPcm16(c.samples).buffer as ArrayBuffer);
-    if (++i % 8 === 0) {
+    if (++i % 4 === 0) {
       onProgress?.(c.index / sequence.length);
       await new Promise((r) => setTimeout(r, 0));
     }

@@ -177,3 +177,130 @@ they are offered for download as `application/octet-stream`.
 - New frame types (e.g. acoustic ACK/NACK for selective retransmission) can use type
   values ≥ 4; v1 receivers reject unknown types at the header.
 - The transfer id allows several concurrent transfers / multiple receivers already.
+
+---
+
+# Version 2 additions (OFDM physical layer, compression)
+
+V2 keeps the V1 **frame** layer unchanged (header, RS, CRC-32, META/DATA/END, transfer
+ids, packet numbering). It adds a second physical layer (OFDM bursts) and one optional
+frame type. A V2 receiver decodes V1 transmissions exactly as before; uncompressed V1-profile
+transmissions from V2 senders are bit-identical to V1.
+
+## 10. Profiles
+
+| ID | Family | Physical layer | Modulation / coding | Raw | After inner code |
+|---|---|---|---|---|---|
+| 1, 2, 3 | Reliable | V1 MFSK (unchanged) | 4/8-FSK, RS | 200 / 400 / 600 bit/s | same |
+| 16 | Balanced | OFDM | QPSK, K=7 conv. rate ½, RS | 14.70 kbit/s | 7.35 kbit/s |
+| 17 | High Speed | OFDM | 16-QAM, K=7 conv. rate ½, RS | 29.40 kbit/s | 14.70 kbit/s |
+| 254 | Custom OFDM | OFDM | any valid combination below | derived | derived |
+
+OFDM profile parameters: FFT 1024 at 48 kHz (46.875 Hz bins), cyclic prefix 256 samples
+(5.33 ms), band 1.5–12 kHz (bins 32–256), pilot on every 8th active bin and on the top
+bin → 196 data + 29 pilot carriers, 37.5 OFDM symbols/s.
+
+## 11. OFDM burst structure (48 kHz internal rate)
+
+```
+| bootstrap (fixed configuration, known to every receiver)          | payload (configuration from header)        |
+| preamble | boot training | header × 12                             | training × 2 | data symbols …  | postfix |
+  N=512, CP=256, bins 16–64 (1.5–6 kHz)                                N, CP, band, modulation from header
+```
+
+- **Preamble**: BPSK on even bootstrap bins only → its time signal repeats every 256
+  samples (Schmidl–Cox). With CP = 256 the whole symbol is 3 identical halves.
+- **Bootstrap training**: known unit-magnitude QPSK on all 49 bootstrap bins (channel
+  estimate for the header; also the matched-filter template for fine timing).
+- **Header**: 26 bytes (18 + 8 RS parity) → scrambled → K=7 rate-½ convolutional code →
+  pseudo-random bit interleaver → BPSK on the 36 bootstrap data bins (pilots on bins
+  16, 20, …, 64) → 12 symbols.
+- **Payload training**: two identical symbols of known QPSK on every active payload bin
+  (LS channel estimate; their difference gives per-carrier noise / SNR).
+- **Data symbols**: pilots (deterministic ±1) on pilot bins; data bins carry the coded,
+  interleaved, scrambled payload, Gray-mapped (see §13).
+- **Postfix**: 64 samples cyclic continuation of the last symbol, raised-cosine tapered.
+
+Spectra are Hermitian-symmetric (X[N−k] = X*[k], DC and Nyquist zero) so every symbol
+is a real waveform. The whole burst is scaled by one gain (never per symbol) to a
+peak-to-RMS of 3.2 (≈10 dB) and samples beyond the peak are clipped (≈0.3 % of samples).
+
+## 12. Burst header (18 bytes before RS)
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u8 | magic/version `0xA2` |
+| 1 | u8 | bits per carrier: 1, 2, 4 |
+| 2 | u8 | log2(FFT size): 8–11 |
+| 3 | u16 | cyclic prefix (samples), 16 … N/2 |
+| 5 | u16 | lowest active bin |
+| 7 | u16 | highest active bin (≤ 20 kHz, < N/2, ≥ lo + 8) |
+| 9 | u8 | pilot spacing 2–32 |
+| 10 | u8 | frame-codec header RS parity |
+| 11 | u8 | frame-codec body RS parity |
+| 12 | u8 | frame count 1–64 |
+| 13 | u16 | slot size (bytes); frameCount × slotSize ≤ 64 KiB |
+| 15 | u8 | flags: bit0 byte-interleaved, bits 1–2 code rate (0 none, 1 = ½, 2 = ⅔, 3 = ¾), others 0 |
+| 16 | u16 | CRC-16/CCITT-FALSE over bytes 0–15 |
+
+Followed by 8 RS parity bytes (same RS code as V1). Every field is range-checked before
+any allocation; unknown flags or versions are rejected.
+
+## 13. Payload encoding
+
+```
+frames (V1 frame-codec bytes, each zero-padded to slotSize)
+  → concatenate slots → pseudo-random byte interleaver (permutation keyed by length)
+  → [code rate > 0] K=7 (133,171) convolutional encoder, 6 tail bits, punctured
+        ½: 11   ⅔: 11 10   ¾: 11 10 01  (802.11 patterns)
+     → pseudo-random bit interleaver over the coded bits
+  → pad to a whole number of OFDM symbols → XOR scrambler (mulberry32 stream, seed 0x0FDB5EED)
+  → Gray mapping, MSB first: BPSK 0→+1; QPSK b0→sign I, b1→sign Q (0 = +), ×1/√2;
+    16-QAM b0b1→I, b2b3→Q with 00→−3, 01→−1, 11→+1, 10→+3, ×1/√10
+```
+
+Slots let every frame inside a burst be decoded independently: a burst whose payload is
+partly corrupted still yields its good frames. The scrambler is essential: without it a
+run of identical bytes puts every carrier on the same point and the burst's PAPR rose
+from ~12 dB to 23 dB in measurement.
+
+## 14. Receiver algorithm (summary)
+
+Schmidl–Cox correlation on a 1.3–6.3 kHz band-passed copy → plateau end → normalised
+cross-correlation with the bootstrap training symbol (±160 samples) for sample-exact
+timing → bootstrap LS channel → header symbols (|H|²-weighted pilots for common phase
+and timing slope; decision-directed per-carrier reliability) → soft Viterbi → RS → header
+validation → payload: 2-symbol LS channel estimate → per symbol: ZF equalisation, timing
+slope + common phase + gain from pilots, FFT-window re-alignment when drift exceeds 2
+samples, slow pilot-interpolated channel tracking → soft max-log LLRs weighted by an
+adaptive per-carrier noise estimate → descramble/deinterleave → Viterbi → byte
+deinterleave → per-slot V1 frame decoding.
+
+## 15. META2 (frame type 4) and compression
+
+Sent instead of META only when the payload is compressed:
+
+| Type | Field |
+|---|---|
+| u8 | profile id |
+| u32 | payload size (compressed bytes; packets cover this) |
+| u32 | packet count = ⌈payload / packet size⌉ |
+| u16 | packet size |
+| u8 | compression: 1 = DEFLATE (raw, RFC 1951) |
+| u32 | original size (≤ receiver limit) |
+| 32 B | SHA-256 of the **original** file |
+| u8 + n | filename (UTF-8) |
+| u8 + n | MIME type |
+
+The sender compresses only if the result is ≥ 3 % and ≥ 64 bytes smaller. The receiver
+assembles the payload, decompresses with a hard output bound of `original size` (aborts
+otherwise), checks the length, then verifies SHA-256 against the original file hash. V1
+receivers reject type 4 at the header (unknown type) and therefore cannot receive
+compressed transfers; uncompressed transfers on V1 profiles remain V1-compatible.
+
+## 16. V2 test vectors
+
+- Burst header round trip and malformed-field rejection: `tests/ofdm.test.ts`.
+- Carrier plan for the Balanced profile: lo bin 32, hi bin 256, 196 data + 29 pilots,
+  raw 14 700 bit/s (asserted).
+- V1 frame test vector unchanged (§7).

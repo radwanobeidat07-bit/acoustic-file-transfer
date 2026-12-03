@@ -187,6 +187,8 @@ describe('metadata', () => {
   const base: FileMeta = {
     profileId: 2,
     fileSize: 1000,
+    compression: 0,
+    originalSize: 1000,
     packetCount: 8,
     packetSize: 128,
     sha256: new Uint8Array(32).fill(7),

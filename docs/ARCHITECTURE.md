@@ -1,68 +1,112 @@
-# Architecture
+# Architecture (V2)
 
 ```
-            SENDER (main thread)                               RECEIVER
- File ─► TransmissionPlan ─► FrameCodec ─► MfskModulator      mic ─► AudioWorklet (capture-worklet.js)
-          (src/transfer)     (RS+CRC)      (src/modem)                    │ MessagePort (raw Float32 blocks)
-                                 │                                         ▼
-                      renderTransmission (lazy, 1 frame)          Decoder Web Worker
-                                 │                                 ReceiverEngine (src/transfer/engine.ts)
-                  AcousticPlayer: AudioBufferSourceNodes             MfskDemodulator ─► FrameCodec ─► TransferReceiver
-                  scheduled back-to-back, 6 s lookahead                                                   │ SHA-256
-                                 │                                                                         ▼
-                              speaker  ~~~~~~~~ air ~~~~~~~~►                          verified bytes ─► main thread ─► Download
+SENDER (main thread)                                         RECEIVER (decoder Web Worker)
+File ─► TransmissionPlan ─────────────────────► Transmitter        mic ─► AudioWorklet (capture-worklet.js, raw blocks)
+        (SHA-256, optional DEFLATE,              ├ MFSK: 1 frame/unit          │ MessagePort
+         packets, META/META2/DATA/END)           └ OFDM: N frames/burst        ▼
+            │ FrameCodec (RS + CRC)                     │                 ReceiverEngine
+            ▼                                           ▼                  ├ MfskDemodulator × (V1 profiles)  ── native rate
+   renderTransmission (lazy, 1 unit at a time) ──► AcousticPlayer         ├ Resampler → OfdmDemodulator    ── 48 kHz
+                                                   (48 kHz ctx for OFDM,  │      (config from burst header)
+                                                    resampled fallback)   ├ FrameCodec per frame / per slot
+                                                        │                 └ TransferReceiver (reassembly, inflate, SHA-256)
+                                                     speaker ~~~ air ~~~► microphone
 ```
 
-## Modules
+## Layers and modules
 
-| Path | Depends on | Notes |
+| Path | Responsibility | Browser APIs |
 |---|---|---|
-| `src/utils/` | — | CRC-32/16, byte reader/writer, SHA-256 (Web Crypto), PRNG |
-| `src/protocol/` | utils | header, META/END, Reed–Solomon, frame codec. Pure functions, no I/O |
-| `src/modem/` | — | `types.ts` (Modulator/Demodulator/FrameSink interfaces), profiles, MFSK modulator & demodulator. Knows nothing about the protocol except `FrameSink.frameLength()` |
-| `src/transfer/` | protocol, modem | sender plan, lazy renderer, receiver state machine, `ReceiverEngine` (the whole RX pipeline) |
-| `src/audio/` | transfer, modem | browser-only: playback, mic capture, WAV, environment checks |
-| `src/workers/` | transfer | decoder worker + message types |
-| `src/components/` | everything | React UI only; no DSP or protocol logic |
+| `src/dsp/` | FFT/IFFT, Gray constellations (BPSK/QPSK/16-QAM), K=7 convolutional code + soft Viterbi, interleavers, scrambler, band-limited resampler | none |
+| `src/modem/types.ts` | V1 modem interfaces (Modulator / Demodulator / FrameSink) | none |
+| `src/modem/mfsk*.ts` | V1 tone-hopping MFSK (unchanged wire format) | none |
+| `src/modem/ofdm/` | OFDM parameters & carrier plans, bootstrap, burst header, modulator, streaming demodulator | none |
+| `src/modem/transmitter.ts` | `Transmitter` interface: groups protocol frames into physical units and renders them — the only place that picks a modem for sending | none |
+| `src/modem/profiles.ts` | `LinkProfile = MfskLinkProfile \| OfdmLinkProfile`, built-in profiles, derived rates | none |
+| `src/protocol/` | V1 frame header, META/META2/END, Reed–Solomon, frame codec | none |
+| `src/transfer/` | sender plan (compression, packetisation), lazy renderer, receiver state machine, `ReceiverEngine` (multi-modem receive pipeline) | crypto.subtle, CompressionStream |
+| `src/audio/` | playback, mic capture, WAV, environment checks | Web Audio, getUserMedia |
+| `src/workers/` | decoder worker | Worker |
+| `src/components/` | React UI only; no DSP | DOM |
 
-`src/modem`, `src/protocol` and `src/transfer` use no browser APIs except
-`crypto.subtle`; they run unchanged in Node (the test-suite) and in workers.
+Everything except `src/audio`, `src/workers` and `src/components` runs unchanged in Node
+(the test-suite) and in workers.
 
-## Demodulator design (src/modem/mfskDemodulator.ts)
+### Separation of concerns
 
-1. **Sliding single-bin DFT per tone** (complex mixer + moving sum of W samples) gives
-   every tone's energy for the window ending at every sample. Results go into a ring
-   buffer indexed by absolute sample number, so decisions are independent of how the
-   browser chunks audio and symbol length may be fractional (any sample rate works).
-2. **Preamble search**: at every sample, the mean over 32 preamble symbols of the expected
-   tone's share of its set's energy (amplitude-invariant). Threshold 0.5 (noise ≈ 0.25 for
-   4-FSK) plus an all-tone gate (≥ 2/K) that rejects steady interfering tones.
-3. **Timing**: the correlation has a plateau as wide as `L − W`; its centre gives symbol
-   timing. Decisions use the window aligned to the *end* of each symbol, skipping the
-   start where the previous symbol's echo is strongest.
-4. **Channel equalisation**: per-tone gains measured on the preamble; decisions compare
-   `E_k / g_k^0.5`. Compensates speaker/mic response and reflection notches.
-5. **Timing tracking**: early/late gate on the winning tone (unambiguous because adjacent
-   symbols use different tone sets). Benchmarked to ±5000 ppm clock offset.
-6. **Rewind on false lock**: if the header block fails RS/CRC the search resumes just after
-   the false preamble over buffered history, so a real preamble overlapping it is not lost.
+- **Transfer logic is shared**: both physical layers deliver V1 frame-codec frames to the
+  same `TransferReceiver`. Packet tracking, duplicates, missing lists, repeat passes,
+  decompression and SHA-256 verification exist once.
+- **Modem selection is data-driven**: the sender asks `createTransmitter(profile)`; the
+  receiver's `ReceiverEngine` instantiates one demodulator per MFSK profile and one OFDM
+  demodulator for all OFDM configurations (the burst header describes each burst).
+- **Future modulations** (64/256-QAM, adaptive bit loading, other FEC) slot in as new
+  values in the burst header (bits per carrier, code-rate field, version byte) or a new
+  `Transmitter` + demodulator pair, without touching the transfer layer.
 
-Why three rotating tone sets: echoes arriving one or two symbols late fall on tones that are
-not candidates for the current decision. The ablation in `docs/benchmark-results.md`
-shows 2 sets → 5–11 % symbol errors in a reverberant room vs 0 % with 3 sets.
+## Automatic profile detection (no circular dependency)
 
-## Replaceability
+The OFDM bootstrap (preamble, training symbol, header) always uses one fixed, conservative
+configuration (FFT 512, CP 256, 1.5–6 kHz, BPSK, rate-½ code + RS). Every receiver can
+therefore decode the header *before* it knows anything about the payload; the header
+then announces the payload's FFT size, CP, band, pilots, modulation, code rate and FEC.
+V1 MFSK frames are recognised by their own preambles. In auto mode the engine runs all
+detectors in parallel on the same audio (V1 at the native rate, OFDM after resampling to
+48 kHz). Verified by `tests/ofdm.test.ts` → "one auto receiver decodes V1 MFSK and both
+OFDM profiles from a single mixed stream".
 
-- A new modulation implements `Modulator`/`Demodulator` from `src/modem/types.ts` and
-  gets a profile id. `ReceiverEngine` and `AcousticPlayer` are the only places that
-  construct the MFSK classes.
-- The demodulator's hot loop (`filter()`) is a self-contained typed-array kernel and the
-  obvious first candidate for a WASM/Rust port; it runs ~340× real time in JS already.
+## OFDM demodulator states
+
+`search` (Schmidl–Cox) → `acquire` (plateau + matched-filter fine timing) → `header`
+(bootstrap channel estimate, coded header) → `payload` (training, data symbols) →
+`search`. A failed timing or header check rewinds the search to just after the false
+detection, so a genuine burst overlapping it is still found. Packets already received
+are never discarded on sync loss.
+
+## Design decisions backed by measurement (details: docs/BENCHMARKS.md)
+
+| Decision | Evidence |
+|---|---|
+| FFT 1024 / CP 256 instead of 512 / 128 | Same raw rate; echoes up to 5.3 ms instead of 2.7 ms are ISI-free. A 4 ms echo gives EVM −10 dB at 512/128 vs −37 dB at 1024/256. |
+| Fine-timing back-off of 8 samples (not 16) | A 16-sample back-off ate half the guard needed for a 2.5 ms echo (EVM −15 dB → −36 dB). |
+| Scrambler before mapping | All-zero payload: PAPR 23 dB → 12 dB; clipped EVM −22 dB → −36 dB; 16-QAM errors disappeared. |
+| K=7 convolutional code + soft decisions | Deep spectral notches from a desk reflection swamp some carriers; with SNR-weighted soft bits, QPSK went from ~20 % byte errors to 0 on the same channel. |
+| Coded, decision-directed header | The 6-symbol RS-only BPSK header failed deterministically on a notched channel; rate-½ + per-carrier reliability fixed it. |
+| Rate ½ for both OFDM profiles | Rate ⅔/¾ fail the harshest multipath channel in simulation; ½ survives every modelled channel for QPSK. |
+| Default send profile stays V1 Standard | V1 is the only physically validated physical layer so far. |
+
+## Performance
+
+- FFT: cached twiddles/bit-reversal, in-place, no allocation per transform.
+- Demodulators: ring buffers indexed by absolute sample, sub-chunked processing, no
+  per-sample allocation; OFDM allocates only per symbol (small typed arrays).
+- Decoding runs in a Web Worker fed directly by the AudioWorklet over a MessagePort; the
+  main thread only renders 4 snapshots per second.
+- Measured speeds: docs/benchmark-results.md §6. The receiver UI shows live
+  "Decoder processing load" so real-time capability can be checked on each device.
+- The DSP kernels (`MfskDemodulator.filter`, FFT, Viterbi) are self-contained typed-array
+  loops and the natural first candidates for WASM if a device proves too slow.
 
 ## Memory bounds
 
-- Sender: one frame of audio at a time (~0.7 MB at 48 kHz) plus the file itself.
-  WAV export streams PCM chunks into Blob parts.
-- Receiver: demodulator history ≈ 200 symbols (≈ 1 s at 200 baud) per tone; packets are
-  bounded by the file-size limit (default 1 MiB) which is checked before buffering.
-- Service worker caches only the app's static build output.
+- Sender: one physical unit of audio at a time (an OFDM burst of 8 × 512 B ≈ 1.5 s ≈ 0.3 MB).
+- Receiver: MFSK history ≈ 1 s per profile; OFDM ring buffer 2.7 s; burst payload ≤ 64 KiB
+  (validated in the header before allocation); file ≤ configured limit; decompression
+  bounded by the advertised original size.
+
+## Algorithmic references
+
+- T. M. Schmidl, D. C. Cox, "Robust frequency and timing synchronization for OFDM",
+  IEEE Trans. Communications, 1997 — preamble with identical halves.
+- IEEE 802.11a-1999 — K=7 (133, 171) convolutional code, puncturing patterns, Gray
+  QPSK/16-QAM mapping, pilot-aided common phase tracking.
+- A. J. Viterbi (1967); max-log LLR demapping — soft-decision decoding.
+- R. Bristow-Johnson, "Audio EQ Cookbook" — biquad filters (detection band-pass and the
+  test channel models).
+- Reed–Solomon over GF(2⁸) per the classic BM/Chien/Forney construction.
+
+No external code was copied; all DSP is implemented in this repository and validated by
+the tests. Existing acoustic modems (ggwave, Quiet, minimodem) were not consulted or
+benchmarked in this development session; their published figures are not comparable to
+these simulations.

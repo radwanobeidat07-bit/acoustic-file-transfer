@@ -1,5 +1,6 @@
 import { FrameType, type Frame, type FrameHeader } from '../protocol/frame';
-import { decodeEnd, decodeMeta, MIN_PACKET_SIZE, type FileMeta } from '../protocol/metadata';
+import { decodeEnd, decodeMeta, decodeMeta2, MIN_PACKET_SIZE, type FileMeta } from '../protocol/metadata';
+import { compressionName, inflateRawBounded } from '../utils/compression';
 import { bytesEqual, formatRanges, toHex } from '../utils/bytes';
 import { sha256 } from '../utils/hash';
 
@@ -16,7 +17,11 @@ export interface TransferSnapshot {
   status: TransferStatus;
   name: string | null;
   mime: string | null;
+  /** Original file size. */
   fileSize: number | null;
+  /** Transmitted payload size (after compression). */
+  payloadSize: number | null;
+  compression: string | null;
   packetCount: number | null;
   packetSize: number | null;
   profileId: number | null;
@@ -115,7 +120,7 @@ export class TransferReceiver {
   /** A frame passed all integrity checks in the codec. */
   acceptFrame(frame: Frame, startTime: number, endTime: number): void {
     const t = this.get(frame.transferId, startTime);
-    if (frame.type === FrameType.Meta) this.onMeta(t, frame, endTime);
+    if (frame.type === FrameType.Meta || frame.type === FrameType.Meta2) this.onMeta(t, frame, endTime);
     else if (frame.type === FrameType.Data) this.onData(t, frame, endTime);
     else if (frame.type === FrameType.End) this.onEnd(t, frame, endTime);
   }
@@ -132,7 +137,8 @@ export class TransferReceiver {
   }
 
   private onMeta(t: TransferState, frame: Frame, time: number): void {
-    const r = decodeMeta(frame.payload, { maxFileSize: this.limits.maxFileSize });
+    const limits = { maxFileSize: this.limits.maxFileSize };
+    const r = frame.type === FrameType.Meta2 ? decodeMeta2(frame.payload, limits) : decodeMeta(frame.payload, limits);
     if (!r.ok) {
       t.rejected++;
       this.emit({ kind: 'rejected', transferId: t.transferId, reason: r.reason });
@@ -241,8 +247,18 @@ export class TransferReceiver {
       offset += p.length;
     }
     if (!reason && offset !== meta.fileSize) reason = `assembled ${offset} bytes, expected ${meta.fileSize}`;
+    let original: Uint8Array = file;
+    if (!reason && meta.compression) {
+      try {
+        // Bounded: aborts if output would exceed the advertised original size.
+        original = await inflateRawBounded(file, meta.originalSize);
+      } catch (e) {
+        reason = `decompression failed: ${(e as Error).message}`;
+      }
+      if (!reason && original.length !== meta.originalSize) reason = `decompressed ${original.length} bytes, expected ${meta.originalSize}`;
+    }
     if (!reason) {
-      const digest = await sha256(file);
+      const digest = await sha256(original);
       if (!bytesEqual(digest, meta.sha256)) reason = `SHA-256 mismatch (got ${toHex(digest).slice(0, 16)}…)`;
     }
     if (reason) {
@@ -257,9 +273,9 @@ export class TransferReceiver {
     }
     t.status = 'verified';
     t.failure = null;
-    t.file = file;
+    t.file = original;
     t.packets.clear();
-    this.emit({ kind: 'verified', transferId: t.transferId, meta, file });
+    this.emit({ kind: 'verified', transferId: t.transferId, meta, file: original });
   }
 
   /** Resolves once all in-flight verifications have finished. */
@@ -292,7 +308,9 @@ export class TransferReceiver {
           status: t.status,
           name: meta?.name ?? null,
           mime: meta?.mime ?? null,
-          fileSize: meta?.fileSize ?? null,
+          fileSize: meta?.originalSize ?? null,
+          payloadSize: meta?.fileSize ?? null,
+          compression: meta ? compressionName(meta.compression) : null,
           packetCount: meta?.packetCount ?? null,
           packetSize: meta?.packetSize ?? null,
           profileId: meta?.profileId ?? null,

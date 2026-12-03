@@ -1,15 +1,30 @@
+import { Resampler } from '../dsp/resampler';
+import { modulationName } from '../dsp/constellation';
+import { codeRateName } from '../dsp/convolutional';
 import { MfskDemodulator } from '../modem/mfskDemodulator';
-import { rawBitrate, type LinkProfile } from '../modem/profiles';
+import type { BurstHeader } from '../modem/ofdm/burstHeader';
+import { OfdmDemodulator, type OfdmBurstInfo, type OfdmState } from '../modem/ofdm/ofdmDemodulator';
+import { OFDM_RATE } from '../modem/ofdm/params';
+import { PROFILES, rawBitrate, type LinkProfile, type MfskLinkProfile } from '../modem/profiles';
 import type { DemodulatorStatus, FrameInfo } from '../modem/types';
-import { frameTypeName } from '../protocol/frame';
-import { FrameCodec } from '../protocol/frameCodec';
+import { frameTypeName, FrameType } from '../protocol/frame';
+import { FrameCodec, type FrameDecodeResult } from '../protocol/frameCodec';
 import { formatBytes } from '../utils/bytes';
 import { TransferReceiver, type ReceiverEvent, type TransferSnapshot } from './receiver';
 
 export interface EngineOptions {
-  profile: LinkProfile;
+  /**
+   * Physical layers to listen for. Every MFSK profile gets its own demodulator; if any
+   * OFDM profile is listed the OFDM receiver runs too (it reads each burst's
+   * configuration from the burst header, so one receiver covers every OFDM profile).
+   * Default: all built-in profiles ("auto").
+   */
+  profiles?: LinkProfile[];
+  /** Back-compatible single-profile form. */
+  profile?: LinkProfile;
   sampleRate: number;
   maxFileSize: number;
+  /** MFSK preamble detection threshold. */
   detectionThreshold?: number;
 }
 
@@ -30,61 +45,121 @@ export interface FrameStats {
   correctedBytes: number;
 }
 
+export interface DetectedLink {
+  kind: 'mfsk' | 'ofdm';
+  profileName: string;
+  modulation: string;
+  /** Stream time of the last frame decoded on this link. */
+  t: number;
+}
+
+export interface OfdmSnapshot {
+  state: OfdmState;
+  recentSyncScore: number;
+  bursts: number;
+  headerFailures: number;
+  timingFailures: number;
+  lastBurst: (OfdmBurstInfo & { framesOk: number; framesBad: number; modulation: string; codeRate: string; rawBitrate: number }) | null;
+}
+
+export type SyncState = 'searching' | 'signal detected' | 'acquiring sync' | 'decoding header' | 'receiving payload';
+
 export interface EngineSnapshot {
   sampleRate: number;
   streamSeconds: number;
-  demod: DemodulatorStatus;
+  listeningFor: string[];
+  sync: SyncState;
+  /** Status of the most active MFSK demodulator (null if none is running). */
+  demod: DemodulatorStatus | null;
   toneFrequencies: number[];
+  ofdm: OfdmSnapshot | null;
   frames: FrameStats;
   lastFrame: (FrameInfo & { ok: boolean; type: string; corrected: number }) | null;
+  detected: DetectedLink | null;
   inputRmsDb: number;
   inputPeakDb: number;
+  /** Raw modulation bitrate of the detected (or primary) link. */
   rawBitrate: number;
+  /** Decoder CPU time / audio time since the previous snapshot (100 % = just keeping up). */
+  processingLoad: number;
   transfers: TransferSnapshot[];
 }
 
 export type EngineEvent = { kind: 'log'; entry: LogEntry } | { kind: 'receiver'; event: ReceiverEvent };
 
+interface MfskChannel {
+  profile: MfskLinkProfile;
+  demod: MfskDemodulator;
+  codec: FrameCodec;
+}
+
 /**
- * Complete receive pipeline, independent of any browser API except Web Crypto:
- * audio samples -> MFSK demodulator -> frame codec (RS + CRC) -> transfer receiver.
+ * Complete receive pipeline, independent of browser APIs except Web Crypto and
+ * CompressionStream: audio -> {MFSK demodulators, resampler -> OFDM demodulator} ->
+ * frame codec (RS + CRC) -> transfer receiver (reassembly, decompression, SHA-256).
  * Used by the decoder Web Worker, by WAV import, and directly by the test-suite.
  */
 export class ReceiverEngine {
-  readonly codec: FrameCodec;
   readonly receiver: TransferReceiver;
-  readonly demod: MfskDemodulator;
+  private readonly mfsk: MfskChannel[] = [];
+  private readonly ofdm: { demod: OfdmDemodulator; resampler: Resampler } | null = null;
+  private readonly codecs = new Map<string, FrameCodec>();
   private stats: FrameStats = { preambles: 0, valid: 0, corrupt: 0, abandoned: 0, correctedBytes: 0 };
   private lastFrame: EngineSnapshot['lastFrame'] = null;
+  private lastBurst: OfdmSnapshot['lastBurst'] = null;
+  private detected: DetectedLink | null = null;
   private sumSq = 0;
   private count = 0;
   private peak = 0;
   private samples = 0;
+  private cpuMs = 0;
+  private cpuSamples = 0;
+  readonly listeningFor: string[];
 
   constructor(
     readonly options: EngineOptions,
     private readonly onEvent: (e: EngineEvent) => void = () => {},
   ) {
-    this.codec = new FrameCodec(options.profile.fec);
+    const profiles = options.profiles ?? (options.profile ? [options.profile] : PROFILES);
     this.receiver = new TransferReceiver({ maxFileSize: options.maxFileSize }, (e) => this.onReceiverEvent(e));
-    this.demod = new MfskDemodulator(
-      options.profile.modem,
-      options.sampleRate,
-      {
-        frameLength: (bytes, count) => this.codec.expectedLength(bytes, count),
-        frame: (bytes, info) => this.onFrame(bytes, info),
-        locked: () => {
-          this.stats.preambles++;
+    for (const p of profiles) {
+      if (p.kind !== 'mfsk') continue;
+      const codec = new FrameCodec(p.fec);
+      const ch: MfskChannel = { profile: p, codec, demod: null as unknown as MfskDemodulator };
+      ch.demod = new MfskDemodulator(
+        p.modem,
+        options.sampleRate,
+        {
+          frameLength: (bytes, count) => codec.expectedLength(bytes, count),
+          frame: (bytes, info) => this.onMfskFrame(ch, bytes, info),
+          locked: () => {
+            this.stats.preambles++;
+          },
+          abandoned: (info) => {
+            this.stats.abandoned++;
+            if (info.preambleScore > 0.7) this.log('warn', `${p.name}: preamble (score ${info.preambleScore.toFixed(2)}) but header failed — weak or distorted signal?`);
+          },
         },
-        abandoned: (info) => {
-          this.stats.abandoned++;
-          if (info.preambleScore > 0.7) {
-            this.log('warn', `Preamble (score ${info.preambleScore.toFixed(2)}) but header failed — signal too weak or distorted?`);
-          }
-        },
-      },
-      { detectionThreshold: options.detectionThreshold, maxFrameBytes: this.codec.frameSize(1024) },
-    );
+        { detectionThreshold: options.detectionThreshold, maxFrameBytes: codec.frameSize(1024) },
+      );
+      this.mfsk.push(ch);
+    }
+    if (profiles.some((p) => p.kind === 'ofdm')) {
+      this.ofdm = {
+        resampler: new Resampler(options.sampleRate, OFDM_RATE),
+        demod: new OfdmDemodulator({
+          burst: (payload, header, info) => this.onOfdmBurst(payload, header, info),
+          locked: () => {
+            this.stats.preambles++;
+          },
+          abandoned: (info) => {
+            this.stats.abandoned++;
+            if (info.syncScore > 0.8) this.log('warn', `OFDM: sync found (score ${info.syncScore.toFixed(2)}) but ${info.reason}`, info.startSample / OFDM_RATE);
+          },
+        }),
+      };
+    }
+    this.listeningFor = [...this.mfsk.map((c) => c.profile.name), ...(this.ofdm ? ['OFDM (any configuration, read from each burst header)'] : [])];
   }
 
   private time(sample: number): number {
@@ -107,29 +182,77 @@ export class ReceiverEngine {
     this.sumSq += s;
     this.count += x.length;
     this.peak = pk;
+    const t0 = performance.now();
+    for (const ch of this.mfsk) ch.demod.push(x);
+    if (this.ofdm) this.ofdm.demod.push(this.ofdm.resampler.push(x));
+    this.cpuMs += performance.now() - t0;
+    this.cpuSamples += x.length;
     this.samples += x.length;
-    this.demod.push(x);
   }
 
-  private onFrame(bytes: Uint8Array, info: FrameInfo): void {
-    const r = this.codec.decode(bytes);
-    const t0 = this.time(info.startSample);
-    const t1 = this.time(info.endSample);
+  // ------------------------------------------------------------------ frames
+  private handleDecoded(r: FrameDecodeResult, t0: number, t1: number, link: DetectedLink, quality: string): boolean {
     this.stats.correctedBytes += r.correctedBytes;
-    const quality = `contrast ${info.contrastDb.toFixed(1)} dB, conf ${(info.meanConfidence * 100).toFixed(0)}%, weak ${info.weakSymbols}, RS fixed ${r.correctedBytes}`;
     if (r.ok) {
       this.stats.valid++;
-      this.lastFrame = { ...info, ok: true, type: frameTypeName(r.frame.type), corrected: r.correctedBytes };
-      const what = r.frame.type === 2 ? `DATA #${r.frame.seq} (${r.frame.payloadLength} B)` : frameTypeName(r.frame.type);
-      this.log('info', `${what} ok — ${quality}`, t1);
+      this.detected = link;
+      const what = r.frame.type === FrameType.Data ? `DATA #${r.frame.seq} (${r.frame.payloadLength} B)` : frameTypeName(r.frame.type);
+      if (link.kind === 'mfsk') this.log('info', `${what} ok — ${quality}`, t1);
       this.receiver.acceptFrame(r.frame, t0, t1);
-    } else {
-      this.stats.corrupt++;
-      this.lastFrame = { ...info, ok: false, type: r.header ? frameTypeName(r.header.type) : '?', corrected: r.correctedBytes };
-      const what = r.header ? `${frameTypeName(r.header.type)} #${r.header.seq}` : 'frame';
-      this.log('warn', `${what} rejected: ${r.reason} — ${quality}`, t1);
-      this.receiver.noteCorrupt(r.header, r.reason, t1);
+      return true;
     }
+    this.stats.corrupt++;
+    const what = r.header ? `${frameTypeName(r.header.type)} #${r.header.seq}` : 'frame';
+    if (link.kind === 'mfsk') this.log('warn', `${what} rejected: ${r.reason} — ${quality}`, t1);
+    this.receiver.noteCorrupt(r.header, r.reason, t1);
+    return false;
+  }
+
+  private onMfskFrame(ch: MfskChannel, bytes: Uint8Array, info: FrameInfo): void {
+    const r = ch.codec.decode(bytes);
+    const t0 = this.time(info.startSample);
+    const t1 = this.time(info.endSample);
+    const quality = `contrast ${info.contrastDb.toFixed(1)} dB, conf ${(info.meanConfidence * 100).toFixed(0)}%, weak ${info.weakSymbols}, RS fixed ${r.correctedBytes}`;
+    const link: DetectedLink = { kind: 'mfsk', profileName: ch.profile.name, modulation: `${1 << ch.profile.modem.bitsPerSymbol}-FSK`, t: t1 };
+    const ok = this.handleDecoded(r, t0, t1, link, quality);
+    this.lastFrame = { ...info, ok, type: r.ok ? frameTypeName(r.frame.type) : r.header ? frameTypeName(r.header.type) : '?', corrected: r.correctedBytes };
+  }
+
+  private codecFor(h: BurstHeader): FrameCodec {
+    const key = `${h.headerParity}/${h.bodyParity}`;
+    let c = this.codecs.get(key);
+    if (!c) {
+      c = new FrameCodec({ headerParity: h.headerParity, bodyParity: h.bodyParity });
+      this.codecs.set(key, c);
+    }
+    return c;
+  }
+
+  private onOfdmBurst(payload: Uint8Array, h: BurstHeader, info: OfdmBurstInfo): void {
+    const codec = this.codecFor(h);
+    const t0 = info.startSample / OFDM_RATE;
+    const t1 = info.endSample / OFDM_RATE;
+    const modulation = `${modulationName(h.bitsPerCarrier)}${h.codeRate ? ` r${codeRateName(h.codeRate)}` : ''}`;
+    const link: DetectedLink = { kind: 'ofdm', profileName: `OFDM ${modulation}, FFT ${h.fftSize}, CP ${h.cpLength}`, modulation: `OFDM ${modulation}`, t: t1 };
+    let ok = 0;
+    let bad = 0;
+    for (let i = 0; i < h.frameCount; i++) {
+      const slot = payload.subarray(i * h.slotSize, (i + 1) * h.slotSize);
+      const len = codec.expectedLength(slot, slot.length);
+      let r: FrameDecodeResult;
+      if (len <= 0 || len > slot.length) r = { ok: false, reason: 'frame header uncorrectable', correctedBytes: 0 };
+      else r = codec.decode(slot.subarray(0, len));
+      if (this.handleDecoded(r, t0, t1, link, '')) ok++;
+      else bad++;
+    }
+    const dataCarriers = info.carrierBins.length - info.pilotMask.reduce((a, b) => a + b, 0);
+    const symRate = OFDM_RATE / (h.fftSize + h.cpLength);
+    this.lastBurst = { ...info, framesOk: ok, framesBad: bad, modulation: modulationName(h.bitsPerCarrier), codeRate: codeRateName(h.codeRate), rawBitrate: dataCarriers * h.bitsPerCarrier * symRate };
+    this.log(
+      bad ? 'warn' : 'info',
+      `OFDM burst ${modulation}: ${ok}/${h.frameCount} frames ok — SNR ${info.snrDb.toFixed(1)} dB, EVM ${info.evmDb.toFixed(1)} dB, clock ${info.clockPpm.toFixed(0)} ppm, sync ${info.syncScore.toFixed(2)}`,
+      t1,
+    );
   }
 
   private onReceiverEvent(e: ReceiverEvent): void {
@@ -137,10 +260,11 @@ export class ReceiverEngine {
     const t = this.time(this.samples);
     switch (e.kind) {
       case 'meta':
-        if (e.meta.profileId !== this.options.profile.id) {
-          this.log('warn', `Sender profile id ${e.meta.profileId} differs from receiver profile ${this.options.profile.id}`, t);
-        }
-        this.log('ok', `Metadata: "${e.meta.name}", ${formatBytes(e.meta.fileSize)}, ${e.meta.packetCount} packets`, t);
+        this.log(
+          'ok',
+          `Metadata: "${e.meta.name}", ${formatBytes(e.meta.originalSize)}${e.meta.compression ? ` (sent compressed: ${formatBytes(e.meta.fileSize)})` : ''}, ${e.meta.packetCount} packets`,
+          t,
+        );
         break;
       case 'end':
         this.log('info', `END marker received; ${e.missing === null ? 'metadata not yet received' : `${e.missing} packet(s) still missing`}`, t);
@@ -149,7 +273,7 @@ export class ReceiverEngine {
         this.log('warn', `Rejected: ${e.reason}`, t);
         break;
       case 'verified':
-        this.log('ok', `File verified: SHA-256 matches (${formatBytes(e.meta.fileSize)})`, t);
+        this.log('ok', `File verified: SHA-256 matches (${formatBytes(e.meta.originalSize)})`, t);
         break;
       case 'failed':
         this.log('error', `Verification FAILED: ${e.reason}. Packets discarded; repeat the transmission.`, t);
@@ -159,23 +283,50 @@ export class ReceiverEngine {
     }
   }
 
+  // ------------------------------------------------------------------ snapshot
   snapshot(): EngineSnapshot {
     const rms = this.count ? Math.sqrt(this.sumSq / this.count) : 0;
+    let primary: { ch: MfskChannel; st: DemodulatorStatus; score: number } | null = null;
+    for (const ch of this.mfsk) {
+      const st = ch.demod.status();
+      const score = st.state !== 'search' ? 2 : st.recentPeakScore;
+      if (!primary || score > primary.score) primary = { ch, st, score };
+    }
+    const os = this.ofdm?.demod.status() ?? null;
+    let sync: SyncState = 'searching';
+    if (os && os.state === 'payload') sync = 'receiving payload';
+    else if (os && os.state === 'header') sync = 'decoding header';
+    else if (os && os.state === 'acquire') sync = 'acquiring sync';
+    else if (primary?.st.state === 'data') sync = 'receiving payload';
+    else if (primary?.st.state === 'acquire') sync = 'acquiring sync';
+    else if ((primary?.st.recentPeakScore ?? 0) > 0.35 || (os?.recentSyncScore ?? 0) > 0.4) sync = 'signal detected';
+
+    const detectedOfdm = this.detected?.kind === 'ofdm';
+    const audioMs = (this.cpuSamples / this.options.sampleRate) * 1000;
     const snap: EngineSnapshot = {
       sampleRate: this.options.sampleRate,
       streamSeconds: this.time(this.samples),
-      demod: this.demod.status(),
-      toneFrequencies: this.options.profile.modem.toneSets.flat(),
+      listeningFor: this.listeningFor,
+      sync,
+      demod: primary?.st ?? null,
+      toneFrequencies: primary ? primary.ch.profile.modem.toneSets.flat() : [],
+      ofdm: os
+        ? { state: os.state, recentSyncScore: os.recentSyncScore, bursts: os.bursts, headerFailures: os.headerFailures, timingFailures: os.timingFailures, lastBurst: this.lastBurst }
+        : null,
       frames: { ...this.stats },
       lastFrame: this.lastFrame,
+      detected: this.detected,
       inputRmsDb: 20 * Math.log10(Math.max(rms, 1e-10)),
       inputPeakDb: 20 * Math.log10(Math.max(this.peak, 1e-10)),
-      rawBitrate: rawBitrate(this.options.profile.modem),
+      rawBitrate: detectedOfdm && this.lastBurst ? this.lastBurst.rawBitrate : primary ? rawBitrate(primary.ch.profile.modem) : 0,
+      processingLoad: audioMs > 0 ? (this.cpuMs / audioMs) * 100 : 0,
       transfers: this.receiver.snapshots(),
     };
     this.sumSq = 0;
     this.count = 0;
     this.peak = 0;
+    this.cpuMs = 0;
+    this.cpuSamples = 0;
     return snap;
   }
 

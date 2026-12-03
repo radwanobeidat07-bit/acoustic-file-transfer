@@ -3,7 +3,7 @@
  *
  * Header (14 bytes, big-endian):
  *   0  u8   version        (PROTOCOL_VERSION)
- *   1  u8   frameType      (1 = META, 2 = DATA, 3 = END)
+ *   1  u8   frameType      (1 = META, 2 = DATA, 3 = END, 4 = META2 [v2: compression])
  *   2  u32  transferId
  *   6  u32  seq            (DATA: packet index; META/END: repeat counter)
  *   10 u16  payloadLength  (0..MAX_PAYLOAD)
@@ -20,6 +20,8 @@ export const FrameType = {
   Meta: 1,
   Data: 2,
   End: 3,
+  /** V2: metadata with compression method and original size (sent only when compressing). */
+  Meta2: 4,
 } as const;
 export type FrameTypeValue = (typeof FrameType)[keyof typeof FrameType];
 
@@ -31,6 +33,8 @@ export function frameTypeName(t: number): string {
       return 'DATA';
     case FrameType.End:
       return 'END';
+    case FrameType.Meta2:
+      return 'META2';
     default:
       return `UNKNOWN(${t})`;
   }
@@ -71,7 +75,7 @@ export function decodeHeader(b: Uint8Array): HeaderResult {
   const version = v.getUint8(0);
   if (version !== PROTOCOL_VERSION) return { ok: false, reason: `unsupported protocol version ${version}` };
   const type = v.getUint8(1);
-  if (type !== FrameType.Meta && type !== FrameType.Data && type !== FrameType.End) {
+  if (type !== FrameType.Meta && type !== FrameType.Data && type !== FrameType.End && type !== FrameType.Meta2) {
     return { ok: false, reason: `unknown frame type ${type}` };
   }
   const payloadLength = v.getUint16(10, false);

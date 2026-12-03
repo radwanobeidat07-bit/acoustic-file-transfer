@@ -1,159 +1,210 @@
 /**
- * Simulated-channel benchmark (Stage C metrics). Run with `npm run bench`.
+ * V2 simulated-channel + performance benchmark (Stages C and F). Run: `npm run bench`.
  * Writes docs/benchmark-results.md. Every number is measured by running the real
- * decoder over synthetic signals; nothing is estimated.
+ * encoder/decoder over synthetic signals in Node; nothing is estimated or copied.
+ * These are SIMULATIONS — not physical acoustic results.
  */
 import { writeFileSync } from 'node:fs';
 import { it } from 'vitest';
-import { MfskDemodulator } from '../src/modem/mfskDemodulator';
-import { bytesToSymbols, MfskModulator } from '../src/modem/mfskModulator';
-import { getProfile, PROFILES, rawBitrate, type LinkProfile, type MfskParams } from '../src/modem/profiles';
+import { getFFT } from '../src/dsp/fft';
+import { planCarriers, type OfdmParams } from '../src/modem/ofdm/params';
+import { getProfile, MFSK_PROFILES, OFDM_PROFILES, profileInfoBitrate, profileRawBitrate, PROFILES, type LinkProfile } from '../src/modem/profiles';
+import { createTransmitter } from '../src/modem/transmitter';
 import { ReceiverEngine } from '../src/transfer/engine';
-import { renderToSamples } from '../src/transfer/render';
-import { addEchoes, addNoise, concatF32, randomBytes, resample, silence } from './helpers';
+import { renderToSamples, transmissionSampleCount } from '../src/transfer/render';
+import { addEchoes, addNoise, clip, deviceResponse, randomBytes, resample, reverb, scale } from './helpers';
+import { rawOfdmRoundTrip } from './ofdmHelpers';
 import { LIMIT, makePlan } from './pipeline';
 
 const SR = 48000;
-const AMP = 0.7;
-const FRAMES = 16;
+type Channel = (x: Float32Array) => Float32Array;
 
-interface Row {
-  condition: string;
-  ok: number;
-  total: number;
-  corrected: number;
+const CHANNELS: Array<[string, Channel]> = [
+  ['clean', (x) => x],
+  ['white noise, in-band SNR ≈ 20 dB', (x) => addNoise(x, 0.022, 1)],
+  ['white noise, in-band SNR ≈ 10 dB', (x) => addNoise(x, 0.07, 1)],
+  ['white noise, in-band SNR ≈ 5 dB', (x) => addNoise(x, 0.12, 1)],
+  ['speaker/mic response', (x) => deviceResponse(x, SR)],
+  ['speaker/mic response + noise', (x) => addNoise(deviceResponse(x, SR), 0.02, 2)],
+  ['desk reflection (1.2 ms) + wall (3.5 ms)', (x) => addEchoes(x, SR, [[0.0012, 0.7], [0.0035, 0.4]])],
+  ['desk + wall + late echoes (9, 17 ms)', (x) => addEchoes(x, SR, [[0.0012, 0.7], [0.0035, 0.4], [0.009, 0.25], [0.017, 0.15]])],
+  ['reverb RT60 0.4 s, moderate (wet 0.2)', (x) => reverb(x, SR, 0.4, 0.2, 4)],
+  ['reverb RT60 0.4 s, strong (wet 0.35)', (x) => reverb(x, SR, 0.4, 0.35, 4)],
+  ['clock offset +300 ppm', (x) => resample(x, 1.0003)],
+  ['clock offset −1000 ppm', (x) => resample(x, 0.999)],
+  ['clipping, 6 dB overdrive', (x) => clip(scale(x, 2), 0.7)],
+  ['combined: response + desk + noise + 200 ppm', (x) => resample(addNoise(addEchoes(deviceResponse(x, SR), SR, [[0.0012, 0.6], [0.0035, 0.3]]), 0.01, 5), 1.0002)],
+];
+
+interface TransferResult {
+  ok: boolean;
+  airSec: number;
+  valid: number;
+  invalid: number;
+  missing: number | null;
 }
 
-async function frameSuccess(profile: LinkProfile, channel: (x: Float32Array) => Float32Array, seed: number): Promise<Row & { audioSec: number; cpuSec: number }> {
-  const plan = await makePlan(randomBytes(128 * FRAMES, seed), profile, 128);
-  const seq = plan.sequence().filter((f) => f.type === 'data');
-  const sig = channel(renderToSamples(plan, seq, new MfskModulator(profile.modem, SR, AMP), { leadInMs: 100, gapMs: 30 }));
-  const e = new ReceiverEngine({ profile, sampleRate: SR, maxFileSize: LIMIT });
-  const t0 = performance.now();
-  for (let o = 0; o < sig.length; o += 2048) e.push(sig.subarray(o, o + 2048));
-  const cpuSec = (performance.now() - t0) / 1000;
+/** Full protocol transfer of `bytes` over `channel`, single pass; returns verified + stats. */
+async function transfer(profile: LinkProfile, bytes: Uint8Array, channel: Channel): Promise<TransferResult> {
+  const plan = await makePlan(bytes, profile);
+  const tx = createTransmitter(profile, SR, 0.7);
+  const opts = { leadInMs: 100, gapMs: 30 };
+  const sig = channel(renderToSamples(plan, plan.sequence(), tx, opts));
+  const airSec = transmissionSampleCount(plan, plan.sequence(), tx, opts) / tx.sampleRate;
+  const e = new ReceiverEngine({ profiles: PROFILES, sampleRate: SR, maxFileSize: LIMIT });
+  for (let o = 0; o < sig.length; o += 4096) e.push(sig.subarray(o, o + 4096));
+  await e.idle();
   const s = e.snapshot();
-  return { condition: '', ok: s.frames.valid, total: seq.length, corrected: s.frames.correctedBytes, audioSec: sig.length / SR, cpuSec };
+  const t = s.transfers.find((x) => x.transferId === plan.transferId);
+  return { ok: !!e.receiver.getFile(plan.transferId), airSec, valid: s.frames.valid, invalid: s.frames.corrupt, missing: t?.missing ?? null };
 }
 
-/** Raw symbol error rate (no FEC) for a modem variant: isolates the modulation design. */
-function symbolErrorRate(p: MfskParams, channel: (x: Float32Array) => Float32Array, equalization: number): string {
-  const mod = new MfskModulator(p, SR, AMP);
-  const frames = Array.from({ length: 10 }, (_, i) => randomBytes(170, 50 + i));
-  const sig = channel(concatF32([silence(0.2, SR), ...frames.flatMap((f) => [mod.renderFrame(f), silence(0.03, SR)]), silence(0.3, SR)]));
-  const got: Uint8Array[] = [];
-  const d = new MfskDemodulator(p, SR, { frameLength: () => 170, frame: (b) => void got.push(b) }, { equalization });
-  for (let o = 0; o < sig.length; o += 2048) d.push(sig.subarray(o, o + 2048));
-  let err = 0;
-  let tot = 0;
-  for (const g of got) {
-    const f = frames.find((x) => x.subarray(0, 30).filter((v, i) => v === g[i]).length > 8);
-    if (!f) continue;
-    const a = bytesToSymbols(f, p.bitsPerSymbol);
-    const b = bytesToSymbols(g, p.bitsPerSymbol);
-    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) err++;
-    tot += a.length;
-  }
-  return `${got.length}/10 locked, SER ${tot ? ((100 * err) / tot).toFixed(2) : '—'}%`;
-}
+const kbps = (b: number) => (b >= 1000 ? `${(b / 1000).toFixed(2)} kbit/s` : `${b.toFixed(0)} bit/s`);
 
-const ROOM = (x: Float32Array) =>
-  addEchoes(x, SR, [
-    [0.0013, 0.6],
-    [0.0042, 0.5],
-    [0.0097, 0.4],
-    [0.021, 0.3],
-    [0.043, 0.25],
-    [0.08, 0.2],
-  ]);
-const ROOM_HARD = (x: Float32Array) =>
-  addEchoes(x, SR, [
-    [0.0013, 0.6],
-    [0.0042, 0.5],
-    [0.0097, 0.5],
-    [0.015, 0.45],
-    [0.021, 0.4],
-    [0.03, 0.35],
-    [0.043, 0.3],
-    [0.06, 0.25],
-    [0.08, 0.2],
-    [0.11, 0.15],
-  ]);
-
-function snrDb(noiseRms: number): string {
-  return (10 * Math.log10((AMP * AMP) / 2 / (noiseRms * noiseRms))).toFixed(1);
-}
-
-it('simulated channel benchmark', async () => {
+it('V2 benchmark', async () => {
   const out: string[] = [];
-  out.push('# Simulated-channel benchmark results', '');
-  out.push(`Generated by \`npm run bench\` on ${new Date().toISOString().slice(0, 10)} (Node ${process.version}).`);
-  out.push(`Each cell: DATA frames decoded with valid CRC out of ${FRAMES} sent (128-byte payloads), plus bytes repaired by Reed–Solomon.`);
-  out.push(`Signal amplitude ${AMP} (sine peak); SNR is broadband (0–24 kHz) at 48 kHz sampling, i.e. pessimistic — the in-band SNR seen by each tone detector is ~18–20 dB higher.`, '');
+  const t0 = performance.now();
+  out.push('# Simulated-channel benchmark results (V2)', '');
+  out.push(`Generated by \`npm run bench\` on ${new Date().toISOString().slice(0, 10)} (Node ${process.version}). **Simulation only** — no speaker, air or microphone involved.`);
+  out.push('Channel models are in tests/helpers.ts (seeded, reproducible). "In-band SNR" is signal power vs noise power within the 1.5–12 kHz band (approx.).', '');
 
-  let speed = '';
-  for (const profile of PROFILES) {
-    out.push(`## ${profile.name}`, '');
-    const rows: string[] = ['| Condition | Frames OK | RS-corrected bytes |', '|---|---|---|'];
-    const add = (cond: string, r: Row) => rows.push(`| ${cond} | ${r.ok}/${r.total} | ${r.corrected} |`);
+  // ---------------------------------------------------------------- throughput
+  out.push('## 1. End-to-end goodput, clean channel (full protocol, single pass, 10 KiB random)', '');
+  out.push('Goodput = file bits ÷ total air time including lead-in, preambles, training, headers, FEC, CRC, META repeats, END and gaps. Random data → no compression.', '');
+  out.push('| Profile | Raw modulation | After inner code | Air time | Measured goodput | × V1 Standard | Verified |', '|---|---|---|---|---|---|---|');
+  const data10k = randomBytes(10240, 77);
+  let v1Goodput = 0;
+  const goodput: Record<number, number> = {};
+  for (const p of PROFILES) {
+    const r = await transfer(p, data10k, (x) => x);
+    const g = (10240 * 8) / r.airSec;
+    goodput[p.id] = g;
+    if (p.id === 2) v1Goodput = g;
+    out.push(`| ${p.name} | ${kbps(profileRawBitrate(p))} | ${kbps(profileInfoBitrate(p))} | ${r.airSec.toFixed(1)} s | ${kbps(g)} | ${v1Goodput ? (g / v1Goodput).toFixed(1) + '×' : '1.0×'} | ${r.ok ? 'yes (SHA-256)' : '**no**'} |`);
+  }
+  out.push('');
 
-    const clean = await frameSuccess(profile, (x) => x, 1);
-    add('clean', clean);
-    if (profile.id === 2) speed = `Decoder speed (standard profile, Node): ${(clean.audioSec / clean.cpuSec).toFixed(0)}× real time (${clean.audioSec.toFixed(0)} s of audio in ${clean.cpuSec.toFixed(2)} s).`;
-    for (const n of [0.5, 0.8, 1.2, 1.6, 2.0, 2.5, 3.0]) add(`white noise, SNR ${snrDb(n)} dB`, await frameSuccess(profile, (x) => addNoise(x, n, 7), 2));
-    for (const ppm of [500, -500, 2000, -2000, 5000, -5000]) add(`clock offset ${ppm > 0 ? '+' : ''}${ppm} ppm`, await frameSuccess(profile, (x) => resample(x, 1 + ppm * 1e-6), 3));
-    for (const [d, g] of [
-      [0.002, 0.5],
-      [0.004, 0.8],
-      [0.008, 0.8],
-      [0.012, 0.9],
-    ] as const) {
-      add(`echo ${d * 1000} ms @ ${g}`, await frameSuccess(profile, (x) => addEchoes(x, SR, [[d, g]]), 4));
-    }
-    add('reverberant room (6 taps 1–80 ms, echo energy ≈ direct)', await frameSuccess(profile, ROOM, 5));
-    add('very reverberant room (10 taps 1–110 ms, echo energy ≈ 2× direct)', await frameSuccess(profile, ROOM_HARD, 5));
-    add('reverberant room + SNR ' + snrDb(1.0) + ' dB + 300 ppm', await frameSuccess(profile, (x) => resample(addNoise(addEchoes(x, SR, [[0.003, 0.5], [0.011, 0.35], [0.03, 0.2]]), 1.0, 8), 1.0003), 6));
-    out.push(`Raw modulation rate: ${rawBitrate(profile.modem)} bit/s.`, '', ...rows, '');
-  }
-  out.push('## Design ablation: tone sets and equalisation (raw modem, no FEC)', '');
-  out.push('Symbol error rate over 10 frames × 680 symbols. "2 sets" is the original alternating design; "3 sets" is the shipped design.', '');
-  out.push('| Variant | Room (≈ direct) | Very reverberant | SNR −8.2 dB | SNR −10.2 dB |', '|---|---|---|---|---|');
-  const std = getProfile(2)!.modem;
-  const fast = getProfile(3)!.modem;
-  const std2: MfskParams = { ...std, toneSets: [[1200, 2000, 2800, 3600], [1600, 2400, 3200, 4000]] };
-  const fast2: MfskParams = { ...fast, toneSets: [[1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500], [1250, 1750, 2250, 2750, 3250, 3750, 4250, 4750]] };
-  const variants: Array<[string, MfskParams, number]> = [
-    ['Standard, 2 sets, no EQ', std2, 0],
-    ['Standard, 3 sets, no EQ', std, 0],
-    ['Standard, 3 sets, EQ β=0.5 (shipped)', std, 0.5],
-    ['Standard, 3 sets, EQ β=1', std, 1],
-    ['Fast, 2 sets, no EQ', fast2, 0],
-    ['Fast, 3 sets, EQ β=0.5 (shipped)', fast, 0.5],
-    ['Robust, 3 sets, EQ β=0.5 (shipped)', getProfile(1)!.modem, 0.5],
-  ];
-  for (const [name, p, eq] of variants) {
-    out.push(
-      `| ${name} | ${symbolErrorRate(p, ROOM, eq)} | ${symbolErrorRate(p, ROOM_HARD, eq)} | ${symbolErrorRate(p, (x) => addNoise(x, 0.85, 4), eq)} | ${symbolErrorRate(p, (x) => addNoise(x, 1.1, 4), eq)} |`,
-    );
-  }
-  out.push('', 'RS(148,132) corrects 8 byte errors per 148-byte body block; at 2 bits/symbol a symbol error corrupts one byte, so a body block survives up to ~5% SER only if errors are spread evenly. Above ~3% SER, frames start failing.', '');
-  out.push('## Throughput accounting', '');
-  out.push('| Profile | Raw bit/s | Payload 128 B: air time / frame | Effective payload bit/s (128 B) | (256 B) |', '|---|---|---|---|---|');
-  for (const profile of PROFILES) {
+  out.push('### Transfer time for common sizes (computed from measured air time per profile)', '');
+  out.push('| File | ' + PROFILES.map((p) => p.name.split(' (')[0]).join(' | ') + ' |', '|---|' + PROFILES.map(() => '---').join('|') + '|');
+  for (const size of [50, 1024, 10240, 51200, 102400, 1048576]) {
+    const plan = await makePlan(new Uint8Array(size).map((_, i) => (i * 7919) & 0xff), getProfile(2)!);
+    void plan;
     const cells: string[] = [];
-    let air = 0;
-    for (const size of [128, 256]) {
-      const plan = await makePlan(randomBytes(size * 64, 1), profile, size);
-      const mod = new MfskModulator(profile.modem, SR, AMP);
-      const seq = plan.sequence();
-      const samples = seq.reduce((a, f) => a + mod.frameSampleCount(plan.frameBytes(f)) + Math.round(0.03 * SR), 0);
-      const sec = samples / SR;
-      if (size === 128) air = mod.frameSampleCount(plan.frameBytes({ type: 'data', seq: 0 })) / SR;
-      cells.push(((size * 64 * 8) / sec).toFixed(0));
+    for (const p of PROFILES) {
+      const pl = await makePlan(randomBytes(size, 3), p);
+      const tx = createTransmitter(p, SR, 0.7);
+      const sec = transmissionSampleCount(pl, pl.sequence(), tx, { leadInMs: 400, gapMs: 30 }) / tx.sampleRate;
+      cells.push(sec < 120 ? `${sec.toFixed(1)} s` : `${(sec / 60).toFixed(1)} min`);
     }
-    out.push(`| ${profile.name} | ${rawBitrate(profile.modem)} | ${air.toFixed(2)} s | ${cells[0]} | ${cells[1]} |`);
+    out.push(`| ${size >= 1024 ? `${size / 1024} KiB` : `${size} B`} | ${cells.join(' | ')} |`);
   }
-  out.push('', 'Effective rate includes preambles, headers, RS parity, CRC, META repeats (every 8 packets), END and 30 ms gaps.', '', speed, '');
+  out.push('');
+
+  // ---------------------------------------------------------------- robustness
+  out.push('## 2. Robustness: verified 4 KiB transfers per channel (single pass, no retries)', '');
+  out.push('Cell: ✔ verified · ✘ not completed in one pass (valid/invalid frames). Same payload and channel for every profile.', '');
+  const robustProfiles = [getProfile(1)!, getProfile(2)!, ...OFDM_PROFILES];
+  out.push('| Channel | ' + robustProfiles.map((p) => p.name.split(' (')[0]).join(' | ') + ' |', '|---|' + robustProfiles.map(() => '---').join('|') + '|');
+  const data4k = randomBytes(4096, 5);
+  for (const [name, ch] of CHANNELS) {
+    const cells: string[] = [];
+    for (const p of robustProfiles) {
+      const r = await transfer(p, data4k, ch);
+      cells.push(r.ok ? '✔' : `✘ (${r.valid}/${r.invalid})`);
+    }
+    out.push(`| ${name} | ${cells.join(' | ')} |`);
+  }
+  out.push('');
+
+  // ---------------------------------------------------------------- ablations
+  const ablate = (title: string, note: string, variants: Array<[string, OfdmParams]>, channels: Array<[string, Channel]>) => {
+    out.push(`## ${title}`, '', note, '');
+    out.push('| Variant | Info rate | ' + channels.map(([n]) => n).join(' | ') + ' |', '|---|---|' + channels.map(() => '---').join('|') + '|');
+    for (const [name, p] of variants) {
+      const rate = planCarriers(p).rawBitrate * [1, 1 / 2, 2 / 3, 3 / 4][p.codeRate ?? 0];
+      const cells = channels.map(([, ch]) => {
+        const r = rawOfdmRoundTrip(p, 3, ch, { framesPerBurst: 4, frameBytes: 300 });
+        if (r.got.length < 3) return `lost ${3 - r.got.length}/3`;
+        const errs = r.byteErrors.reduce((a, b) => a + b, 0);
+        return `${((errs / (3 * 1200)) * 100).toFixed(2)}% (EVM ${(r.got.reduce((a, g) => a + g.info.evmDb, 0) / r.got.length).toFixed(0)} dB)`;
+      });
+      out.push(`| ${name} | ${kbps(rate)} | ${cells.join(' | ')} |`);
+    }
+    out.push('');
+  };
+  const base: OfdmParams = { fftSize: 1024, cpLength: 256, loHz: 1500, hiHz: 12000, pilotSpacing: 8, bitsPerCarrier: 2, codeRate: 1 };
+  const hardCh: Array<[string, Channel]> = [CHANNELS[0], CHANNELS[2], CHANNELS[7], CHANNELS[9], CHANNELS[13]];
+  ablate(
+    '3. FFT size / cyclic prefix (QPSK, uncoded, raw byte error rate before RS)',
+    'Byte error rate of the raw burst payload (before Reed–Solomon). Same raw rate for 512/128 and 1024/256; 1024/256 tolerates echoes up to 5.3 ms.',
+    [
+      ['FFT 512 / CP 128 (2.7 ms)', { ...base, fftSize: 512, cpLength: 128, codeRate: 0 }],
+      ['FFT 512 / CP 256 (5.3 ms)', { ...base, fftSize: 512, cpLength: 256, codeRate: 0 }],
+      ['FFT 1024 / CP 256 (5.3 ms)', { ...base, codeRate: 0 }],
+      ['FFT 2048 / CP 512 (10.7 ms)', { ...base, fftSize: 2048, cpLength: 512, codeRate: 0 }],
+    ],
+    hardCh,
+  );
+  ablate(
+    '4. Inner convolutional code rate (FFT 1024 / CP 256)',
+    'Byte error rate after Viterbi decoding, before Reed–Solomon (which corrects up to ~3 % per block).',
+    [
+      ['QPSK uncoded', { ...base, codeRate: 0 }],
+      ['QPSK r1/2 (Balanced)', base],
+      ['QPSK r2/3', { ...base, codeRate: 2 }],
+      ['QPSK r3/4', { ...base, codeRate: 3 }],
+      ['16-QAM uncoded', { ...base, bitsPerCarrier: 4, codeRate: 0 }],
+      ['16-QAM r1/2 (High Speed)', { ...base, bitsPerCarrier: 4 }],
+      ['16-QAM r3/4', { ...base, bitsPerCarrier: 4, codeRate: 3 }],
+    ],
+    hardCh,
+  );
+  ablate(
+    '5. Frequency band (QPSK r1/2, FFT 1024 / CP 256)',
+    'Wider bands carry more bits but put carriers where small speakers are weak (see "response + noise").',
+    [
+      ['Narrow 1.5–6 kHz', { ...base, hiHz: 6000 }],
+      ['Balanced 1.5–12 kHz', base],
+      ['Extended 1–16 kHz', { ...base, loHz: 1000, hiHz: 16000 }],
+    ],
+    [CHANNELS[0], CHANNELS[2], CHANNELS[5], CHANNELS[13]],
+  );
+
+  // ---------------------------------------------------------------- performance
+  out.push('## 6. Processing performance (Node, single core)', '');
+  const N = 1024;
+  const re = new Float64Array(N).map(() => Math.random());
+  const im = new Float64Array(N);
+  const fft = getFFT(N);
+  let tf = performance.now();
+  for (let i = 0; i < 20000; i++) fft.forward(re, im);
+  const fftUs = ((performance.now() - tf) / 20000) * 1000;
+  out.push(`- FFT ${N}: ${fftUs.toFixed(1)} µs per transform (${(1e6 / fftUs).toFixed(0)} transforms/s; the OFDM receiver needs ~38/s).`);
+  for (const p of [getProfile(2)!, ...OFDM_PROFILES]) {
+    const plan = await makePlan(randomBytes(20480, 9), p);
+    const tx = createTransmitter(p, SR, 0.7);
+    tf = performance.now();
+    const sig = renderToSamples(plan, plan.sequence(), tx, { leadInMs: 0, gapMs: 30 });
+    const encMs = performance.now() - tf;
+    const audioSec = sig.length / tx.sampleRate;
+    for (const [label, profiles] of [
+      ['its own profile only', [p]],
+      ['auto mode (all profiles in parallel)', PROFILES],
+    ] as const) {
+      const e = new ReceiverEngine({ profiles: [...profiles], sampleRate: SR, maxFileSize: LIMIT });
+      tf = performance.now();
+      for (let o = 0; o < sig.length; o += 2048) e.push(sig.subarray(o, o + 2048));
+      await e.idle();
+      const decMs = performance.now() - tf;
+      out.push(
+        `- ${p.name}: encode ${(audioSec / (encMs / 1000)).toFixed(0)}× real time; decode (${label}) ${(audioSec / (decMs / 1000)).toFixed(0)}× real time (${audioSec.toFixed(1)} s of audio in ${(decMs / 1000).toFixed(2)} s)${e.receiver.getFile(plan.transferId) ? '' : ' — **transfer not verified**'}.`,
+      );
+    }
+  }
+  out.push('', 'Phones are typically 3–10× slower than a desktop core; auto mode must stay above ~10× here to be safe on mobile. Measure on-device via the receiver\'s "Decoder processing load".', '');
+  out.push(`Benchmark wall time: ${((performance.now() - t0) / 1000).toFixed(0)} s.`, '');
+  void MFSK_PROFILES;
+  void goodput;
   writeFileSync('docs/benchmark-results.md', out.join('\n'));
   console.log(out.join('\n'));
-}, 600000);
+}, 1800000);

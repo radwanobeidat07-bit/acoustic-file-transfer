@@ -4,13 +4,7 @@ import type { FromWorker, ToWorker } from '../workers/messages';
 import { acquireWakeLock, createAudioContext, describeMediaError } from './environment';
 import { decodeWav } from './wav';
 
-export interface ReceivedFile {
-  transferId: number;
-  name: string;
-  mime: string;
-  sha256: string;
-  bytes: Uint8Array;
-}
+export type ReceivedFile = Omit<Extract<FromWorker, { type: 'file' }>, 'type'>;
 
 export interface SessionCallbacks {
   onSnapshot(s: EngineSnapshot): void;
@@ -28,7 +22,8 @@ export interface MicInfo {
 }
 
 export interface DecoderConfig {
-  profile: LinkProfile;
+  /** Physical layers to listen for (all of them in "auto" mode). */
+  profiles: LinkProfile[];
   maxFileSize: number;
   detectionThreshold: number;
 }

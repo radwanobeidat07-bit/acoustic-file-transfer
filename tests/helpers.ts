@@ -116,3 +116,57 @@ export function rawModemRoundTrip(
   pushChunked((c) => demod.push(c), signal, opts.chunkSeed ?? 1);
   return { frames: got, infos };
 }
+
+/** Second-order section (RBJ) filter applied to a whole buffer. */
+export function biquad(x: Float32Array, type: 'lp' | 'hp' | 'peak', f: number, q: number, sr: number, gainDb = 0): Float32Array {
+  const w = (2 * Math.PI * f) / sr;
+  const cs = Math.cos(w);
+  const alpha = Math.sin(w) / (2 * q);
+  let b0: number, b1: number, b2: number, a0: number, a1: number, a2: number;
+  if (type === 'lp') [b0, b1, b2, a0, a1, a2] = [(1 - cs) / 2, 1 - cs, (1 - cs) / 2, 1 + alpha, -2 * cs, 1 - alpha];
+  else if (type === 'hp') [b0, b1, b2, a0, a1, a2] = [(1 + cs) / 2, -(1 + cs), (1 + cs) / 2, 1 + alpha, -2 * cs, 1 - alpha];
+  else {
+    const A = Math.pow(10, gainDb / 40);
+    [b0, b1, b2, a0, a1, a2] = [1 + alpha * A, -2 * cs, 1 - alpha * A, 1 + alpha / A, -2 * cs, 1 - alpha / A];
+  }
+  const out = new Float32Array(x.length);
+  let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+  for (let i = 0; i < x.length; i++) {
+    const y = (b0 * x[i] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2) / a0;
+    x2 = x1; x1 = x[i]; y2 = y1; y1 = y;
+    out[i] = y;
+  }
+  return out;
+}
+
+/**
+ * Crude small-speaker + MEMS-microphone response: steep roll-off below ~700 Hz and
+ * above ~9 kHz, a resonance peak at 3 kHz and a dip at 6.5 kHz.
+ */
+export function deviceResponse(x: Float32Array, sr: number): Float32Array {
+  let y = biquad(x, 'hp', 700, 0.7, sr);
+  y = biquad(y, 'hp', 700, 0.7, sr);
+  y = biquad(y, 'lp', 9000, 0.7, sr);
+  y = biquad(y, 'lp', 11000, 0.7, sr);
+  y = biquad(y, 'peak', 3000, 1.5, sr, 6);
+  return biquad(y, 'peak', 6500, 2, sr, -9);
+}
+
+/** Exponentially decaying random reverberation tail (seeded), mixed after the direct sound. */
+export function reverb(x: Float32Array, sr: number, rt60: number, wet: number, seed: number): Float32Array {
+  const r = (() => { let s = seed >>> 0; return () => { s = (s + 0x6d2b79f5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; })();
+  const taps: Array<[number, number]> = [];
+  const len = Math.round(rt60 * sr);
+  const decay = Math.log(1000) / len;
+  for (let i = 0; i < 60; i++) {
+    const d = Math.round(sr * 0.001) + Math.floor(r() * len);
+    taps.push([d, (r() - 0.5) * 2 * Math.exp(-decay * d)]);
+  }
+  const norm = Math.sqrt(taps.reduce((a, [, g]) => a + g * g, 0)) || 1;
+  const out = x.slice();
+  for (const [d, g0] of taps) {
+    const g = (g0 / norm) * wet;
+    for (let i = d; i < x.length; i++) out[i] += g * x[i - d];
+  }
+  return out;
+}
