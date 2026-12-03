@@ -283,6 +283,20 @@ export class TransferReceiver {
     while (this.pending.length) await Promise.all(this.pending);
   }
 
+  /** True if packet `seq` of the transfer has been validated (or the file is already verified). */
+  hasPacket(transferId: number, seq: number): boolean {
+    const t = this.transfers.get(transferId);
+    if (!t) return false;
+    return t.status === 'verified' || t.packets.has(seq);
+  }
+
+  /** Compact state of one transfer for session feedback (null if unknown). */
+  transferInfo(transferId: number): { meta: FileMeta | null; status: TransferStatus; received: number } | null {
+    const t = this.transfers.get(transferId);
+    if (!t) return null;
+    return { meta: t.meta, status: t.status, received: t.status === 'verified' && t.meta ? t.meta.packetCount : t.packets.size };
+  }
+
   getFile(transferId: number): { meta: FileMeta; file: Uint8Array } | null {
     const t = this.transfers.get(transferId);
     return t && t.status === 'verified' && t.file && t.meta ? { meta: t.meta, file: t.file } : null;

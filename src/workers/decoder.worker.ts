@@ -49,7 +49,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
           if (e.kind === 'log') {
             pendingLogs.push(e.entry);
             if (pendingLogs.length > 500) pendingLogs.splice(0, pendingLogs.length - 500);
-          } else if (e.event.kind === 'verified') {
+          } else if (e.kind === 'receiver' && e.event.kind === 'verified') {
             const { meta, file, transferId } = e.event;
             const copy = file.slice();
             const snap = engine?.receiver.snapshots().find((t) => t.transferId === transferId);

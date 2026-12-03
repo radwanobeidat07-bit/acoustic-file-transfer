@@ -7,7 +7,7 @@ import { OfdmDemodulator, type OfdmBurstInfo, type OfdmState } from '../modem/of
 import { OFDM_RATE } from '../modem/ofdm/params';
 import { PROFILES, rawBitrate, type LinkProfile, type MfskLinkProfile } from '../modem/profiles';
 import type { DemodulatorStatus, FrameInfo } from '../modem/types';
-import { frameTypeName, FrameType } from '../protocol/frame';
+import { frameTypeName, FrameType, type Frame } from '../protocol/frame';
 import { FrameCodec, type FrameDecodeResult } from '../protocol/frameCodec';
 import { formatBytes } from '../utils/bytes';
 import { TransferReceiver, type ReceiverEvent, type TransferSnapshot } from './receiver';
@@ -26,6 +26,11 @@ export interface EngineOptions {
   maxFileSize: number;
   /** MFSK preamble detection threshold. */
   detectionThreshold?: number;
+  /**
+   * Feed DATA/META/END frames to the transfer receiver (default true). A V3 sender sets
+   * false: it only needs CONTROL frames and must not reassemble its own playback.
+   */
+  acceptData?: boolean;
 }
 
 export type LogLevel = 'info' | 'ok' | 'warn' | 'error';
@@ -87,7 +92,24 @@ export interface EngineSnapshot {
   transfers: TransferSnapshot[];
 }
 
-export type EngineEvent = { kind: 'log'; entry: LogEntry } | { kind: 'receiver'; event: ReceiverEvent };
+/** Physical-layer context of a decoded frame (for V3 sessions: reply in kind, measure the link). */
+export interface FrameOrigin {
+  kind: 'mfsk' | 'ofdm';
+  /** Stream time (s) when the frame ended. */
+  t: number;
+  /** MFSK: profile id; OFDM: undefined. */
+  profileId?: number;
+  /** OFDM: measurement of the burst that carried the frame. */
+  burst?: OfdmBurstInfo;
+}
+
+export type EngineEvent =
+  | { kind: 'log'; entry: LogEntry }
+  | { kind: 'receiver'; event: ReceiverEvent }
+  /** A CONTROL frame (V3 session message) decoded and integrity-checked. */
+  | { kind: 'control'; frame: Frame; origin: FrameOrigin }
+  /** An OFDM burst was demodulated (whatever its frames' fate) — link measurement. */
+  | { kind: 'burst'; info: OfdmBurstInfo; header: BurstHeader; framesOk: number; framesBad: number; transferIds: number[] };
 
 interface MfskChannel {
   profile: MfskLinkProfile;
@@ -193,8 +215,17 @@ export class ReceiverEngine {
   }
 
   // ------------------------------------------------------------------ frames
-  private handleDecoded(r: FrameDecodeResult, t0: number, t1: number, link: DetectedLink, quality: string): boolean {
+  private handleDecoded(r: FrameDecodeResult, t0: number, t1: number, link: DetectedLink, quality: string, origin: FrameOrigin): boolean {
     this.stats.correctedBytes += r.correctedBytes;
+    if (r.ok && r.frame.type === FrameType.Control) {
+      this.stats.valid++;
+      this.onEvent({ kind: 'control', frame: r.frame, origin });
+      return true;
+    }
+    if (r.ok && this.options.acceptData === false) {
+      this.stats.valid++;
+      return true;
+    }
     if (r.ok) {
       this.stats.valid++;
       this.detected = link;
@@ -216,7 +247,7 @@ export class ReceiverEngine {
     const t1 = this.time(info.endSample);
     const quality = `contrast ${info.contrastDb.toFixed(1)} dB, conf ${(info.meanConfidence * 100).toFixed(0)}%, weak ${info.weakSymbols}, RS fixed ${r.correctedBytes}`;
     const link: DetectedLink = { kind: 'mfsk', generation: 'V1', profileName: ch.profile.name, modulation: `V1 MFSK ${1 << ch.profile.modem.bitsPerSymbol}-FSK`, t: t1 };
-    const ok = this.handleDecoded(r, t0, t1, link, quality);
+    const ok = this.handleDecoded(r, t0, t1, link, quality, { kind: 'mfsk', t: t1, profileId: ch.profile.id });
     this.lastFrame = { ...info, ok, type: r.ok ? frameTypeName(r.frame.type) : r.header ? frameTypeName(r.header.type) : '?', corrected: r.correctedBytes };
   }
 
@@ -238,15 +269,19 @@ export class ReceiverEngine {
     const link: DetectedLink = { kind: 'ofdm', generation: 'V2', profileName: `V2 · OFDM ${modulation}, FFT ${h.fftSize}, CP ${h.cpLength}`, modulation: `V2 OFDM ${modulation}`, t: t1 };
     let ok = 0;
     let bad = 0;
+    const ids = new Set<number>();
     for (let i = 0; i < h.frameCount; i++) {
       const slot = payload.subarray(i * h.slotSize, (i + 1) * h.slotSize);
       const len = codec.expectedLength(slot, slot.length);
       let r: FrameDecodeResult;
       if (len <= 0 || len > slot.length) r = { ok: false, reason: 'frame header uncorrectable', correctedBytes: 0 };
       else r = codec.decode(slot.subarray(0, len));
-      if (this.handleDecoded(r, t0, t1, link, '')) ok++;
+      if (r.ok) ids.add(r.frame.transferId);
+      else if (r.header) ids.add(r.header.transferId);
+      if (this.handleDecoded(r, t0, t1, link, '', { kind: 'ofdm', t: t1, burst: info })) ok++;
       else bad++;
     }
+    this.onEvent({ kind: 'burst', info, header: h, framesOk: ok, framesBad: bad, transferIds: [...ids] });
     const dataCarriers = info.carrierBins.length - info.pilotMask.reduce((a, b) => a + b, 0);
     const symRate = OFDM_RATE / (h.fftSize + h.cpLength);
     this.lastBurst = { ...info, framesOk: ok, framesBad: bad, modulation: modulationName(h.bitsPerCarrier), codeRate: codeRateName(h.codeRate), rawBitrate: dataCarriers * h.bitsPerCarrier * symRate };
