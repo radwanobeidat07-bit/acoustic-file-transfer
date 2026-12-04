@@ -114,9 +114,20 @@ function Quiet6Settings({ settings, onSettings }: { settings: AppSettings; onSet
           </select>
         </label>
         <label>
-          V6 profile (send; receivers detect every V6 profile automatically)
-          <select value={v6.profile} disabled={v6.modem !== 'v6'} onChange={(ev) => set({ profile: ev.target.value })}>
-            {Q6_PROFILES.map((x) => <option key={x.key} value={x.key}>{x.name}{x.key === Q6_PROFILES[0].key ? ' (default)' : ''}</option>)}
+          V6 profile for direct sends (V7)
+          <select value={settings.v7.manualProfile ? v6.profile : 'strategy'} disabled={v6.modem !== 'v6'} onChange={(ev) => {
+            const v = ev.target.value;
+            onSettings({ ...settings, v7: { ...settings.v7, manualProfile: v !== 'strategy' }, v6: { ...v6, profile: v === 'strategy' ? v6.profile : v } });
+          }}>
+            <option value="strategy">Chosen by the Speed–Automatic–Reliability slider (default)</option>
+            {Q6_PROFILES.map((x) => <option key={x.key} value={x.key}>Manual: {x.name}</option>)}
+          </select>
+        </label>
+        <label>
+          Receiver (Quiet transmission on)
+          <select value={settings.v7.receiver} disabled={v6.modem !== 'v6'} onChange={(ev) => onSettings({ ...settings, v7: { ...settings.v7, receiver: ev.target.value as 'auto' | 'v6' } })}>
+            <option value="auto">V7 automatic: V6 + V5 quiet + V1/V2 audible (default)</option>
+            <option value="v6">Original V6 receiver only (V6 + V5 quiet)</option>
           </select>
         </label>
         <label>

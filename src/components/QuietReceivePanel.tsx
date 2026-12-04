@@ -3,6 +3,7 @@ import { checkEnvironment } from '../audio/environment';
 import { decodeRecording, MicReceiver, type DecoderConfig, type MicInfo, type ReceivedFile, type SessionCallbacks } from '../audio/receiverSession';
 import type { WaveformAnalysis } from '../modem/quiet/spectrum';
 import { QUIET_BANDS, validateQuietConfig, QUIET_PRESETS } from '../modem/quiet/profiles';
+import { PROFILES } from '../modem/profiles';
 import { maxFileSize, quietListenProfiles, quietSendProfile, type AppSettings } from '../settings';
 import type { EngineSnapshot } from '../transfer/engine';
 import type { ToneReport } from '../workers/messages';
@@ -71,6 +72,9 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
   useEffect(() => onBusy(listening || importing), [listening, importing, onBusy]);
 
   const v6 = settings.v6.modem === 'v6';
+  // V7: the automatic receiver (default) also decodes audible V1/V2 one-way signals,
+  // started by an activity gate; 'v6' keeps the preserved V6 receiver exactly.
+  const auto = v6 && settings.v7.receiver === 'auto';
   const listen5 = quietListenProfiles(settings);
   // V6 receiver: all V6 bands (each validated against the real rate by the engine) plus,
   // optionally, the V5 profiles behind a band filter. Original V5: unchanged receiver.
@@ -89,6 +93,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           detectionThreshold: settings.v5.detectionThreshold,
           spectrum: { ...bandShown, testTones: TEST_TONES, filteredHz: v6 ? 16000 : undefined },
           ...(v6 ? { quiet6: Q6_BANDS, mfskPrefilterHz: settings.v6.v5Prefilter ? 16000 : null, q6Threshold: settings.v6.threshold, q6Stages: { blanking: settings.v6.blanking, notch: settings.v6.notch } } : {}),
+          ...(auto ? { profiles: [...PROFILES, ...listen.profiles], audibleGate: {} } : {}),
         }
       : null;
 
@@ -145,9 +150,12 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
 
   return (
     <section className="panel">
-      <h2>Receive quietly</h2>
+      <h2>{auto ? 'Receive (automatic: quiet and audible)' : 'Receive quietly'}</h2>
       <Notice kind="info">
-        {QUIET_DESCRIPTION} The sending device must also have Quiet transmission on. A file is offered only after its SHA-256 matches.
+        {auto
+          ? 'Automatic receiver: no mode to choose — quiet (V6, V5) and audible one-way (V1, V2) transmissions are recognised by their own signatures. This device only listens; it never transmits.'
+          : `${QUIET_DESCRIPTION} The sending device must also have Quiet transmission on.`}{' '}
+        A file is offered only after its SHA-256 matches.
       </Notice>
       <QuietSafetyNote />
       {env.problems.map((p) => <Notice kind="error" key={p}>{p}</Notice>)}
@@ -165,12 +173,19 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       <div className="stats">
         <Stat label="Source">{source === 'mic' ? (listening ? 'microphone (live)' : 'microphone (stopped)') : source === 'wav' ? 'imported WAV' : '—'}</Stat>
         <Stat label="Sample rate">{snap ? `${snap.sampleRate} Hz` : mic ? `${mic.sampleRate} Hz` : '—'}</Stat>
-        <Stat label="Listening for">{v6 ? `V6 (all profiles)${listen.profiles.length ? ` + ${listen.profiles.length} V5 profiles` : ''}` : listen.profiles.length === 1 ? listen.profiles[0].name : `${listen.profiles.length} quiet profiles`}</Stat>
-        <Stat label="Signal">{!snap ? '—' : detecting ? `quiet signal: ${snap.sync}` : snap.frames.valid ? 'idle (frames received earlier)' : 'searching'}</Stat>
+        <Stat label="Listening for">{auto ? `every type: V6 + ${listen.profiles.length ? 'V5 quiet + ' : ''}V1/V2 audible (automatic)` : v6 ? `V6 (all profiles)${listen.profiles.length ? ` + ${listen.profiles.length} V5 profiles` : ''}` : listen.profiles.length === 1 ? listen.profiles[0].name : `${listen.profiles.length} quiet profiles`}</Stat>
+        <Stat label="Signal">{!snap ? '—' : detecting ? `${snap.detected ? `${snap.detected.generation} ` : ''}signal: ${snap.sync}` : snap.frames.valid ? `idle (last: ${snap.detected?.generation ?? '—'} ${snap.detected?.modulation ?? ''})` : 'searching'}</Stat>
         <Stat label="Frames OK / failed">{snap ? `${snap.frames.valid} / ${snap.frames.corrupt}` : '—'}</Stat>
         <Stat label="Last frame">{snap?.lastFrame ? `${snap.lastFrame.type} · tone contrast ${snap.lastFrame.contrastDb.toFixed(1)} dB · sync ${(snap.lastFrame.preambleScore * 100).toFixed(0)} %` : '—'}</Stat>
       </div>
       {v6 && snap?.quiet6 && <Q6Diagnostics q={snap.quiet6} />}
+      {auto && snap?.gate && (
+        <p className="small muted">
+          Automatic receiver: audible decoders {snap.gate.open ? 'running (sound below 12 kHz)' : 'asleep (no audible activity)'} · woken {snap.gate.opens}× ·
+          active {snap.gate.totalSeconds ? Math.round((snap.gate.openSeconds / snap.gate.totalSeconds) * 100) : 0} % of the time. Audible V3/V4 senders are
+          decoded passively: this receiver never transmits, so they cannot get a confirmation.
+        </p>
+      )}
       {mic && (
         <p className="small muted">
           Microphone: {mic.label || 'default'} · echo cancellation {String(mic.applied.echoCancellation ?? 'unknown')} · noise suppression{' '}

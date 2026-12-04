@@ -210,3 +210,26 @@ rate cannot carry are skipped), `mfskPrefilterHz` (a high-pass in front of the M
 demodulators only) and a `quiet6` diagnostics snapshot. The worker returns a second, filtered
 input spectrum when `spectrum.filteredHz` is set. `AcousticPlayer.playStream` plays units
 synthesised at the context's real rate (no resampler).
+
+## V7 additions (integration around the V6 modem)
+
+V7 adds components *around* the modems; the direct quiet path calls V6 directly.
+
+| Component | File | Role |
+|---|---|---|
+| Strategy controller | `src/v7/strategy.ts` | Pure function: preference + file size (+ session evidence in connected mode) → V6 profile. No acoustic exchange, ~0.03 µs per decision. |
+| Direct quiet sender | `src/components/QuietSendV6.tsx` | Workflow A: strategy decision → `Q6Plan` → `renderQ6` → playback. Same code path as V6; the waveform for the default decision is bit-identical. |
+| Automatic receiver | `src/v7/receiver.ts`, `src/v7/audibleGate.ts`, `ReceiverEngine` option `audibleGate` | One mic stream, one engine. V6 + V5 quiet decoders always see every sample; the audible V1/V2 decoders are started by a cheap activity gate (energy below 12 kHz, 6 dB over the tracked floor) with a 1.5 s pre-roll, and stopped after 3 s of inactivity when no frame is in progress. |
+| Quiet control channel | `src/modem/quiet6/control.ts`, V6 frame type 4 | One V6 DBPSK burst per link message; `ControlLink` `'q6'`. |
+| Quiet sessions | `LinkNode` option `quiet`, `src/protocol/link/quietTransfer.ts` | V4 discovery/connection/offers unchanged but sent as quiet bursts; files sent with the V6 plan, then confirmed by QUIET_ACK (unsolicited on verification) or QUIET_POLL/ACK with selective repeat. |
+
+Why the automatic receiver cannot reduce V6 sensitivity: the V6 front end and demodulators
+receive exactly the same sample stream as in the V6-only receiver (they sit before any
+gating, and the engine feeds them unconditionally); routing is by each decoder's own
+preamble and frame CRC, and reassembly is keyed by transfer id. `tests/v7.test.ts` checks
+that both receivers give identical verification sample times on the same audio, and the
+benchmark repeats this over 13 environmental sounds.
+
+The receiver of the audible mode (Quiet transmission off, V3 panel) additionally decodes V6
+quiet transfers (the V6 receiver is cheap: 3 kHz complex baseband). It does not add the V5
+MFSK detectors (CPU on phones).

@@ -72,6 +72,8 @@ async function startSession(init: SessionInit): Promise<void> {
       transferTiming: init.timing,
       transferTurnaroundMs: init.turnaroundMs,
       reuseSession: init.reuseSession,
+      quiet: init.quiet,
+      quietManualProfile: init.quietManualProfile,
       onUpdate: () => engine?.setMfskEnabled(node.listensForMfsk),
     });
     link = node;
@@ -210,12 +212,13 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
           mfskPrefilterHz: msg.mfskPrefilterHz,
           q6Threshold: msg.q6Threshold,
           q6Stages: msg.q6Stages,
+          audibleGate: msg.audibleGate,
         },
         (e) => {
           if (link) {
             // V4 mode: the link node owns every session on this device.
             if (e.kind === 'control') link.handleControl(e.frame, e.origin);
-            else if (e.kind === 'sync' && e.link !== 'q6') link.handleSync(e.link);
+            else if (e.kind === 'sync') link.handleSync(e.link);
             else if (e.kind === 'burst') link.handleBurst(e.info, e.transferIds);
             else if (e.kind === 'receiver') link.handleReceiverEvent(e.event);
           } else if (e.kind === 'control') {

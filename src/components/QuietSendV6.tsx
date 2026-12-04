@@ -4,7 +4,8 @@ import { encodeWav } from '../audio/wav';
 import { analyzeWaveform, type WaveformAnalysis } from '../modem/quiet/spectrum';
 import { bandEdges, infoBitrate, rawBitrate } from '../modem/quiet6/params';
 import { Q6Plan, renderQ6, renderQ6ToSamples } from '../modem/quiet6/plan';
-import { maxFileSize, q6SendProfile, quietAmplitude, QUIET_MAX_AMPLITUDE, type AppSettings } from '../settings';
+import { maxFileSize, q7SendDecision, quietAmplitude, QUIET_MAX_AMPLITUDE, type AppSettings } from '../settings';
+import { PreferenceSlider } from './PreferenceSlider';
 import { benchName, benchPayload } from '../utils/benchmark';
 import { formatBytes, formatDuration, parseRanges, toHex } from '../utils/bytes';
 import { AnalysisStats, QUIET_DESCRIPTION, QuietSafetyNote, SpectrumChart } from './QuietCommon';
@@ -12,7 +13,11 @@ import { Notice, Progress, Stat } from './ui';
 
 type Status = 'idle' | 'playing' | 'finished' | 'stopped';
 
-/** V6 quiet sender: same controls as V5; the modem underneath is the V6 narrowband OFDM. */
+/**
+ * Direct quiet sender (V7 Workflow A): the unchanged V6 transmission. The V7 strategy
+ * controller picks the V6 profile from the preference slider and the file size (a pure
+ * function, no acoustic exchange); nothing is added before or after the V6 bursts.
+ */
 export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSettings; onSettings: (s: AppSettings) => void; onBusy: (b: boolean) => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [plan, setPlan] = useState<Q6Plan | null>(null);
@@ -24,8 +29,9 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
   const playerRef = useRef<AcousticPlayer | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const resolved = q6SendProfile(settings);
-  const profile = resolved.ok ? resolved.profile : null;
+  const resolved = q7SendDecision(settings, file?.size ?? 0);
+  const decision = resolved.decision;
+  const profile = resolved.ok ? decision.profile : null;
   const amplitude = quietAmplitude(settings);
   const limit = maxFileSize(settings);
   const busy = status === 'playing';
@@ -79,7 +85,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     try {
       await (playerRef.current ??= new AcousticPlayer()).playStream({
         prepare: (sr) => {
-          const r = q6SendProfile(settings, sr);
+          const r = q7SendDecision(settings, plan.info.originalSize, sr);
           if (!r.ok) throw new Error(`${r.errors.join('; ')}. Choose another V6 profile — Quiet Mode never switches band or to audible transmission on its own.`);
           return { units: renderQ6(plan, bursts, sr, amplitude), duration: plan.airtime(bursts), total: bursts.length };
         },
@@ -115,14 +121,15 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     <section className="panel">
       <h2>Send quietly</h2>
       <Notice kind="info">
-        {QUIET_DESCRIPTION} One-way: the sender cannot know whether the file arrived — check the receiving device, which verifies the SHA-256. The
-        quiet profile is chosen under <em>Advanced engineering settings → Quiet modem</em>.
+        {QUIET_DESCRIPTION} Direct transfer: no discovery, connection or handshake — the receiver only needs to be listening. One-way: the
+        sender cannot know whether the file arrived; the receiving device verifies the SHA-256 (for a confirmed delivery, use Nearby devices).
       </Notice>
+      <PreferenceSlider value={settings.v3.preference} disabled={busy} onChange={(v) => onSettings({ ...settings, v3: { ...settings.v3, preference: v } })} />
       <QuietSafetyNote />
       {!resolved.ok && <Notice kind="error">This V6 profile cannot be used: {resolved.errors.join('; ')}. Choose another one — Quiet Mode never switches to audible transmission on its own.</Notice>}
       {profile && e && (
         <p className="small">
-          Profile: <strong>{profile.name}</strong> · {(e.lo / 1000).toFixed(2)}–{(e.hi / 1000).toFixed(2)} kHz · data {rawBitrate(profile.band, profile.mode)} bit/s raw, {Math.round(infoBitrate(profile.band, profile.mode))} bit/s after coding
+          Profile: <strong>{profile.name}</strong> ({decision.reason}) · {(e.lo / 1000).toFixed(2)}–{(e.hi / 1000).toFixed(2)} kHz · data {rawBitrate(profile.band, profile.mode)} bit/s raw, {Math.round(infoBitrate(profile.band, profile.mode))} bit/s after coding
           {profile.experimental ? ' · experimental' : ''}
         </p>
       )}
@@ -165,7 +172,8 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
       {status === 'finished' && (
         <Notice kind="ok">
           Playback finished (this is <strong>not</strong> a delivery confirmation). If the receiver reports missing packets, enter them below and send
-          only those; if it detected nothing, try V6 Robust or V6 Compatibility, move the devices closer, or turn Quiet transmission off to use the audible modes.
+          only those; if it detected nothing, send again quietly, move the slider to Reliability (V6 Robust), try V6 Compatibility or the Original V5 modem
+          (Advanced engineering settings → Quiet modem), move the devices closer, or — only if you choose to — turn Quiet transmission off to use the audible modes.
         </Notice>
       )}
       {status === 'stopped' && <Notice kind="warn">Transmission stopped.</Notice>}

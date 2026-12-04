@@ -9,6 +9,7 @@
  * delivered as an object.
  */
 import { PROFILES } from '../src/modem/profiles';
+import { Q6_BANDS } from '../src/modem/quiet6/params';
 import { renderControlPayload, type SessionIO } from '../src/protocol/session/air';
 import { localCapabilities } from '../src/protocol/session/links';
 import { LinkNode, type LinkNodeOptions } from '../src/protocol/link/node';
@@ -51,6 +52,8 @@ export interface MeshOptions {
   dropTx?: (from: number, n: number) => boolean;
   node?: Partial<Omit<LinkNodeOptions, 'host' | 'caps' | 'name'>>;
   maxFileSize?: number;
+  /** V7: quiet devices (quiet V6 receiver only; quiet link nodes). */
+  quiet?: boolean;
 }
 
 export class Mesh {
@@ -68,10 +71,10 @@ export class Mesh {
     o.names.forEach((name, i) => {
       const files = new Map<number, Uint8Array>();
       let node: LinkNode | null = null;
-      const engine = new ReceiverEngine({ profiles: PROFILES, sampleRate: SR, maxFileSize }, (e) => {
+      const engine = new ReceiverEngine(o.quiet ? { profiles: [], quiet6: [Q6_BANDS[0]], sampleRate: SR, maxFileSize } : { profiles: PROFILES, sampleRate: SR, maxFileSize }, (e) => {
         if (!node) return;
         if (e.kind === 'control') node.handleControl(e.frame, e.origin);
-        else if (e.kind === 'sync' && e.link !== 'q6') node.handleSync(e.link);
+        else if (e.kind === 'sync') node.handleSync(e.link);
         else if (e.kind === 'burst') node.handleBurst(e.info, e.transferIds);
         else if (e.kind === 'receiver') {
           node.handleReceiverEvent(e.event);
@@ -94,6 +97,7 @@ export class Mesh {
         compression: 'off',
         random: nodeRnd,
         wallClock: () => 1_700_000_000_000 + (this.t / SR) * 1000,
+        ...(o.quiet ? { quiet: true } : {}),
         ...(o.node ?? {}),
       });
       dev.node = node;
@@ -165,7 +169,7 @@ export class Mesh {
   }
 
   /** Transmit a hand-crafted link message from device `i`'s speaker (spoofing / malformed-input tests). */
-  inject(i: number, payload: Uint8Array, transferId = 0, link: 'ofdm' | 'mfsk' = 'ofdm'): void {
+  inject(i: number, payload: Uint8Array, transferId = 0, link: 'ofdm' | 'mfsk' | 'q6' = 'ofdm'): void {
     void this.io(i).transmit(renderControlPayload(link, transferId, 900000 + this.devices[i].txCount, payload, 0.7));
   }
 

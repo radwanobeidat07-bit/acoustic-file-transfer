@@ -1,4 +1,22 @@
-# Acoustic File Transfer — V6
+# Acoustic File Transfer — V7
+
+> **V7** keeps the V6 quiet transfer exactly as it was and adds convenience around it:
+> - **Direct Quiet** (default) is the unchanged V6 transmission: same code path, waveforms
+>   bit-identical to V6 6.0.0, no extra frame or air time, no discovery or handshake. The
+>   **Speed–Automatic–Reliability** slider now picks the V6 profile (no acoustic exchange).
+> - **Automatic receiver:** press Receive. Quiet (V6, V5) and audible (V1, V2) one-way
+>   transmissions are recognised without choosing a mode. The V6 decoders get exactly the
+>   same samples as before (simulated: identical results in 156/156 trials, 50 B verified
+>   in 1.96 s with both receivers).
+> - **Quiet transmission is on by default** for new installations.
+> - **Optional quiet Nearby sessions:** discovery (7.2 s), connection (3.0 s), offers and
+>   receiver-confirmed delivery (50 B confirmed in 2.8 s; next file in the session 2.8 s),
+>   with selective repeat, all in 18.5–20 kHz.
+>
+> V6 was reported by the user to transfer the 50-byte file physically in about 2 s or less
+> with no perceptible sound. Everything else here is simulation: **no physical V7 test, and
+> no physical V6 test in noise or with larger files, has been made.** Details:
+> [docs/V7.md](docs/V7.md).
 
 > **V6** makes Quiet transmission faster and more resistant to nearby sounds. The new default
 > quiet modem is narrowband OFDM in **18.5–20 kHz** (32 carriers, differential PSK,
@@ -81,7 +99,7 @@ The user chooses only a file and, optionally, a preference on the slider: **Spee
 
 ## Using V5 (Quiet transmission)
 
-1. Both devices: tick **Quiet transmission** on the Send / Receive tab.
+1. Both devices: **Quiet transmission** on the Send / Receive tab (on by default since V7).
 2. Receiver: **Start listening**. Optionally run the *Frequency compatibility test* first.
 3. Sender: choose a file (or *Use the 50-byte test file*) and press **Start quiet
    transmission**. Keep the device volume at a normal level.
@@ -114,12 +132,13 @@ Requires Node.js 20+ (developed on Node 26).
 
 ```bash
 npm install
-npm test            # automated test suite (V1, V2 and V3)
+npm test            # automated test suite (V1–V7, 331 tests)
 npm run e2e:built   # real-time V3 session between the two built worker bundles
 npm run e2e:v4      # real-time V4 discovery/connect/offer/transfer between built workers
 npm run bench:v4    # V4 simulated benchmark -> docs/benchmark-v4-results.md
 npm run bench:v5    # V5 quiet-mode simulated benchmark -> docs/benchmark-v5-results.md
 npm run bench:v6    # V6 quiet-mode benchmark (V5 vs V6, noise, sizes) -> docs/benchmark-v6-results.md
+npm run bench:v7    # V7 regression gate, automatic receiver, sizes, quiet sessions -> docs/benchmark-v7-results.md
 npm run bench:v3    # V3 simulated benchmark -> docs/benchmark-v3-results.md
 npm run dev         # http://localhost:5173 (one device: localhost is a secure context)
 npm run dev:lan     # https://<your-ip>:5173 with a self-signed certificate, for phones
@@ -192,6 +211,7 @@ transfers. Compression gains are reported separately and never counted as modem 
 
 ## Documentation
 
+- [docs/V7.md](docs/V7.md) — V7 integration: protected V6 direct path, strategy controller, automatic receiver, quiet Nearby sessions, results, limitations, physical procedure
 - [docs/V6.md](docs/V6.md) — V6 quiet modem: diagnosis of V5 failures, design, interference rejection, results, where it is worse, physical procedure
 - [docs/V5.md](docs/V5.md) — V5 quiet transmission: modulation choice (measured), profiles, spectrum, safety, results, physical procedure, limitations
 - [docs/V4.md](docs/V4.md) — V4 discovery, connections, sessions, file sharing, security, benchmarks, physical procedures, limitations

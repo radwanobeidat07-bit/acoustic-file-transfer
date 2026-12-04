@@ -187,3 +187,14 @@ ablation.
   RT60 0.6 s reverberation.
 
 Summary and limitations: [V6.md](V6.md) §7–§8. Physical results: unavailable.
+
+## V7 (simulation)
+
+`npm run bench:v7` → [benchmark-v7-results.md](benchmark-v7-results.md): the V6-vs-V7 direct
+regression gate (waveform identity, air time, orchestration overhead, receiver-verified time),
+the automatic receiver against the preserved V6 receiver on 13 sounds × 3 levels with
+identical audio, routing of V1/V2/V5/V6, five minutes of sound without transmissions, file
+sizes 50 B – 1 MiB (streamed), file types, and the quiet connected workflow (discovery,
+connection, confirmed delivery, session reuse, recovery). Summary: [V7.md](V7.md) §7.
+Historical V1–V5 rows are not re-run by this benchmark; their results remain in the earlier
+reports. Physical results: unavailable.

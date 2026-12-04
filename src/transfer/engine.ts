@@ -15,6 +15,7 @@ import { Q6Demodulator, type Q6BurstInfo, type Q6DemodStatus } from '../modem/qu
 import { decodeQ6Frame, toV1Frames } from '../modem/quiet6/frames';
 import { FB as Q6_FB, Q6_PROFILES, rawBitrate as q6RawBitrate, validateBand, type Q6Band } from '../modem/quiet6/params';
 import { TransferReceiver, type ReceiverEvent, type TransferSnapshot } from './receiver';
+import { AudibleGate, type GateStats } from '../v7/audibleGate';
 
 export interface EngineOptions {
   /**
@@ -43,6 +44,13 @@ export interface EngineOptions {
   q6Threshold?: number;
   /** V6 receiver stages (engineering / ablation; all default on). */
   q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean };
+  /**
+   * V7 automatic receiver: run the audible decoders (V1 MFSK profiles below 15 kHz and
+   * the V2/V3 OFDM receiver) only while an activity gate sees sound below 12 kHz; on
+   * opening they first process the gate's pre-roll. The quiet decoders (V6, V5) are
+   * never gated. Off (undefined) = every decoder always runs, as in V1–V6.
+   */
+  audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number };
 }
 
 export type LogLevel = 'info' | 'ok' | 'warn' | 'error';
@@ -131,17 +139,22 @@ export interface EngineSnapshot {
   transfers: TransferSnapshot[];
   /** V6 quiet receiver state (null when not listening for V6). */
   quiet6: Q6Snapshot | null;
+  /** V7 automatic receiver: activity gate of the audible decoders (null when not gated). */
+  gate: GateStats | null;
 }
 
 /** Physical-layer context of a decoded frame (for V3 sessions: reply in kind, measure the link). */
 export interface FrameOrigin {
-  kind: 'mfsk' | 'ofdm';
+  /** 'q6' (V7): a quiet control burst; `q6` then carries its measurement. */
+  kind: 'mfsk' | 'ofdm' | 'q6';
   /** Stream time (s) when the frame ended. */
   t: number;
   /** MFSK: profile id; OFDM: undefined. */
   profileId?: number;
   /** OFDM: measurement of the burst that carried the frame. */
   burst?: OfdmBurstInfo;
+  /** Quiet control burst measurement. */
+  q6?: { snrDb: number; score: number };
 }
 
 export type EngineEvent =
@@ -158,6 +171,12 @@ interface MfskChannel {
   profile: MfskLinkProfile;
   demod: MfskDemodulator;
   codec: FrameCodec;
+  /** V7: audible channel behind the activity gate (quiet V5 channels are never gated). */
+  gated: boolean;
+  /** Its input is high-passed (V6 receiver: quiet V5 channels only). */
+  prefiltered: boolean;
+  /** Engine sample index where this demodulator's stream started (gated channels restart). */
+  offset: number;
 }
 
 /**
@@ -169,7 +188,8 @@ interface MfskChannel {
 export class ReceiverEngine {
   readonly receiver: TransferReceiver;
   private readonly mfsk: MfskChannel[] = [];
-  private readonly ofdm: { demod: OfdmDemodulator; resampler: Resampler } | null = null;
+  private ofdm: { demod: OfdmDemodulator; resampler: Resampler; offset: number } | null = null;
+  private readonly gate: AudibleGate | null = null;
   private readonly codecs = new Map<string, FrameCodec>();
   private stats: FrameStats = { preambles: 0, valid: 0, corrupt: 0, abandoned: 0, correctedBytes: 0 };
   private lastFrame: EngineSnapshot['lastFrame'] = null;
@@ -194,30 +214,26 @@ export class ReceiverEngine {
   ) {
     const profiles = options.profiles ?? (options.profile ? [options.profile] : PROFILES);
     this.receiver = new TransferReceiver({ maxFileSize: options.maxFileSize }, (e) => this.onReceiverEvent(e));
+    const pf = options.mfskPrefilterHz ?? 0;
     for (const p of profiles) {
       if (p.kind !== 'mfsk') continue;
       const codec = new FrameCodec(p.fec);
-      const ch: MfskChannel = { profile: p, codec, demod: null as unknown as MfskDemodulator };
+      const tones = p.modem.toneSets.flat();
+      const ch: MfskChannel = {
+        profile: p,
+        codec,
+        demod: null as unknown as MfskDemodulator,
+        gated: !!options.audibleGate && Math.max(...tones) < 15000,
+        // The prefilter only ever applies to channels entirely above it (the V5 quiet profiles).
+        prefiltered: pf > 0 && Math.min(...tones) >= pf,
+        offset: 0,
+      };
       ch.demod = this.makeMfskDemod(ch);
       this.mfsk.push(ch);
     }
-    if (profiles.some((p) => p.kind === 'ofdm')) {
-      this.ofdm = {
-        resampler: new Resampler(options.sampleRate, OFDM_RATE),
-        demod: new OfdmDemodulator({
-          burst: (payload, header, info) => this.onOfdmBurst(payload, header, info),
-          locked: () => {
-            this.stats.preambles++;
-            this.onEvent({ kind: 'sync', link: 'ofdm' });
-          },
-          abandoned: (info) => {
-            this.stats.abandoned++;
-            if (info.syncScore > 0.8) this.log('warn', `OFDM: sync found (score ${info.syncScore.toFixed(2)}) but ${info.reason}`, info.startSample / OFDM_RATE);
-          },
-        }),
-      };
-    }
-    if (options.mfskPrefilterHz && this.mfsk.length) this.prefilter = BiquadCascade.butterworthHighpass(options.mfskPrefilterHz, options.sampleRate, 8);
+    if (profiles.some((p) => p.kind === 'ofdm')) this.ofdm = this.makeOfdm(0);
+    if (pf && this.mfsk.some((c) => c.prefiltered)) this.prefilter = BiquadCascade.butterworthHighpass(pf, options.sampleRate, 8);
+    if (options.audibleGate && (this.ofdm || this.mfsk.some((c) => c.gated))) this.gate = new AudibleGate({ sampleRate: options.sampleRate, ...options.audibleGate });
     for (const band of options.quiet6 ?? []) {
       if (validateBand(band, options.sampleRate).length) continue;
       const fe = new QuietFrontEnd({ sampleRate: options.sampleRate, centerHz: band.centerHz });
@@ -240,10 +256,40 @@ export class ReceiverEngine {
       this.q6.push(entry);
     }
     this.listeningFor = [
-      ...this.mfsk.map((c) => `${c.profile.name}${this.prefilter ? ` (input high-passed at ${(options.mfskPrefilterHz! / 1000).toFixed(1)} kHz)` : ''}`),
-      ...(this.ofdm ? ['V2 · OFDM (any configuration, read from each burst header)'] : []),
+      ...this.mfsk.map((c) => `${c.profile.name}${c.prefiltered ? ` (input high-passed at ${(options.mfskPrefilterHz! / 1000).toFixed(1)} kHz)` : ''}${c.gated ? ' (started on audible activity)' : ''}`),
+      ...(this.ofdm ? [`V2 · OFDM (any configuration, read from each burst header)${this.gate ? ' (started on audible activity)' : ''}`] : []),
       ...this.q6.map((q) => `V6 · ${q.band.label} (any V6 mode, read from each burst header)`),
     ];
+  }
+
+  private makeOfdm(offset: number): { demod: OfdmDemodulator; resampler: Resampler; offset: number } {
+    return {
+      offset,
+      resampler: new Resampler(this.options.sampleRate, OFDM_RATE),
+      demod: new OfdmDemodulator({
+        burst: (payload, header, info) => this.onOfdmBurst(payload, header, info),
+        locked: () => {
+          this.stats.preambles++;
+          this.onEvent({ kind: 'sync', link: 'ofdm' });
+        },
+        abandoned: (info) => {
+          this.stats.abandoned++;
+          if (info.syncScore > 0.8) this.log('warn', `OFDM: sync found (score ${info.syncScore.toFixed(2)}) but ${info.reason}`, this.ofdmTime(info.startSample));
+        },
+      }),
+    };
+  }
+
+  /** Stream time (s) of an OFDM-rate sample index of the current OFDM receiver. */
+  private ofdmTime(sample: number): number {
+    return sample / OFDM_RATE + (this.ofdm?.offset ?? 0) / this.options.sampleRate;
+  }
+
+  /** No audible decoder is in the middle of a frame (the gate may close). */
+  private audibleIdle(): boolean {
+    if (this.ofdm && this.ofdm.demod.status().state !== 'search') return false;
+    for (const ch of this.mfsk) if (ch.gated && ch.demod.status().state !== 'search') return false;
+    return true;
   }
 
   private makeMfskDemod(ch: MfskChannel): MfskDemodulator {
@@ -312,11 +358,32 @@ export class ReceiverEngine {
     this.count += x.length;
     this.peak = pk;
     const t0 = performance.now();
-    if (this.mfskOn && this.mfsk.length) {
-      const xm = this.prefilter ? this.prefilter.process(x) : x;
-      for (const ch of this.mfsk) ch.demod.push(xm);
+    if (this.gate) {
+      // V7 automatic receiver: quiet MFSK channels always; audible decoders while gated open.
+      if (this.mfskOn && this.prefilter) {
+        const xm = this.prefilter.process(x);
+        for (const ch of this.mfsk) if (ch.prefiltered) ch.demod.push(xm);
+      }
+      for (const ch of this.mfsk) if (this.mfskOn && !ch.gated && !ch.prefiltered) ch.demod.push(x);
+      const wasOpen = this.gate.open;
+      const xa = this.gate.push(x, this.audibleIdle());
+      if (xa) {
+        if (!wasOpen) {
+          // Fresh audible decoders, starting with the pre-roll (stream time kept exact).
+          const start = this.samples + x.length - xa.length;
+          for (const ch of this.mfsk) if (ch.gated) { ch.offset = start; ch.demod = this.makeMfskDemod(ch); }
+          if (this.ofdm) this.ofdm = this.makeOfdm(start);
+        }
+        if (this.mfskOn) for (const ch of this.mfsk) if (ch.gated) ch.demod.push(xa);
+        if (this.ofdm) this.ofdm.demod.push(this.ofdm.resampler.push(xa));
+      }
+    } else {
+      if (this.mfskOn && this.mfsk.length) {
+        const xm = this.prefilter ? this.prefilter.process(x) : x;
+        for (const ch of this.mfsk) ch.demod.push(ch.prefiltered || !this.prefilter ? xm : x);
+      }
+      if (this.ofdm) this.ofdm.demod.push(this.ofdm.resampler.push(x));
     }
-    if (this.ofdm) this.ofdm.demod.push(this.ofdm.resampler.push(x));
     for (const q of this.q6) {
       const r = q.fe.push(x);
       q.demod.push(r.re, r.im, r.count);
@@ -355,8 +422,8 @@ export class ReceiverEngine {
 
   private onMfskFrame(ch: MfskChannel, bytes: Uint8Array, info: FrameInfo): void {
     const r = ch.codec.decode(bytes);
-    const t0 = this.time(info.startSample);
-    const t1 = this.time(info.endSample);
+    const t0 = this.time(info.startSample + ch.offset);
+    const t1 = this.time(info.endSample + ch.offset);
     const quality = `contrast ${info.contrastDb.toFixed(1)} dB, conf ${(info.meanConfidence * 100).toFixed(0)}%, weak ${info.weakSymbols}, RS fixed ${r.correctedBytes}`;
     const link: DetectedLink = { kind: 'mfsk', generation: 'V1', profileName: ch.profile.name, modulation: `V1 MFSK ${1 << ch.profile.modem.bitsPerSymbol}-FSK`, t: t1 };
     const ok = this.handleDecoded(r, t0, t1, link, quality, { kind: 'mfsk', t: t1, profileId: ch.profile.id });
@@ -375,8 +442,8 @@ export class ReceiverEngine {
 
   private onOfdmBurst(payload: Uint8Array, h: BurstHeader, info: OfdmBurstInfo): void {
     const codec = this.codecFor(h);
-    const t0 = info.startSample / OFDM_RATE;
-    const t1 = info.endSample / OFDM_RATE;
+    const t0 = this.ofdmTime(info.startSample);
+    const t1 = this.ofdmTime(info.endSample);
     const modulation = `${modulationName(h.bitsPerCarrier)}${h.codeRate ? ` r${codeRateName(h.codeRate)}` : ''}`;
     const link: DetectedLink = { kind: 'ofdm', generation: 'V2', profileName: `V2 · OFDM ${modulation}, FFT ${h.fftSize}, CP ${h.cpLength}`, modulation: `V2 OFDM ${modulation}`, t: t1 };
     let ok = 0;
@@ -414,6 +481,12 @@ export class ReceiverEngine {
     const t1 = info.endSample / Q6_FB;
     const quality = `${info.mode.label}, SNR ${info.snrDb.toFixed(1)} dB, EVM ${info.evmDb.toFixed(1)} dB, offset ${info.cfoHz.toFixed(1)} Hz, sync ${info.score.toFixed(2)}, bits corrected ${info.correctedBits}${info.impulseCells ? `, impulse cells ${info.impulseCells}` : ''}${info.weakCarriers ? `, weak carriers ${info.weakCarriers}` : ''}`;
     const r = decodeQ6Frame(body, this.options.maxFileSize);
+    if (r.ok && r.frame.type === 'control') {
+      // V7 quiet control message (connected workflow): routed like any CONTROL frame.
+      this.stats.valid++;
+      this.onEvent({ kind: 'control', frame: toV1Frames(r.frame, 0)[0], origin: { kind: 'q6', t: t1, q6: { snrDb: info.snrDb, score: info.score } } });
+      return;
+    }
     if (!r.ok) {
       this.stats.corrupt++;
       this.q6Corrupt++;
@@ -426,13 +499,15 @@ export class ReceiverEngine {
     const profile = Q6_PROFILES.find((p) => p.band.key === band.key && p.mode.id === info.mode.id) ?? Q6_PROFILES.find((p) => p.band.key === band.key)!;
     this.stats.valid++;
     if (this.options.acceptData === false) return;
-    const tid = (r.frame.type === 'data' ? r.frame.tid : r.frame.info.tid) | 0x51600000;
+    const f = r.frame;
+    if (f.type === 'control') return;
+    const tid = (f.type === 'data' ? f.tid : f.info.tid) | 0x51600000;
     if (this.transferFilter && !this.transferFilter(tid >>> 0)) return;
     this.detected = { kind: 'q6', generation: 'V6', profileName: profile.name, modulation: `V6 OFDM ${info.mode.label}`, t: t1 };
     this.lastQ6Bitrate = q6RawBitrate(band, info.mode);
-    const what = r.frame.type === 'data' ? `DATA #${r.frame.seq} (${r.frame.data.length} B)` : r.frame.type === 'file' ? `FILE (metadata + ${r.frame.data.length} B)` : 'META';
+    const what = f.type === 'data' ? `DATA #${f.seq} (${f.data.length} B)` : f.type === 'file' ? `FILE (metadata + ${f.data.length} B)` : 'META';
     this.log('info', `V6 ${what} ok — ${quality}`, t1);
-    for (const f of toV1Frames(r.frame, profile.id)) this.receiver.acceptFrame(f, t0, t1);
+    for (const v1 of toV1Frames(f, profile.id)) this.receiver.acceptFrame(v1, t0, t1);
   }
   private lastQ6Bitrate = 0;
 
@@ -535,6 +610,7 @@ export class ReceiverEngine {
       processingLoad: audioMs > 0 ? (this.cpuMs / audioMs) * 100 : 0,
       transfers: this.receiver.snapshots(),
       quiet6: q6snap,
+      gate: this.gate?.stats() ?? null,
     };
     this.sumSq = 0;
     this.count = 0;

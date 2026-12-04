@@ -9,6 +9,9 @@
  *   META (2): tid u16 · flags · originalSize · [payloadSize] · packetSize u16 · SHA-256 ·
  *             name · mime
  *   DATA (3): tid u16 · seq varint · payload
+ *   CONTROL (4, V7): transferId u32 · seq u32 · payload — a V3/V4 CONTROL payload (link
+ *             messages: discovery, connection, offers, quiet POLL/ACK) carried in the
+ *             quiet band. V6 builds reject type 4 as unknown; FILE/META/DATA are unchanged.
  *
  * mime: one byte, an index into COMMON_MIME, or 0 followed by u8 length + ASCII.
  * The full 32-byte SHA-256 is always sent; the receiver accepts a file only after the
@@ -24,9 +27,12 @@ import { Compression } from '../../utils/compression';
 import { MAX_BODY } from './params';
 
 export const Q6_FRAME_VERSION = 1;
-export const Q6FrameType = { File: 1, Meta: 2, Data: 3 } as const;
+export const Q6FrameType = { File: 1, Meta: 2, Data: 3, Control: 4 } as const;
 /** V1 transfer ids used for V6 transfers: 0x5160xxxx (xxxx = the 16-bit V6 id). */
 export const Q6_TRANSFER_PREFIX = 0x51600000;
+
+/** Largest CONTROL payload accepted (link messages are far smaller; bounds untrusted input). */
+export const MAX_CONTROL_PAYLOAD = 512;
 
 export const COMMON_MIME = [
   '', 'application/octet-stream', 'text/plain', 'image/png', 'image/jpeg', 'application/pdf', 'application/json', 'application/zip', 'audio/wav',
@@ -47,12 +53,14 @@ export interface Q6FileInfo {
 export type Q6Frame =
   | { type: 'file'; info: Q6FileInfo; data: Uint8Array }
   | { type: 'meta'; info: Q6FileInfo }
-  | { type: 'data'; tid: number; seq: number; data: Uint8Array };
+  | { type: 'data'; tid: number; seq: number; data: Uint8Array }
+  | { type: 'control'; transferId: number; seq: number; payload: Uint8Array };
 
 class W {
   private b: number[] = [];
   u8(v: number) { this.b.push(v & 0xff); }
   u16(v: number) { this.b.push((v >> 8) & 0xff, v & 0xff); }
+  u32(v: number) { this.u16((v >>> 16) & 0xffff); this.u16(v & 0xffff); }
   varint(v: number) {
     if (!(v >= 0 && v <= 0xffffffff && Number.isInteger(v))) throw new Error('varint out of range');
     do { let x = v % 128; v = Math.floor(v / 128); if (v) x |= 0x80; this.b.push(x); } while (v);
@@ -72,6 +80,7 @@ class R {
   need(n: number) { if (this.o + n > this.end) throw new Error('truncated frame'); }
   u8() { this.need(1); return this.b[this.o++]; }
   u16() { this.need(2); const v = (this.b[this.o] << 8) | this.b[this.o + 1]; this.o += 2; return v; }
+  u32() { return ((this.u16() << 16) | this.u16()) >>> 0; }
   varint() {
     let v = 0, mul = 1;
     for (let i = 0; i < 5; i++) {
@@ -116,6 +125,11 @@ export function encodeQ6Frame(f: Q6Frame): Uint8Array {
   } else if (f.type === 'meta') {
     w.u8((Q6FrameType.Meta << 4) | Q6_FRAME_VERSION);
     writeMeta(w, f.info, true);
+  } else if (f.type === 'control') {
+    w.u8((Q6FrameType.Control << 4) | Q6_FRAME_VERSION);
+    w.u32(f.transferId >>> 0);
+    w.u32(f.seq >>> 0);
+    w.bytes(f.payload);
   } else {
     w.u8((Q6FrameType.Data << 4) | Q6_FRAME_VERSION);
     w.u16(f.tid);
@@ -144,6 +158,12 @@ export function decodeQ6Frame(body: Uint8Array, maxFileSize: number): Q6DecodeRe
       const tid = r.u16();
       const seq = r.varint();
       return { ok: true, frame: { type: 'data', tid, seq, data: r.bytes(r.remaining) } };
+    }
+    if (type === Q6FrameType.Control) {
+      const transferId = r.u32();
+      const seq = r.u32();
+      if (r.remaining < 2 || r.remaining > MAX_CONTROL_PAYLOAD) return { ok: false, reason: 'CONTROL payload length out of range' };
+      return { ok: true, frame: { type: 'control', transferId, seq, payload: r.bytes(r.remaining) } };
     }
     if (type !== Q6FrameType.File && type !== Q6FrameType.Meta) return { ok: false, reason: `unknown V6 frame type ${type}` };
     const tid = r.u16();
@@ -192,6 +212,7 @@ export function toFileMeta(i: Q6FileInfo, profileId: number): FileMeta {
 
 /** Convert a V6 frame into V1 frames for TransferReceiver. */
 export function toV1Frames(f: Q6Frame, profileId: number): Frame[] {
+  if (f.type === 'control') return [{ version: PROTOCOL_VERSION, type: FrameType.Control, transferId: f.transferId, seq: f.seq, payloadLength: f.payload.length, payload: f.payload }];
   const tid = Q6_TRANSFER_PREFIX | (f.type === 'data' ? f.tid : f.info.tid);
   const frame = (type: Frame['type'], seq: number, payload: Uint8Array): Frame => ({ version: PROTOCOL_VERSION, type, transferId: tid, seq, payloadLength: payload.length, payload });
   if (f.type === 'data') return [frame(FrameType.Data, f.seq, f.data)];

@@ -38,6 +38,10 @@ export const LinkType = {
   Offer: 30,
   OfferReply: 31,
   BatchDone: 32,
+  /** V7 quiet sessions: the sender finished a pass of a V6 transfer and asks what is missing. */
+  QuietPoll: 40,
+  /** V7 quiet sessions: the receiver's answer — verified, or the missing packet ranges. */
+  QuietAck: 41,
 } as const;
 export type LinkTypeValue = (typeof LinkType)[keyof typeof LinkType];
 
@@ -57,7 +61,14 @@ export const LINK_TYPE_NAMES: Record<number, string> = {
   30: 'OFFER',
   31: 'OFFER_REPLY',
   32: 'BATCH_DONE',
+  40: 'QUIET_POLL',
+  41: 'QUIET_ACK',
 };
+
+/** QUIET_ACK status. */
+export const QuietAckStatus = { Verified: 0, Missing: 1, NoMetadata: 2, Failed: 3, NotAccepted: 4 } as const;
+/** Missing ranges listed in one QUIET_ACK (more → the sender repeats them and polls again). */
+export const MAX_ACK_RANGES = 12;
 
 /** Availability advertised in discovery messages. */
 export const Availability = { Available: 0, Busy: 1, Connected: 2 } as const;
@@ -97,7 +108,9 @@ export type LinkMessage =
   | { type: typeof LinkType.SessionStatus; to: number; sessionId: number; nonce: number; state: number; report: ChannelReport | null }
   | { type: typeof LinkType.Offer; to: number; sessionId: number; offerId: number; files: OfferFile[] }
   | { type: typeof LinkType.OfferReply; to: number; sessionId: number; offerId: number; status: number }
-  | { type: typeof LinkType.BatchDone; to: number; sessionId: number; offerId: number };
+  | { type: typeof LinkType.BatchDone; to: number; sessionId: number; offerId: number }
+  | { type: typeof LinkType.QuietPoll; to: number; sessionId: number; transferId: number; round: number }
+  | { type: typeof LinkType.QuietAck; to: number; sessionId: number; transferId: number; round: number; status: number; ranges: Array<[start: number, count: number]> };
 
 export interface LinkEnvelope {
   from: number;
@@ -214,6 +227,14 @@ export function encodeLink(env: LinkEnvelope): Uint8Array {
     case LinkType.BatchDone:
       w.u32(m.to >>> 0).u32(m.sessionId >>> 0).u16(m.offerId);
       break;
+    case LinkType.QuietPoll:
+      w.u32(m.to >>> 0).u32(m.sessionId >>> 0).u32(m.transferId >>> 0).u8(m.round);
+      break;
+    case LinkType.QuietAck:
+      if (m.ranges.length > MAX_ACK_RANGES) throw new Error('too many ranges');
+      w.u32(m.to >>> 0).u32(m.sessionId >>> 0).u32(m.transferId >>> 0).u8(m.round).u8(m.status).u8(m.ranges.length);
+      for (const [a, n] of m.ranges) w.u16(a).u16(n);
+      break;
   }
   return w.finish();
 }
@@ -326,6 +347,28 @@ export function decodeLink(bytes: Uint8Array): LinkResult {
       case LinkType.BatchDone:
         msg = { type, to: r.u32(), sessionId: r.u32(), offerId: r.u16() };
         break;
+      case LinkType.QuietPoll:
+        msg = { type, to: r.u32(), sessionId: r.u32(), transferId: r.u32(), round: r.u8() };
+        break;
+      case LinkType.QuietAck: {
+        const to = r.u32();
+        const sessionId = r.u32();
+        const transferId = r.u32();
+        const round = r.u8();
+        const status = r.u8();
+        if (status > 4) return { ok: false, reason: 'invalid ack status' };
+        const n = r.u8();
+        if (n > MAX_ACK_RANGES) return { ok: false, reason: 'too many ranges' };
+        const ranges: Array<[number, number]> = [];
+        for (let i = 0; i < n; i++) {
+          const a = r.u16();
+          const c = r.u16();
+          if (c < 1) return { ok: false, reason: 'empty range' };
+          ranges.push([a, c]);
+        }
+        msg = { type, to, sessionId, transferId, round, status, ranges };
+        break;
+      }
       default:
         return { ok: false, reason: `unknown link message type ${type}` };
     }

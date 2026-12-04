@@ -13,6 +13,7 @@ import { FrameCodec } from '../frameCodec';
 import type { TxConfig } from '../adaptive/linkController';
 import type { PlannedFrame, TransmissionPlan } from '../../transfer/sender';
 import { encodeControl, type ControlEnvelope } from './control';
+import { renderQ6Control } from '../../modem/quiet6/control';
 import { CONTROL_FEC, CONTROL_MFSK, CONTROL_MFSK_ROBUST, CONTROL_OFDM, PROBE_FILLER, probeParams } from './links';
 
 export const SESSION_RATE = OFDM_RATE;
@@ -27,7 +28,8 @@ export interface SessionIO {
   transmit(samples: Float32Array): Promise<void>;
 }
 
-export type ControlLink = 'ofdm' | 'mfsk' | 'mfsk-robust';
+/** 'q6' (V7): the quiet V6 control burst (18.5–20 kHz), used by quiet connected sessions. */
+export type ControlLink = 'ofdm' | 'mfsk' | 'mfsk-robust' | 'q6';
 
 const controlCodec = new FrameCodec(CONTROL_FEC);
 const mfskCodec = new FrameCodec(CONTROL_MFSK.fec);
@@ -64,6 +66,7 @@ export function renderControl(link: ControlLink, transferId: number, seq: number
  * which carries version byte 4) on the given control link.
  */
 export function renderControlPayload(link: ControlLink, transferId: number, seq: number, payload: Uint8Array, amplitude: number): Float32Array {
+  if (link === 'q6') return renderQ6Control(transferId, seq, payload, amplitude, SESSION_RATE);
   const frame = (codec: FrameCodec) => codec.encode({ version: PROTOCOL_VERSION, type: FrameType.Control, transferId, seq, payloadLength: payload.length, payload });
   if (link === 'ofdm') {
     let mod = ctrlMod.get(amplitude);

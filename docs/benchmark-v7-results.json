@@ -1,0 +1,794 @@
+{
+ "generated": "2026-12-04T03:22:49.455Z",
+ "quick": false,
+ "note": "Simulation only. No physical measurement.",
+ "direct": {
+  "identical": true,
+  "samplesV6": 92192,
+  "samplesV7": 92192,
+  "orchestrationMs": {
+   "v6": {
+    "median": 0.0988999999999578,
+    "p90": 0.1471000000000231
+   },
+   "v7": {
+    "median": 0.09440000000000737,
+    "p90": 0.13930000000004839
+   }
+  },
+  "decisionUs": 0.026517999999999802,
+  "verified": {
+   "v6": [
+    1.9633333333333332,
+    1.9633333333333332,
+    1.9633333333333332,
+    1.9633333333333332,
+    1.9633333333333332,
+    1.9633333333333332,
+    1.9633333333333332,
+    1.9633333333333332
+   ],
+   "v7auto": [
+    1.9633333333333332,
+    1.9633333333333332,
+    1.9633333333333332,
+    1.9633333333333332,
+    1.9633333333333332,
+    1.9633333333333332,
+    1.9633333333333332,
+    1.9633333333333332
+   ],
+   "seeds": 8
+  }
+ },
+ "preference": [
+  {
+   "size": 50,
+   "auto": {
+    "profile": "q6-auto",
+    "airSec": 1.6806666666666663
+   },
+   "speed": {
+    "profile": "q6-auto",
+    "airSec": 1.6806666666666663
+   },
+   "reliability": {
+    "profile": "q6-robust",
+    "airSec": 1.6806666666666663
+   }
+  },
+  {
+   "size": 100,
+   "auto": {
+    "profile": "q6-auto",
+    "airSec": 2.3473333333333333
+   },
+   "speed": {
+    "profile": "q6-auto",
+    "airSec": 2.3473333333333333
+   },
+   "reliability": {
+    "profile": "q6-robust",
+    "airSec": 2.3473333333333333
+   }
+  },
+  {
+   "size": 512,
+   "auto": {
+    "profile": "q6-auto",
+    "airSec": 6.296666666666666
+   },
+   "speed": {
+    "profile": "q6-fast",
+    "airSec": 4.376666666666667
+   },
+   "reliability": {
+    "profile": "q6-robust",
+    "airSec": 10.230666666666666
+   }
+  },
+  {
+   "size": 1024,
+   "auto": {
+    "profile": "q6-auto",
+    "airSec": 10.324666666666666
+   },
+   "speed": {
+    "profile": "q6-fast",
+    "airSec": 7.231333333333333
+   },
+   "reliability": {
+    "profile": "q6-robust",
+    "airSec": 18.13933333333333
+   }
+  },
+  {
+   "size": 5120,
+   "auto": {
+    "profile": "q6-auto",
+    "airSec": 43.77666666666667
+   },
+   "speed": {
+    "profile": "q6-fast",
+    "airSec": 30.763333333333318
+   },
+   "reliability": {
+    "profile": "q6-robust",
+    "airSec": 82.68999999999998
+   }
+  },
+  {
+   "size": 10240,
+   "auto": {
+    "profile": "q6-auto",
+    "airSec": 85.28466666666661
+   },
+   "speed": {
+    "profile": "q6-fast",
+    "airSec": 60.00466666666661
+   },
+   "reliability": {
+    "profile": "q6-robust",
+    "airSec": 164.33933333333331
+   }
+  },
+  {
+   "size": 51200,
+   "auto": {
+    "profile": "q6-auto",
+    "airSec": 421.4326666666656
+   },
+   "speed": {
+    "profile": "q6-fast",
+    "airSec": 296.73933333333235
+   },
+   "reliability": {
+    "profile": "q6-robust",
+    "airSec": 818.0940000000056
+   }
+  },
+  {
+   "size": 102400,
+   "auto": {
+    "profile": "q6-auto",
+    "airSec": 840.5433333333305
+   },
+   "speed": {
+    "profile": "q6-fast",
+    "airSec": 591.9033333333338
+   },
+   "reliability": {
+    "profile": "q6-robust",
+    "airSec": 1635.1206666666533
+   }
+  },
+  {
+   "size": 512000,
+   "auto": {
+    "profile": "q6-auto",
+    "airSec": 4197.192666666912
+   },
+   "speed": {
+    "profile": "q6-fast",
+    "airSec": 2955.6993333332716
+   },
+   "reliability": {
+    "profile": "q6-robust",
+    "airSec": 8171.333999999614
+   }
+  },
+  {
+   "size": 1048576,
+   "auto": {
+    "profile": "q6-auto",
+    "airSec": 8594.19000000058
+   },
+   "speed": {
+    "profile": "q6-fast",
+    "airSec": 6052.1633333328355
+   },
+   "reliability": {
+    "profile": "q6-robust",
+    "airSec": 16734.296666668062
+   }
+  }
+ ],
+ "noise": {
+  "results": [
+   {
+    "kind": "speech",
+    "inr": 10,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.8980641999509924
+   },
+   {
+    "kind": "speech",
+    "inr": 20,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.8980641999509924
+   },
+   {
+    "kind": "speech",
+    "inr": 30,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.8980641999509924
+   },
+   {
+    "kind": "babble",
+    "inr": 10,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.8118108306787551
+   },
+   {
+    "kind": "babble",
+    "inr": 20,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.8118108306787551
+   },
+   {
+    "kind": "babble",
+    "inr": 30,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.8118108306787551
+   },
+   {
+    "kind": "cafe",
+    "inr": 10,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.8470962999264886
+   },
+   {
+    "kind": "cafe",
+    "inr": 20,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.8470962999264886
+   },
+   {
+    "kind": "cafe",
+    "inr": 30,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.8470962999264886
+   },
+   {
+    "kind": "music",
+    "inr": 10,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.8274932614555255
+   },
+   {
+    "kind": "music",
+    "inr": 20,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.8274932614555255
+   },
+   {
+    "kind": "music",
+    "inr": 30,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.8274932614555255
+   },
+   {
+    "kind": "keyboard",
+    "inr": 10,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.9529527076696888
+   },
+   {
+    "kind": "keyboard",
+    "inr": 20,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.9529527076696888
+   },
+   {
+    "kind": "keyboard",
+    "inr": 30,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.9529527076696888
+   },
+   {
+    "kind": "fan",
+    "inr": 10,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0
+   },
+   {
+    "kind": "fan",
+    "inr": 20,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0
+   },
+   {
+    "kind": "fan",
+    "inr": 30,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0
+   },
+   {
+    "kind": "aircon",
+    "inr": 10,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0
+   },
+   {
+    "kind": "aircon",
+    "inr": 20,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0
+   },
+   {
+    "kind": "aircon",
+    "inr": 30,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0
+   },
+   {
+    "kind": "machinery",
+    "inr": 10,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.4294290615045332
+   },
+   {
+    "kind": "machinery",
+    "inr": 20,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.4294290615045332
+   },
+   {
+    "kind": "machinery",
+    "inr": 30,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.4294290615045332
+   },
+   {
+    "kind": "traffic",
+    "inr": 10,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.6236216613575104
+   },
+   {
+    "kind": "traffic",
+    "inr": 20,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.6236216613575104
+   },
+   {
+    "kind": "traffic",
+    "inr": 30,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.6236216613575104
+   },
+   {
+    "kind": "wind",
+    "inr": 10,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.9803969615290369
+   },
+   {
+    "kind": "wind",
+    "inr": 20,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.9803969615290369
+   },
+   {
+    "kind": "wind",
+    "inr": 30,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.9803969615290369
+   },
+   {
+    "kind": "impulses",
+    "inr": 10,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.9294290615045332
+   },
+   {
+    "kind": "impulses",
+    "inr": 20,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.9294290615045332
+   },
+   {
+    "kind": "impulses",
+    "inr": 30,
+    "v6": 3,
+    "auto": 3,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0.9294290615045332
+   },
+   {
+    "kind": "white",
+    "inr": 10,
+    "v6": 0,
+    "auto": 0,
+    "n": 4,
+    "medianV6": null,
+    "medianAuto": null,
+    "gateOpenFraction": 0
+   },
+   {
+    "kind": "white",
+    "inr": 20,
+    "v6": 0,
+    "auto": 0,
+    "n": 4,
+    "medianV6": null,
+    "medianAuto": null,
+    "gateOpenFraction": 0
+   },
+   {
+    "kind": "white",
+    "inr": 30,
+    "v6": 0,
+    "auto": 0,
+    "n": 4,
+    "medianV6": null,
+    "medianAuto": null,
+    "gateOpenFraction": 0
+   },
+   {
+    "kind": "tone",
+    "inr": 10,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0
+   },
+   {
+    "kind": "tone",
+    "inr": 20,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0
+   },
+   {
+    "kind": "tone",
+    "inr": 30,
+    "v6": 4,
+    "auto": 4,
+    "n": 4,
+    "medianV6": 1.9613333333333334,
+    "medianAuto": 1.9613333333333334,
+    "gateOpenFraction": 0
+   }
+  ],
+  "totalV6": 143,
+  "totalAuto": 143,
+  "identical": 156,
+  "compared": 156
+ },
+ "routing": [
+  {
+   "label": "V1 MFSK Standard (audible)",
+   "ok": true,
+   "detected": "V1 · V1 · Reliable – Standard (4-FSK, 200 baud, 400 bit/s raw)",
+   "verifiedSec": 8.837333333333333,
+   "gateOpenSec": 11.574666666666667
+  },
+  {
+   "label": "V2 OFDM Balanced (audible)",
+   "ok": true,
+   "detected": "V2 · V2 · OFDM QPSK r1/2, FFT 1024, CP 256",
+   "verifiedSec": 1.2000000000000002,
+   "gateOpenSec": 2.6273333333333335
+  },
+  {
+   "label": "V5 quiet MFSK",
+   "ok": true,
+   "detected": "V1 · Quiet 18.5–20 kHz · Robust (4-FSK, 100 baud)",
+   "verifiedSec": 17.456,
+   "gateOpenSec": 0
+  },
+  {
+   "label": "V6 quiet OFDM",
+   "ok": true,
+   "detected": "V6 · V6 Robust · 18.5–20 kHz · DBPSK r1/2 (reverberant or noisy rooms)",
+   "verifiedSec": 3.7173333333333334,
+   "gateOpenSec": 0
+  }
+ ],
+ "falseDetections": {
+  "seconds": 300,
+  "validFrames": 0,
+  "transfers": 0,
+  "preambles": 37,
+  "gateOpenSec": 299.9146666666667
+ },
+ "sizes": [
+  {
+   "size": 50,
+   "profile": "q6-auto",
+   "bursts": 1,
+   "airSec": 1.6806666666666663,
+   "verifiedSec": 1.7233333333333334,
+   "ok": true,
+   "cpuPerAudio": 0.08903610588555037,
+   "wallSec": 0.2531217999999935
+  },
+  {
+   "size": 100,
+   "profile": "q6-auto",
+   "bursts": 1,
+   "airSec": 2.3473333333333333,
+   "verifiedSec": 2.39,
+   "ok": true,
+   "cpuPerAudio": 0.07996404363482454,
+   "wallSec": 0.2877535999999964
+  },
+  {
+   "size": 512,
+   "profile": "q6-auto",
+   "bursts": 5,
+   "airSec": 6.296666666666666,
+   "verifiedSec": 5.418666666666667,
+   "ok": true,
+   "cpuPerAudio": 0.07480469704086035,
+   "wallSec": 0.5981387000000105
+  },
+  {
+   "size": 1024,
+   "profile": "q6-auto",
+   "bursts": 7,
+   "airSec": 10.324666666666666,
+   "verifiedSec": 9.446666666666665,
+   "ok": true,
+   "cpuPerAudio": 0.07370293641758736,
+   "wallSec": 0.9255787999999884
+  },
+  {
+   "size": 5120,
+   "profile": "q6-auto",
+   "bursts": 25,
+   "airSec": 43.77666666666667,
+   "verifiedSec": 42.89866666666667,
+   "ok": true,
+   "cpuPerAudio": 0.07542793015778683,
+   "wallSec": 3.7337767999999922
+  },
+  {
+   "size": 10240,
+   "profile": "q6-auto",
+   "bursts": 47,
+   "airSec": 85.28466666666661,
+   "verifiedSec": 84.40666666666667,
+   "ok": true,
+   "cpuPerAudio": 0.07480121314674652,
+   "wallSec": 7.151828700000013
+  },
+  {
+   "size": 51200,
+   "profile": "q6-auto",
+   "bursts": 229,
+   "airSec": 421.4326666666656,
+   "verifiedSec": 420.52799999999996,
+   "ok": true,
+   "cpuPerAudio": 0.0761139095506601,
+   "wallSec": 35.589046499999995
+  },
+  {
+   "size": 102400,
+   "profile": "q6-auto",
+   "bursts": 455,
+   "airSec": 840.5433333333305,
+   "verifiedSec": 839.6386666666667,
+   "ok": true,
+   "cpuPerAudio": 0.07976866915211035,
+   "wallSec": 74.13724349999998
+  },
+  {
+   "size": 512000,
+   "profile": "q6-auto",
+   "bursts": 2269,
+   "airSec": 4197.192666666912,
+   "verifiedSec": 4196.288,
+   "ok": true,
+   "cpuPerAudio": 0.07722642575681879,
+   "wallSec": 358.4074143
+  },
+  {
+   "size": 1048576,
+   "profile": "q6-auto",
+   "bursts": 4645,
+   "airSec": 8594.19000000058,
+   "verifiedSec": 8593.285333333333,
+   "ok": true,
+   "cpuPerAudio": 0.07395696004300827,
+   "wallSec": 699.5419338999999
+  }
+ ],
+ "connected": {
+  "runs": 5,
+  "discoverySec": [
+   7.210666666666667,
+   7.210666666666667,
+   7.210666666666667,
+   7.210666666666667,
+   7.210666666666667
+  ],
+  "connectSec": [
+   2.9653333333333336,
+   2.9653333333333336,
+   2.9653333333333336,
+   2.9653333333333336,
+   2.9653333333333336
+  ],
+  "confirmed50": [
+   2.773333333333334,
+   2.773333333333334,
+   2.773333333333334,
+   2.773333333333334,
+   2.773333333333334
+  ],
+  "confirmed1k": [
+   11.221333333333332,
+   11.221333333333332,
+   11.221333333333332,
+   11.221333333333332,
+   11.221333333333332
+  ],
+  "confirmed10k": [
+   86.336,
+   86.31466666666667,
+   86.336,
+   86.336,
+   86.336
+  ],
+  "second50": [
+   2.773333333333343,
+   2.773333333333343,
+   2.773333333333343,
+   2.7946666666666715,
+   2.773333333333343
+  ],
+  "firstTimeTotal50": [
+   12.949333333333334,
+   12.949333333333334,
+   12.949333333333334,
+   12.949333333333334,
+   12.949333333333334
+  ],
+  "okFiles": 20,
+  "totalFiles": 20,
+  "pollAirMs": 760.6666666666666,
+  "ackAirMs": 787.3333333333334
+ },
+ "recovery": {
+  "state": "complete",
+  "confirmedSec": 73.10933333333332,
+  "cleanPassSec": 50.64533333333334
+ }
+}

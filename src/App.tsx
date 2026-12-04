@@ -76,7 +76,7 @@ export function App() {
           </button>
         ))}
       </nav>
-      {mode !== 'nearby' && <QuietToggle settings={settings} onSettings={setSettings} disabled={busy} />}
+      <QuietToggle settings={settings} onSettings={setSettings} disabled={busy} />
       {mode === 'nearby' && settings.v4.enabled ? (
         <NearbyPanel settings={settings} onSettings={setSettings} onBusy={onBusy} />
       ) : settings.v5.enabled ? (
@@ -160,7 +160,9 @@ export function App() {
           connections and multi-file sessions around the V3.2 engine (direct Send/Receive do not use it), <strong>V5</strong> = optional
           one-way quiet transmission at 17.5–21 kHz (Quiet transmission toggle on Send/Receive; both devices must enable it), <strong>V6</strong> = the
           improved quiet modem (narrowband OFDM, band-filtered receiver with interference rejection; default when Quiet transmission is on — the
-          original V5 modem remains selectable under Advanced engineering settings → Quiet modem).
+          original V5 modem remains selectable under Advanced engineering settings → Quiet modem), <strong>V7</strong> = V6 kept as the direct
+          transfer path with the Speed–Automatic–Reliability slider choosing its profile, an automatic receiver (quiet and audible signals without
+          choosing a mode) and optional quiet Nearby devices sessions (quiet discovery, connections, offers and delivery confirmation).
         </p>
         SHA-256 and CRC-32 verify integrity only: transmissions are not encrypted or authenticated, and anyone within earshot can
         receive them. Received files are offered for download only and are never opened automatically.

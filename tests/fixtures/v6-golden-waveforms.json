@@ -1,0 +1,135 @@
+{
+ "generatedFrom": "commit 02332c1 (V6 6.0.0), Q6Plan + renderQ6ToSamples, amplitude 0.35, tid 0x1234, default Q6_RENDER",
+ "cases": {
+  "q6-auto/48000/text50": {
+   "samples": 92192,
+   "bursts": 1,
+   "sha256": "3e19a6c14f34bf07cccc3be19650f6767527649388b79f63ce2a795893cb3e26"
+  },
+  "q6-auto/48000/random1k": {
+   "samples": 495584,
+   "bursts": 7,
+   "sha256": "ff58851dafc0f621ce745c3d9a8b31d2502b534e2428b527fcec283b4e7ac6f7"
+  },
+  "q6-auto/44100/text50": {
+   "samples": 84702,
+   "bursts": 1,
+   "sha256": "9e78d020de781be540bacd6866bc925a197cc58fea6f4687bf05b491ee37b4ea"
+  },
+  "q6-auto/44100/random1k": {
+   "samples": 455322,
+   "bursts": 7,
+   "sha256": "2aef566c432199c209a70e658185b4629dd92a417d7191fc07860097835a36b0"
+  },
+  "q6-robust/48000/text50": {
+   "samples": 92192,
+   "bursts": 1,
+   "sha256": "3e19a6c14f34bf07cccc3be19650f6767527649388b79f63ce2a795893cb3e26"
+  },
+  "q6-robust/48000/random1k": {
+   "samples": 870688,
+   "bursts": 9,
+   "sha256": "7834a250c36f83fcc9c923f42cebc908a6212fc27b5a174205fa149da4fb743e"
+  },
+  "q6-robust/44100/text50": {
+   "samples": 84702,
+   "bursts": 1,
+   "sha256": "9e78d020de781be540bacd6866bc925a197cc58fea6f4687bf05b491ee37b4ea"
+  },
+  "q6-robust/44100/random1k": {
+   "samples": 799950,
+   "bursts": 9,
+   "sha256": "9f24a540a94420070947dbc29384271f75ee23d368c07666a357e88d37d6b89b"
+  },
+  "q6-fast/48000/text50": {
+   "samples": 55072,
+   "bursts": 1,
+   "sha256": "1fb90199b959eddcead842b7c2d30ce2d2f57f9e6df8803372fc8c3d320ec236"
+  },
+  "q6-fast/48000/random1k": {
+   "samples": 347107,
+   "bursts": 7,
+   "sha256": "f5a2123fb84d8f58b10502fe46a041ef02760a21a50c36a5feee5f9c32d55dd8"
+  },
+  "q6-fast/44100/text50": {
+   "samples": 50598,
+   "bursts": 1,
+   "sha256": "6231f02effb106cc674b2f01243f8fdaf9055aa10d386f350d126b2b89236546"
+  },
+  "q6-fast/44100/random1k": {
+   "samples": 318906,
+   "bursts": 7,
+   "sha256": "30df5a331c57515ad74c838e6374543fe9e3cdb397d1392886598ceb237bbf5c"
+  },
+  "q6-standard/48000/text50": {
+   "samples": 55072,
+   "bursts": 1,
+   "sha256": "1fb90199b959eddcead842b7c2d30ce2d2f57f9e6df8803372fc8c3d320ec236"
+  },
+  "q6-standard/48000/random1k": {
+   "samples": 462306,
+   "bursts": 7,
+   "sha256": "096df478e5b9cc701b15bf60044cce22c60e7fca0e20077a5d29203882f6e485"
+  },
+  "q6-standard/44100/text50": {
+   "samples": 50598,
+   "bursts": 1,
+   "sha256": "6231f02effb106cc674b2f01243f8fdaf9055aa10d386f350d126b2b89236546"
+  },
+  "q6-standard/44100/random1k": {
+   "samples": 424746,
+   "bursts": 7,
+   "sha256": "cb7c3e8769478e8f8b7e9988d1ba52f420d17a9760155a8cbe4495c90bae3842"
+  },
+  "q6-high/48000/text50": {
+   "samples": 134432,
+   "bursts": 1,
+   "sha256": "50cfcb3ba6fc41bba57493e20f097e633330cdccb11fcf56693003b4abee5fbb"
+  },
+  "q6-high/48000/random1k": {
+   "samples": 744577,
+   "bursts": 8,
+   "sha256": "01dc33a80f2aa181539f7a9c6db59b1d90527aa7cca4a3a9d1e7ff7ba029dbcc"
+  },
+  "q6-high/44100/text50": {
+   "samples": 123510,
+   "bursts": 1,
+   "sha256": "fbd3486ac8d772bd4362ee01c60ceda987c19dbd4b7407abee2853b1a428eb06"
+  },
+  "q6-high/44100/random1k": {
+   "samples": 684084,
+   "bursts": 8,
+   "sha256": "62b2aef259895589ac2a6d459f4de295681c777bdac74b9f195272ae09fbaf09"
+  },
+  "q6-compat/48000/text50": {
+   "samples": 92192,
+   "bursts": 1,
+   "sha256": "ed075ed3b56436fd6617847d08aeda15a9ea877f7b01e5dd5bd0d5255e544aee"
+  },
+  "q6-compat/48000/random1k": {
+   "samples": 495584,
+   "bursts": 7,
+   "sha256": "a0e45bf84a1ac1b1fff0dd90b8f8df63897e032169b877a17eb90d767cd50fd3"
+  },
+  "q6-compat/44100/text50": {
+   "samples": 84702,
+   "bursts": 1,
+   "sha256": "4134cec4a7e633e3ca266ecaf10e1be698dcb698d6ea6bf670d14a80a138121b"
+  },
+  "q6-compat/44100/random1k": {
+   "samples": 455322,
+   "bursts": 7,
+   "sha256": "88f0028d87ebb2ad636cdcd632118863f2f10d89f10c4ca2a58fbb75e051b8a7"
+  },
+  "q6-ultra/48000/text50": {
+   "samples": 134432,
+   "bursts": 1,
+   "sha256": "9d6113612b45dba5c02e333ee4b1f738a97edd1946f8acd85223b630b19766fc"
+  },
+  "q6-ultra/48000/random1k": {
+   "samples": 744577,
+   "bursts": 8,
+   "sha256": "631bc454ff5ea120d98b55ea00b02d882cb48572649f454094afdf9e3bf30e0b"
+  }
+ }
+}

@@ -41,6 +41,9 @@ export type SessionInit =
       turnaroundMs: number;
       timing: 'v3.0' | 'v3.1' | 'v3.2';
       reuseSession: boolean;
+      /** V7: quiet session (all link messages and files in the quiet band, V6 modem). */
+      quiet?: boolean;
+      quietManualProfile?: string | null;
     };
 
 /** V4 link-layer commands from the UI. */
@@ -68,7 +71,7 @@ export type LinkCommand =
   | { cmd: 'announce' };
 
 export type ToWorker =
-  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean; spectrum?: SpectrumRequest; quiet6?: Q6Band[]; mfskPrefilterHz?: number | null; q6Threshold?: number; q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean } }
+  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean; spectrum?: SpectrumRequest; quiet6?: Q6Band[]; mfskPrefilterHz?: number | null; q6Threshold?: number; q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean }; audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number } }
   /** V5: clear the test-tone maxima collected so far. */
   | { type: 'spectrum-reset' }
   /** A MessagePort on which raw Float32Array sample blocks arrive (from the capture AudioWorklet). */

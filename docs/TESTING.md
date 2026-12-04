@@ -428,3 +428,32 @@ npm run bench:v6-diagnosis  # docs/v6-diagnosis.md (V5 failure analysis)
 
 Synthetic environmental sounds are in `tests/envNoise.ts`. Physical procedure: [V6.md](V6.md)
 §11. Physical V6 results: **none yet**.
+
+# V7 testing
+
+```bash
+npm test             # includes tests/v7.test.ts (17) and tests/v7ui.test.ts (3)
+npm run bench:v7     # docs/benchmark-v7-results.md (simulation)
+```
+
+`tests/v7.test.ts` covers:
+- **protected V6 path:** 26 golden waveforms (every V6 profile, 48/44.1 kHz, 50 B text and
+  1 KiB random) bit-identical to V6 6.0.0; V7 Direct Quiet default = V6 default (one FILE
+  burst, no extra frame, no extra air time); orchestration overhead ≤ 50 ms (measured
+  ≈ 0.003 ms) and < 50 µs per strategy decision;
+- **strategy:** preference → profile mapping, manual override, session evidence, never audible;
+- **automatic receiver:** identical V6 results to the V6 receiver (clean, speech, weak);
+  V1/V2/V5/V6 recognised and routed; audible decoders asleep in silence and during V6, woken
+  for V1 after 5 s of silence without losing the preamble; 60 s of six environmental sounds
+  decode nothing; pre-roll continuity across random block boundaries;
+- **quiet control:** CONTROL frame round trip and corruption/size rejection; QUIET_POLL/ACK
+  codec bounds; control bursts ≥ 60 dB below the band under 16 kHz and decoded as CONTROL;
+- **quiet sessions** (two simulated devices, rendered audio): discovery → connection →
+  offer → two files confirmed, every transmission quiet, session reuse without discovery or
+  connection; recovery of a lost chunk by POLL/ACK selective repeat; declined connection;
+- **larger file:** 10 KiB through the automatic receiver.
+
+`tests/v7ui.test.ts` server-renders the App with default settings (Quiet on, slider on the
+quiet sender, automatic receiver, quiet Nearby mode).
+
+Physical procedure: [V7.md](V7.md) §10. Physical V7 results: **none yet**.

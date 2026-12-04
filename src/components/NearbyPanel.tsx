@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { checkEnvironment } from '../audio/environment';
 import { MicReceiver, type ReceivedFile, type SessionCallbacks } from '../audio/receiverSession';
 import { PROFILES } from '../modem/profiles';
+import { Q6_BANDS } from '../modem/quiet6/params';
 import type { LinkSnapshot, QueueItem } from '../protocol/link/node';
 import { DEFAULT_DEVICE_NAME, sanitizeName } from '../protocol/link/identity';
-import { maxFileSize, type AppSettings } from '../settings';
+import { maxFileSize, quietAmplitude, type AppSettings } from '../settings';
 import type { LinkCommand } from '../workers/messages';
 import { formatBytes } from '../utils/bytes';
 import { APP_VERSION_LABEL } from '../version';
@@ -75,6 +76,8 @@ export function NearbyPanel({ settings, onSettings, onBusy }: { settings: AppSet
 
   const cmd = useCallback((c: LinkCommand) => micRef.current?.linkCommand(c), []);
   const v4 = settings.v4;
+  /** V7: quiet connected mode follows the Quiet transmission toggle (V6 modem). */
+  const quiet = settings.v5.enabled && settings.v6.modem === 'v6';
   const name = sanitizeName(v4.deviceName || DEFAULT_DEVICE_NAME);
 
   /** Open the microphone and start the link layer (must run inside a user gesture). */
@@ -84,13 +87,16 @@ export function NearbyPanel({ settings, onSettings, onBusy }: { settings: AppSet
     try {
       const limit = maxFileSize(settings);
       await micRef.current!.start(
-        { profiles: PROFILES, maxFileSize: limit, detectionThreshold: settings.detectionThreshold },
+        // V7 quiet sessions listen only in the quiet band (V6 receiver); audible sessions as V4.
+        quiet ? { profiles: [], quiet6: Q6_BANDS, maxFileSize: limit, detectionThreshold: settings.detectionThreshold } : { profiles: PROFILES, maxFileSize: limit, detectionThreshold: settings.detectionThreshold },
         {
           role: 'link',
           name,
           discoverable,
           maxFileSize: limit,
-          amplitude: settings.amplitude,
+          amplitude: quiet ? quietAmplitude(settings) : settings.amplitude,
+          quiet,
+          quietManualProfile: settings.v7.manualProfile ? settings.v6.profile : null,
           preference: settings.v3.preference,
           compression: settings.compression,
           turnaroundMs: settings.v3.turnaroundMs,
@@ -189,6 +195,14 @@ export function NearbyPanel({ settings, onSettings, onBusy }: { settings: AppSet
       <h2>
         Nearby devices <span className="muted small">V4 · optional — direct Send/Receive work without it</span>
       </h2>
+      <p className="small">
+        {quiet ? (
+          <>Mode: <strong>quiet</strong> — discovery, connection, offers, confirmations and files all use the V6 quiet band (18.5–20 kHz); nothing audible is played. Both devices need Quiet transmission on.</>
+        ) : (
+          <>Mode: <strong>audible</strong> (V4 control band and V3 transfers). Turn Quiet transmission on for a quiet session.</>
+        )}
+        {online ? ' Go offline to change the mode.' : ''}
+      </p>
       {env.problems.map((p) => (
         <Notice kind="error" key={p}>
           {p}

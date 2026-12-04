@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { checkEnvironment } from '../audio/environment';
 import { MicReceiver, type MicInfo, type ReceivedFile, type SessionCallbacks } from '../audio/receiverSession';
 import { PROFILES } from '../modem/profiles';
+import { Q6_BANDS } from '../modem/quiet6/params';
 import type { ReceiverSessionSnapshot } from '../protocol/session/receiverSession';
 import { maxFileSize, type AppSettings } from '../settings';
 import type { EngineSnapshot, LogEntry } from '../transfer/engine';
@@ -66,7 +67,9 @@ export function V3ReceivePanel({ settings, onBusy }: { settings: AppSettings; on
     try {
       const limit = maxFileSize(settings);
       const info = await micRef.current!.start(
-        { profiles: PROFILES, maxFileSize: limit, detectionThreshold: settings.detectionThreshold },
+        // V7: the audible receiver also decodes V6 quiet transfers (cheap: 3 kHz baseband), so
+        // a receiver with Quiet transmission off still receives a quiet sender.
+        { profiles: PROFILES, maxFileSize: limit, detectionThreshold: settings.detectionThreshold, quiet6: Q6_BANDS },
         { role: 'receiver', maxFileSize: limit, amplitude: settings.amplitude, turnaroundMs: settings.v3.turnaroundMs, timing: settings.v3.timing },
       );
       setMic(info);

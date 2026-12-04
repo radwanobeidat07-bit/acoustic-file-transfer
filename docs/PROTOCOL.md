@@ -369,3 +369,42 @@ Frames are `[type<<4 | version 1] … [CRC-32]`:
 
 The receiver maps V6 frames onto V1 frames, with transfer id `0x5160_0000 | tid`, and reuses
 the V1 receiver, including mandatory SHA-256 verification. Details: [V6.md](V6.md) §3.
+
+# Version 7 additions (quiet control channel, quiet sessions)
+
+V7 adds no frame to direct transfers: a direct quiet transfer is the unchanged V6 burst
+sequence (FILE, or META · DATA… · META), bit-identical to V6 6.0.0 for the same input
+(`tests/fixtures/v6-golden-waveforms.json`).
+
+**V6 frame type 4 — CONTROL** (connected workflow only). One burst per message, 18.5–20 kHz,
+DBPSK rate ½, preceded by an 80 ms in-band wake-up pilot and followed by 25 ms of silence:
+
+```
+[0x41] transferId u32 · seq u32 · payload (2–512 bytes) · CRC-32
+```
+
+The payload is an ordinary CONTROL payload — in practice a V4 link message (first byte 4).
+V6 receivers reject type 4 as an unknown frame type; V7 receivers route it exactly like a
+CONTROL frame from the audible control band (origin `q6`).
+
+**Link messages 40/41** (V4 link version 4, after the 6-byte common prefix):
+
+| Type | Name | Fields |
+|---|---|---|
+| 40 | QUIET_POLL | to u32 · sessionId u32 · transferId u32 · round u8 (1–255) |
+| 41 | QUIET_ACK | to u32 · sessionId u32 · transferId u32 · round u8 · status u8 · n u8 (≤ 12) · n × (start u16, count u16) |
+
+QUIET_ACK status: 0 verified (SHA-256 matched) · 1 missing (ranges listed) · 2 no metadata ·
+3 verification failed · 4 not accepted. Round 0 is reserved for the receiver's unsolicited
+"verified" confirmation sent right after verification; the sender accepts round 0 only with
+status 0. Everything is validated on decode (bounded range count, non-empty ranges, known
+status, no trailing bytes).
+
+Quiet session exchange per file (after OFFER / OFFER_REPLY as in V4):
+
+```
+sender    V6 data bursts (unchanged V6 frames, transfer id 0x5160xxxx)
+receiver                       … SHA-256 verified → QUIET_ACK(round 0, verified)
+sender    (no ACK within the confirm window) QUIET_POLL(r) → QUIET_ACK(r, missing ranges)
+sender    missing packets only → QUIET_POLL(r+1) …   (≤ 8 rounds, ≤ 3 POLLs per round)
+```

@@ -46,6 +46,8 @@ export interface DecoderConfig {
   mfskPrefilterHz?: number | null;
   q6Threshold?: number;
   q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean };
+  /** V7 automatic receiver: activity gate for the audible decoders. */
+  audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number };
 }
 
 function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Float32Array) => void): Worker {

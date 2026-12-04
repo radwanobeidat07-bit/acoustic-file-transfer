@@ -38,6 +38,9 @@ import { ControlType, decodeControl, intersectCaps, type Capabilities, type Chan
 import { reportFromBurst, V3_PROFILE } from '../session/links';
 import { ReceiverSession, type ReceiverSessionSnapshot } from '../session/receiverSession';
 import { SenderSession, type SenderStats, type Timing } from '../session/senderSession';
+import { Q6Plan } from '../../modem/quiet6/plan';
+import { chooseQuietProfile, type SessionEvidence } from '../../v7/strategy';
+import { QuietFileSender, quietAckFor, type QuietSenderSnapshot } from './quietTransfer';
 import { cryptoRandom, randomDeviceId, randomU16, sanitizeName, shortId } from './identity';
 import {
   addressee,
@@ -53,6 +56,7 @@ import {
   MAX_OFFER_FILES,
   OfferStatus,
   PeerState,
+  QuietAckStatus,
   type AvailabilityValue,
   type LinkEnvelope,
   type LinkMessage,
@@ -154,6 +158,14 @@ export interface LinkNodeOptions {
   random?: () => number;
   wallClock?: () => number;
   onUpdate?: () => void;
+  /**
+   * V7 quiet sessions: every link message travels as a quiet V6 control burst and files
+   * are sent with the V6 quiet modem (QUIET_POLL / QUIET_ACK feedback after the data)
+   * instead of V3 sessions. Nothing audible is ever emitted.
+   */
+  quiet?: boolean;
+  /** Quiet sessions: manual V6 profile key (null = the preference/strategy decides). */
+  quietManualProfile?: string | null;
 }
 
 // ------------------------------------------------------------------ data model
@@ -180,6 +192,8 @@ export interface SessionContext {
   /** Request → accept round trip minus air time (ms, measured by the initiator). */
   turnaroundEstimateMs: number | null;
   stats: { filesOut: number; filesIn: number; cacheHits: number; cacheInvalidations: number; reconnects: number; reconnectFailures: number };
+  /** Quiet sessions: evidence from the previous outgoing file (drives the V7 strategy). */
+  quietEvidence: SessionEvidence | null;
 }
 
 export type QueueState = 'preparing' | 'pending' | 'offered' | 'accepted' | 'sending' | 'interrupted' | 'complete' | 'failed' | 'declined' | 'cancelled' | 'skipped';
@@ -287,7 +301,11 @@ export interface LinkSnapshot {
   queue: QueueItem[];
   incoming: IncomingItem[];
   channel: 'free' | 'out' | 'in';
+  /** V7: this node runs a quiet session (all control and data in the quiet band). */
+  quiet: boolean;
   active: SenderStats | null;
+  /** V7 quiet session: the file being sent. */
+  quietActive: QuietSenderSnapshot | null;
   receiver: ReceiverSessionSnapshot | null;
   metrics: LinkMetrics;
   scheduler: ChannelScheduler['stats'];
@@ -350,6 +368,8 @@ interface OfferIn {
 }
 
 const HEX = (n: number) => shortId(n);
+/** Quiet sessions: allowance for the trailing META burst after the last DATA packet (ms). */
+const QUIET_TAIL_MS = 700;
 const linkOfOrigin = (o: FrameOrigin): ControlLink => (o.kind === 'ofdm' ? 'ofdm' : o.profileId === 1 ? 'mfsk-robust' : 'mfsk');
 
 export class LinkNode {
@@ -383,7 +403,9 @@ export class LinkNode {
   private respondedRecentlyAt = -Infinity;
   // transfers
   private queue: QueueItem[] = [];
-  private plans = new Map<number, TransmissionPlan>();
+  private plans = new Map<number, TransmissionPlan | Q6Plan>();
+  private quietSender: QuietFileSender | null = null;
+  private quietBytes = new Map<number, { name: string; mime: string; bytes: Uint8Array }>();
   private nextQid = 1;
   private offerOut: OfferOut | null = null;
   private offerIn: OfferIn | null = null;
@@ -436,7 +458,7 @@ export class LinkNode {
     this.scheduler = new ChannelScheduler(this.io, 8);
     // Outside a session nothing is reassembled: data frames from strangers are ignored.
     o.host.setTransferFilter((id) => this.allowedIncoming.has(id));
-    o.host.setMfskEnabled(true);
+    o.host.setMfskEnabled(!o.quiet);
   }
 
   // ================================================================== public API
@@ -572,6 +594,7 @@ export class LinkNode {
     }
     this.go('disconnecting');
     if (this.activeSender && !['complete', 'failed', 'cancelled'].includes(this.activeSender.state)) this.activeSender.cancel();
+    this.quietSender?.cancel();
     this.sendLink({ type: LinkType.Disconnect, to: s.peerId, sessionId: s.id, nonce: randomU16(this.rnd) }, s.id, s.robustControl ? 'mfsk' : 'ofdm', 'control');
     this.note('Disconnected');
     this.endSession('disconnected', null);
@@ -613,15 +636,27 @@ export class LinkNode {
         continue;
       }
       try {
-        const plan = await TransmissionPlan.create(
-          { name: f.name, mime: f.mime, bytes: f.bytes },
-          { profile: V3_PROFILE, packetSize: V3_PROFILE.packetSize, metaInterval: 1 << 30, maxFileSize: this.o.maxFileSize, compression: this.o.compression ?? 'auto' },
-        );
-        this.plans.set(qid, plan);
-        item.transferId = plan.transferId;
-        item.sha256 = toHex(plan.meta.sha256);
-        item.packetCount = plan.meta.packetCount;
-        item.payloadBytes = plan.meta.fileSize;
+        if (this.o.quiet) {
+          const d = chooseQuietProfile({ size: f.bytes.length, preference: this.preference, manualProfile: this.o.quietManualProfile ?? null, session: this.session?.quietEvidence ?? null });
+          const plan = await Q6Plan.create({ name: f.name, mime: f.mime, bytes: f.bytes }, { profile: d.profile, maxFileSize: this.o.maxFileSize, compression: this.o.compression ?? 'auto', tid: 1 + Math.floor(this.rnd() * 0xfffe) });
+          this.plans.set(qid, plan);
+          this.quietBytes.set(qid, f);
+          item.transferId = (0x51600000 | plan.info.tid) >>> 0;
+          item.sha256 = toHex(plan.info.sha256);
+          item.packetCount = plan.packetCount;
+          item.payloadBytes = plan.info.payloadSize;
+          item.strategy = d.profile.name;
+        } else {
+          const plan = await TransmissionPlan.create(
+            { name: f.name, mime: f.mime, bytes: f.bytes },
+            { profile: V3_PROFILE, packetSize: V3_PROFILE.packetSize, metaInterval: 1 << 30, maxFileSize: this.o.maxFileSize, compression: this.o.compression ?? 'auto' },
+          );
+          this.plans.set(qid, plan);
+          item.transferId = plan.transferId;
+          item.sha256 = toHex(plan.meta.sha256);
+          item.packetCount = plan.meta.packetCount;
+          item.payloadBytes = plan.meta.fileSize;
+        }
         if (item.state === 'preparing') {
           item.state = 'pending';
           item.detail = 'Waiting to be offered';
@@ -643,6 +678,7 @@ export class LinkNode {
     if (it.state === 'pending' || it.state === 'preparing' || it.state === 'failed' || it.state === 'declined' || it.state === 'cancelled' || it.state === 'complete' || it.state === 'skipped') {
       this.queue = this.queue.filter((q) => q.qid !== qid);
       this.plans.delete(qid);
+      this.quietBytes.delete(qid);
     } else if (it.state === 'accepted' || it.state === 'offered') {
       it.state = 'skipped';
       it.detail = 'Removed from the batch';
@@ -652,6 +688,10 @@ export class LinkNode {
 
   /** Cancel the file being sent (the queue continues with the next one). */
   cancelActive(): void {
+    if (this.quietSender) {
+      this.quietSender.cancel();
+      return;
+    }
     if (this.activeSender && !['complete', 'failed', 'cancelled'].includes(this.activeSender.state)) this.activeSender.cancel();
     this.onSenderUpdate();
   }
@@ -756,10 +796,12 @@ export class LinkNode {
     return true;
   }
 
-  handleSync(link: 'ofdm' | 'mfsk'): void {
+  handleSync(link: 'ofdm' | 'mfsk' | 'q6'): void {
+    // A quiet node only counts quiet preambles (and vice versa) as channel activity.
+    if ((link === 'q6') !== !!this.o.quiet) return;
     this.lastSyncAt = this.io.now();
     if (this.scan?.inWindow) this.scan.syncsInWindow++;
-    this.activeSender?.handleSync(link);
+    if (link !== 'q6') this.activeSender?.handleSync(link);
   }
 
   handleBurst(info: Parameters<ReceiverSession['handleBurst']>[0], transferIds: number[]): void {
@@ -778,6 +820,16 @@ export class LinkNode {
       it.packetCount = info?.meta?.packetCount ?? it.packetCount;
       this.touchBatch();
     } else if (e.kind === 'verified') {
+      // Quiet session: confirm at once (round 0) — the sender then needs no POLL. Wait for
+      // the sender's trailing META burst of a multi-packet pass to end first.
+      if (this.o.quiet && this.session && it.state !== 'verified') {
+        const s = this.session;
+        const peer = s.peerId;
+        const tail = e.meta.packetCount > 1 ? QUIET_TAIL_MS : 0;
+        this.io.setTimer(tail, () => {
+          if (this.session === s) this.reply({ type: LinkType.QuietAck, to: peer, sessionId: s.id, transferId: it.transferId, round: 0, status: QuietAckStatus.Verified, ranges: [] }, s.id, 'q6', 'transfer');
+        });
+      }
       it.state = 'verified';
       it.sha256 = toHex(e.meta.sha256);
       it.received = it.packetCount = e.meta.packetCount;
@@ -793,6 +845,7 @@ export class LinkNode {
 
   /** Whether MFSK detectors are needed (they cost CPU; the receiver side always needs them). */
   get listensForMfsk(): boolean {
+    if (this.o.quiet) return false;
     if (this.activeSender && this.channel === 'out') return this.activeSender.listensForMfsk || !!this.reconnect;
     return true;
   }
@@ -848,6 +901,12 @@ export class LinkNode {
       case LinkType.BatchDone:
         if (this.validSession(from, m.sessionId) && this.offerIn?.offerId === m.offerId) this.finishIncomingBatch('sender finished the batch');
         break;
+      case LinkType.QuietPoll:
+        this.onQuietPoll(from, m);
+        break;
+      case LinkType.QuietAck:
+        if (this.validSession(from, m.sessionId) && this.quietSender && this.quietSender.transferId === m.transferId >>> 0) this.quietSender.handleAck(m.status, m.ranges, m.round);
+        break;
     }
     void frame;
   }
@@ -874,7 +933,7 @@ export class LinkNode {
   // ================================================================== discovery
   private slotMs(): number {
     // A response with the longest name, plus guard for decode latency and device latency jitter.
-    return Math.ceil((controlAirtimeMs('ofdm', 6 + 7 + 1 + 24) + 250) / 10) * 10;
+    return Math.ceil((controlAirtimeMs(this.cl('ofdm'), 6 + 7 + 1 + 24) + 250) / 10) * 10;
   }
 
   private async scanRound(): Promise<void> {
@@ -1196,12 +1255,14 @@ export class LinkNode {
       robustControl: p.robust,
       turnaroundEstimateMs: null,
       stats: { filesOut: 0, filesIn: 0, cacheHits: 0, cacheInvalidations: 0, reconnects: 0, reconnectFailures: 0 },
+      quietEvidence: null,
     };
     this.filesSentInSession = 0;
     this.registry.setConnection(p.peerId, 'connected');
     this.registry.touch(p.peerId, now);
     // One V3 receiver for the whole session, answering only transfers our user accepted.
-    this.rxSession = new ReceiverSession({
+    // (Quiet sessions answer QUIET_POLL instead: no V3 receiver, nothing audible.)
+    if (!this.o.quiet) this.rxSession = new ReceiverSession({
       io: this.scheduler.ioFor('transfer', 'V3 reply'),
       receiver: this.o.host.receiver,
       caps: p.caps,
@@ -1234,6 +1295,8 @@ export class LinkNode {
     if (s) this.registry.setConnection(s.peerId, 'none');
     this.activeSender?.dispose();
     this.activeSender = null;
+    this.quietSender?.dispose();
+    this.quietSender = null;
     this.activeQid = null;
     for (const q of this.queue) if (['offered', 'accepted', 'sending', 'interrupted'].includes(q.state)) {
       q.state = q.state === 'sending' || q.state === 'interrupted' ? 'interrupted' : 'pending';
@@ -1287,6 +1350,10 @@ export class LinkNode {
       this.go('transferring');
       this.note('Session recovered — resuming the interrupted file');
       this.activeSender.resume();
+    } else if (this.quietSender && this.quietSender.state === 'interrupted') {
+      this.go('transferring');
+      this.note('Session recovered — asking the receiver what is still missing');
+      this.quietSender.resume();
     } else {
       this.go('connected');
       this.note('Session check: the other device is listening');
@@ -1336,8 +1403,8 @@ export class LinkNode {
   }
 
   private replyWaitMs(link: ControlLink): number {
-    const extra = this.session?.turnaroundEstimateMs != null ? Math.max(0, this.session.turnaroundEstimateMs - this.t.turnaroundMs - controlAirtimeMs('ofdm', 40)) : 0;
-    return this.t.turnaroundMs + controlAirtimeMs(link, 40) + 1000 + Math.min(2000, extra);
+    const extra = this.session?.turnaroundEstimateMs != null ? Math.max(0, this.session.turnaroundEstimateMs - this.t.turnaroundMs - controlAirtimeMs(this.cl('ofdm'), 40)) : 0;
+    return this.t.turnaroundMs + controlAirtimeMs(this.cl(link), 40) + 1000 + Math.min(2000, extra);
   }
 
   private invalidateCache(why: string): void {
@@ -1558,6 +1625,7 @@ export class LinkNode {
       this.offerOut = null;
       this.channel = 'free';
       this.activeSender = null;
+      this.quietSender = null;
       this.activeQid = null;
       this.ev('batch-done');
       if (this.state === 'transferring') this.go('connected');
@@ -1565,7 +1633,11 @@ export class LinkNode {
       this.pumpQueue();
       return;
     }
-    const plan = this.plans.get(it.qid)!;
+    if (this.o.quiet) {
+      void this.nextQuietFile(it, s);
+      return;
+    }
+    const plan = this.plans.get(it.qid)! as TransmissionPlan;
     const valid = this.o.reuseSession !== false && this.cacheValid();
     const cache = this.o.reuseSession === false ? null : valid ? s.outCache : s.outCache && !s.outCache.params ? s.outCache : null;
     it.state = 'sending';
@@ -1700,6 +1772,106 @@ export class LinkNode {
     this.pumpQueue();
   }
 
+  // ================================================================== V7 quiet transfers
+  /** Effective control link: a quiet node sends every link message as a quiet V6 burst. */
+  private cl(link: ControlLink): ControlLink {
+    return this.o.quiet ? 'q6' : link;
+  }
+
+  /** Send one accepted file with the V6 quiet modem, then QUIET_POLL for confirmation. */
+  private async nextQuietFile(it: QueueItem, s: SessionContext): Promise<void> {
+    let plan = this.plans.get(it.qid) as Q6Plan;
+    // The strategy may choose differently now that earlier files of the session are known.
+    const d = chooseQuietProfile({ size: it.size, preference: this.preference, manualProfile: this.o.quietManualProfile ?? null, session: this.o.reuseSession === false ? null : s.quietEvidence });
+    const src = this.quietBytes.get(it.qid);
+    if (src && d.profile.key !== plan.profile.key) {
+      plan = await Q6Plan.create(src, { profile: d.profile, maxFileSize: this.o.maxFileSize, compression: this.o.compression ?? 'auto', tid: plan.info.tid });
+      this.plans.set(it.qid, plan);
+      it.packetCount = plan.packetCount;
+    }
+    if (this.session !== s || !this.offerOut) return;
+    it.state = 'sending';
+    it.detail = 'Sending…';
+    it.strategy = d.profile.name;
+    it.startedAt = this.io.now();
+    it.firstInSession = this.filesSentInSession === 0;
+    this.filesSentInSession++;
+    this.activeQid = it.qid;
+    if (!it.firstInSession && this.o.reuseSession !== false) {
+      this.metrics.sessionReuseEvents++;
+      this.ev('session-reuse', `no discovery/connection/handshake for “${it.name}” (${d.reason})`);
+    }
+    const ackAir = controlAirtimeMs('q6', 6 + 4 + 4 + 4 + 3 + 4 * 12);
+    const sender: QuietFileSender = new QuietFileSender({
+      io: this.scheduler.ioFor('transfer', `file ${it.name}`),
+      plan,
+      amplitude: this.amplitude,
+      reason: d.reason,
+      ackWaitMs: this.t.turnaroundMs + ackAir + 1500 + Math.min(2000, s.turnaroundEstimateMs ?? 0),
+      confirmWindowMs: this.t.turnaroundMs + (plan.single ? 0 : QUIET_TAIL_MS) + controlAirtimeMs('q6', 6 + 4 + 4 + 4 + 3) + 600,
+      sendPoll: (round) => this.sendLink({ type: LinkType.QuietPoll, to: s.peerId, sessionId: s.id, transferId: it.transferId, round }, s.id, 'q6', 'transfer'),
+      onUpdate: () => this.onQuietUpdate(sender),
+    });
+    this.quietSender = sender;
+    sender.start();
+    this.update();
+  }
+
+  private onQuietUpdate(snd: QuietFileSender): void {
+    if (snd !== this.quietSender) return;
+    const it = this.queue.find((q) => q.qid === this.activeQid);
+    if (!it) return;
+    const st = snd.snapshot();
+    it.acked = st.acked;
+    it.ackedBytes = st.ackedBytes;
+    it.detail = st.statusText;
+    if (st.state === 'complete' || st.state === 'failed' || st.state === 'cancelled') {
+      if (it.state !== 'sending' && it.state !== 'interrupted') return;
+      it.state = st.state;
+      it.finishedAt = this.io.now();
+      it.confirmedMs = st.timing.confirmedMs;
+      it.setupMs = 0;
+      const s = this.session;
+      if (s) {
+        if (st.state === 'complete') {
+          s.stats.filesOut++;
+          s.lastHeardAt = this.io.now();
+        }
+        s.quietEvidence = { lastLossRate: st.packetCount ? st.resentPackets / st.packetCount : 0, lastFailed: st.state === 'failed' };
+      }
+      this.ev(st.state === 'complete' ? 'file-confirmed' : `file-${st.state}`, `${it.name}${it.confirmedMs != null ? ` in ${(it.confirmedMs / 1000).toFixed(2)} s` : ''} (V6 quiet, ${st.round} round(s), ${st.resentPackets} packet(s) repeated)`);
+      this.quietSender = null;
+      this.activeQid = null;
+      this.io.setTimer(150, () => this.nextFile());
+      this.update();
+      return;
+    }
+    if (st.state === 'interrupted' && it.state === 'sending') {
+      it.state = 'interrupted';
+      if (this.session) this.session.quietEvidence = { lastLossRate: 1, lastFailed: true };
+      this.note('No confirmation — checking whether the other device is still there');
+      this.go('interrupted');
+      this.startReconnect(true);
+    } else if (st.state !== 'interrupted' && it.state === 'interrupted') {
+      it.state = 'sending';
+    }
+    this.update();
+  }
+
+  /** Receiver: answer a QUIET_POLL once pending SHA-256 checks have finished. */
+  private onQuietPoll(from: number, m: Extract<LinkMessage, { type: 40 }>): void {
+    if (!this.o.quiet || !this.validSession(from, m.sessionId)) return;
+    const s = this.session!;
+    const id = m.transferId >>> 0;
+    this.touchBatch();
+    void this.o.host.receiver.idle().then(() => {
+      if (this.session !== s) return;
+      const a = this.allowedIncoming.has(id) ? quietAckFor(this.o.host.receiver, id) : { status: QuietAckStatus.NotAccepted, ranges: [] };
+      this.reply({ type: LinkType.QuietAck, to: from, sessionId: s.id, transferId: id, round: m.round, status: a.status, ranges: a.ranges }, s.id, 'q6', 'transfer');
+      if (a.status === QuietAckStatus.Verified) this.maybeFinishIncomingBatch();
+    });
+  }
+
   // ================================================================== transmission
   /** Render and queue a link message; resolves with its air time (ms) once played (0 if dropped). */
   private async sendLink(msg: LinkMessage, transferId: number, link: ControlLink, priority: TxPriority): Promise<number> {
@@ -1707,6 +1879,7 @@ export class LinkNode {
     const seq = ++this.seq & 0xffffffff;
     this.sentKeys.set(`${transferId >>> 0}:${seq}`, this.io.now());
     if (this.sentKeys.size > 256) this.sentKeys.delete(this.sentKeys.keys().next().value!);
+    link = this.cl(link);
     const samples = renderControlPayload(link, transferId >>> 0, seq, payload, this.amplitude);
     const air = (samples.length / 48000) * 1000;
     const name = LINK_TYPE_NAMES[msg.type];
@@ -1829,7 +2002,9 @@ export class LinkNode {
         return { ...x, received: info?.received ?? x.received, packetCount: info?.meta?.packetCount ?? x.packetCount };
       }),
       channel: this.channel,
+      quiet: !!this.o.quiet,
       active: this.activeSender?.snapshot() ?? null,
+      quietActive: this.quietSender?.snapshot() ?? null,
       receiver: this.rxSession?.snapshot() ?? null,
       metrics: { ...this.metrics },
       scheduler: { ...this.scheduler.stats, airMs: { ...this.scheduler.stats.airMs } },
