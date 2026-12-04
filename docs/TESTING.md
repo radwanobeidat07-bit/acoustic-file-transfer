@@ -495,7 +495,7 @@ Physical procedure: [V7.1.md](V7.1.md) §9. Physical V7.1 results: **none yet**.
 # V7.2 testing
 
 ```bash
-npm test                          # includes tests/v72.test.ts (28) — 405 tests in total
+npm test                          # includes tests/v72.test.ts (28)
 npm run bench:v72                 # docs/benchmark-v72-results.md (simulation; several hours in one process)
 SECTION=d1 npm run bench:v72      # one section; sections: d1 b1 c d2-512 d2-1024 d2-1444 d2-2048 d2-5120 e f
 SECTION=merge npm run bench:v72   # assemble docs/bench-v72/*.md into the results document
@@ -556,3 +556,31 @@ Both are covered one-way by the V6 tests (`tests/v6.test.ts`). The repair bursts
 unchanged V6 demodulator.
 
 Physical procedure: [V7.2.md](V7.2.md) §8. Physical V7.2 results: **none yet**.
+
+# V8 testing
+
+## Automated (V8 additions)
+
+```
+npm test                       # includes tests/v8audio.test.ts (14) and tests/v8security.test.ts (21) — 440 tests in total
+SECTION=baseline npm run bench:v8   # also: long, ablation, security, merge
+```
+
+- `tests/v8audio.test.ts` (14) — **mocked browser APIs, not iPhone tests.** A fake
+  `navigator.audioSession` and a `getUserMedia` that enforce WebKit's rule (capture is refused
+  with InvalidStateError while the session type is `playback`/`ambient`/`transient`…):
+  reproduces the V7.2 failure; the manager selects play-and-record before capture and never
+  downgrades it while capture is held; send/receive/send sequences; no Audio Session API =
+  no-op; rejected/ignored assignments; a single fallback to `auto`; statechange forwarding;
+  the constraint ladder (raw mono → raw → browser defaults), no retry after a permission
+  denial, one retry when the device is busy, cancellation; error classification (never
+  "move closer" for a microphone failure); the copyable diagnostics text; platform detection.
+- `tests/v8security.test.ts` (21) — see [SECURITY.md](SECURITY.md) §7 (RFC 9382 and RFC 9180
+  vectors, tampering, replay, impersonation, pairing over rendered quiet audio, an encrypted
+  transfer with lost packets and authenticated repair).
+- Browser check (Chrome on Windows, dev server, no audio): the Secure devices tab, the
+  encryption selector, sealing a file and opening it with the IndexedDB replay memory (a
+  replayed envelope is rejected) were exercised in a real page. **This is not an iPhone test.**
+
+Physical procedures (iPhone microphone, pairing, encrypted transfer): [V8.md](V8.md) §9.
+Physical V8 results: **none yet**.

@@ -1,4 +1,28 @@
-# Acoustic File Transfer — V7.2
+# Acoustic File Transfer — V8
+
+> **V8** fixes microphone start on iPhone, makes results unmistakable, and adds optional
+> encryption between paired devices.
+> - **iPhone:** "Could not start the microphone: AudioSession category is not compatible with
+>   audio capture" was caused by the app itself. It set the iOS audio session to playback-only,
+>   and from V7.1 on the receiver created its reply speaker before asking for the microphone.
+>   One audio-session manager now selects *play-and-record* before any capture. Microphone
+>   errors are explained in plain words, interruptions offer **Resume listening**, and a
+>   copyable microphone report is provided.
+> - **Results:** a persistent **File received successfully** card (size, time, rate, SHA-256
+>   verified, security status, Download, Save/share on iPhone) and a list of the files
+>   received. Sender states never claim delivery from the end of playback.
+> - **Encryption (optional):** pair two devices once by typing a 6-digit code (SPAKE2, over
+>   quiet sound; the code is never transmitted). Then choose **Encrypt for <device>**: HPKE
+>   per file, no handshake, authenticated "delivered" confirmations, replay protection.
+>   Costs 123 B plus the name length per file (≈ +1.1 s for 1 KiB with Speed).
+>   Unencrypted transfers are unchanged and labelled "not encrypted".
+>
+> Simulated: the V7.2 baseline from 50 B to 1 MiB; long transfers verified at 44.1 kHz and with
+> clock drift; an encrypted 1.41 KiB transfer with lost packets is repaired and decrypted.
+> **No physical V8 test has been made**, on iPhone or otherwise; the iPhone fix is confirmed
+> in code and against a mocked WebKit rule only. Details: [docs/V8.md](docs/V8.md),
+> [docs/SECURITY.md](docs/SECURITY.md).
+
 
 > **V7.2** makes Speed-mode repair converge instead of stalling. The physical V7.1 report
 > (laptop → phone, ≈ 1.41 KiB, Speed) ended with five "need 2" requests and no progress. The
@@ -252,6 +276,8 @@ transfers. Compression gains are reported separately and never counted as modem 
 
 ## Documentation
 
+- [docs/V8.md](docs/V8.md) — V8 iPhone microphone diagnosis and fix, receiver/sender states, performance baseline and ablation, engineering report, physical procedures ([benchmark](docs/benchmark-v8-results.md))
+- [docs/SECURITY.md](docs/SECURITY.md) — V8 threat model, pairing (SPAKE2), encrypted envelope (HPKE), authenticated repair, storage, limitations
 - [docs/V7.2.md](docs/V7.2.md) — V7.2 diagnosis of Speed-mode failures, adaptive repair, answer channel, diagnostics, results, engineering report, physical procedure ([benchmark](docs/benchmark-v72-results.md))
 - [docs/V7.1.md](docs/V7.1.md) — V7.1 diagnosis of multi-packet failures, recovery packets, repair on request, preferences, results, limitations, physical procedure ([diagnosis](docs/v71-diagnosis.md), [benchmark](docs/benchmark-v71-results.md))
 - [docs/V7.md](docs/V7.md) — V7 integration: protected V6 direct path, strategy controller, automatic receiver, quiet Nearby sessions, results, limitations, physical procedure
@@ -282,5 +308,9 @@ transfers. Compression gains are reported separately and never counted as modem 
 - iOS before 17 mutes Web Audio when the silent switch is on; keep the screen on.
 - V4 sessions are logical, not authenticated: names, device ids and session ids can be
   imitated by anyone in earshot; consent prompts are the safeguard, not proof of identity.
-- No encryption or authentication: anyone in earshot can receive; frames can be forged.
-  SHA-256 protects against channel errors, not attackers.
+- Unencrypted transfers (the default, and every transfer between unpaired devices): anyone
+  in earshot can receive; frames and confirmations can be forged. SHA-256 protects against
+  channel errors, not attackers. Encrypted transfers (V8, paired devices, quiet direct
+  transfers only) hide contents, name and type but not size, timing or which devices talk;
+  no independent audit; no forward secrecy against later theft of the recipient's key.
+- V8's iPhone microphone fix has not been tested on a physical iPhone.

@@ -24,6 +24,9 @@ export function App() {
 
   useEffect(() => saveSettings(settings), [settings]);
   useEffect(() => {
+    document.title = `Acoustic File Transfer ${APP_GENERATION}`;
+  }, []);
+  useEffect(() => {
     history.replaceState(null, '', `#${mode}`);
   }, [mode]);
   useEffect(() => {
@@ -77,7 +80,7 @@ export function App() {
           </button>
         ))}
       </nav>
-      <QuietToggle settings={settings} onSettings={setSettings} disabled={busy} />
+      {mode !== 'secure' && <QuietToggle settings={settings} onSettings={setSettings} disabled={busy} />}
       {mode === 'secure' ? (
         <SecurePanel settings={settings} onBusy={onBusy} />
       ) : mode === 'nearby' && settings.v4.enabled ? (
@@ -170,10 +173,14 @@ export function App() {
           repair on request (the receiver answers quietly what is still missing; small files keep the unchanged V6 path),{' '}
           <strong>V7.2</strong> = V7.1 with adaptive repair (recovery packets switch to a more robust modulation when many are lost, never
           louder), a sturdier quiet answer channel (each answer sent twice; the sender asks again at once if an answer arrives unreadable, and sends
-          one extra robust repair pass if it hears nothing) and copyable diagnostic reports on both devices.
+          one extra robust repair pass if it hears nothing) and copyable diagnostic reports on both devices,{' '}
+          <strong>V8</strong> = V7.2 with working microphone start on iPhone (the page no longer forces a playback-only audio session), clear
+          reception and delivery results, and optional end-to-end encryption between paired devices (pairing by a typed 6-digit code over quiet
+          sound; SPAKE2, HPKE).
         </p>
-        SHA-256 and CRC-32 verify integrity only: transmissions are not encrypted or authenticated, and anyone within earshot can
-        receive them. Received files are offered for download only and are never opened automatically.
+        Without encryption, SHA-256 and CRC-32 verify integrity only: anyone within earshot can receive the transmission. With a paired device
+        and “Encrypt for …” selected, only that device can decrypt the file and it verifies who sent it; the size and timing of a transmission
+        remain observable. Received files are offered for download only and are never opened automatically.
       </footer>
     </main>
   );

@@ -128,9 +128,19 @@ describe('V8 encrypted envelope (HPKE Auth mode)', () => {
     const data = randomData(1444, 3);
     const sealed = await sealFile(a, tb, { bytes: data, name: 'file.bin', mime: 'application/octet-stream' });
     expect(sealed.compressed).toBe(false);
-    // header 88 + tag 16 + inner (1 + 8 + 1 + 8 + 1 + 24 + 32) = 179 bytes for this name / type.
-    expect(sealed.envelope.length - data.length).toBe(HEADER_BYTES + 16 + 1 + 8 + 1 + 8 + 1 + 24 + 32);
-    await openFile(b, [ta], sealed.envelope, new ReplayGuard(new MemoryStore()), { maxSize: 1 << 20 });
+    // header 56 (enc as a compressed point) + tag 16 + inner (1 + 8 + 1 + 8 + 1 + 0 + 32): the default type costs no bytes.
+    expect(HEADER_BYTES).toBe(56);
+    expect(sealed.envelope.length - data.length).toBe(HEADER_BYTES + 16 + 1 + 8 + 1 + 8 + 1 + 0 + 32);
+    const o = await openFile(b, [ta], sealed.envelope, new ReplayGuard(new MemoryStore()), { maxSize: 1 << 20 });
+    expect(o.mime).toBe('application/octet-stream');
+    expect(hex(o.bytes)).toBe(hex(data));
+  });
+
+  it('rejects an envelope whose ephemeral key is not a valid point', async () => {
+    const { a, b, ta, tb } = await pairedDevices();
+    const e = (await sealFile(a, tb, { bytes: randomData(100, 8), name: 'x', mime: 'text/plain' })).envelope.slice();
+    e[23] = 0x05; // not a SEC1 compressed-point prefix
+    await expect(openFile(b, [ta], e, new ReplayGuard(new MemoryStore()), { maxSize: 1 << 20 })).rejects.toMatchObject({ reason: 'auth-failed' });
   });
 
   it('rejects: modified ciphertext, modified header, corrupted tag, truncation, appended bytes', async () => {
@@ -185,7 +195,8 @@ describe('V8 encrypted envelope (HPKE Auth mode)', () => {
 
 describe('V8 authenticated repair messages', () => {
   it('the sealed-transfer marker survives the receiver’s filename sanitiser', async () => {
-    const { sanitizeFilename } = await import('../src/protocol/metadata');
+    const { sanitizeFilename, sanitizeMime } = await import('../src/protocol/metadata');
+    expect(sanitizeMime(SEALED_MIME)).toBe(SEALED_MIME); // the sender's downgrade guard and the receiver compare this value
     const { senderIdFromMetaName } = await import('../src/security/names');
     expect(senderIdFromMetaName(sanitizeFilename(sealedMetaName('0123456789abcdef')))).toBe('0123456789abcdef');
   });

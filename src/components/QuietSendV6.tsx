@@ -75,7 +75,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
   // V8: optional encryption for a paired device ('' = not encrypted).
   const security = useSecurity();
   const [encryptTo, setEncryptTo] = useState('');
-  const [sealed, setSealed] = useState<(SealResult & { to: string }) | null>(null);
+  const [sealed, setSealed] = useState<(SealResult & { to: string; file: File }) | null>(null);
   const peer = security.trusted.find((d) => d.id === encryptTo) ?? null;
   useEffect(() => {
     if (encryptTo && !peer) setEncryptTo(''); // the device was removed: the selector shows "not encrypted" again, visibly
@@ -89,7 +89,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
         if (file.size > limitRef.current) return;
         const me = await security.ensureIdentity();
         const r = await sealFile(me, peer, { bytes: new Uint8Array(await file.arrayBuffer()), name: file.name, mime: file.type || 'application/octet-stream' });
-        if (!cancelled) setSealed({ ...r, to: peer.id });
+        if (!cancelled) setSealed({ ...r, to: peer.id, file });
       } catch (e) {
         if (!cancelled) setError(`Encryption failed: ${(e as Error).message}. Nothing will be sent unencrypted unless you choose “Not encrypted”.`);
       }
@@ -114,13 +114,14 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     setPlan(null);
     setPasses(0);
     if (!file || !profile) return;
-    if (peer && sealed?.to !== peer.id) return; // wait for the encrypted envelope: never plan the plaintext
+    if (peer && (sealed?.to !== peer.id || sealed.file !== file || !security.identity)) return; // wait for this file's envelope: never plan the plaintext
     setError(null);
     (async () => {
       try {
         if (file.size > limit) throw new Error(`File is ${formatBytes(file.size)}; the limit is ${formatBytes(limit)}.`);
-        const content = peer && sealed && security.identity
-          ? { name: sealedMetaName(security.identity.id), mime: SEALED_MIME, bytes: sealed.envelope }
+        // An encryption target chosen ⇒ only the envelope may be planned (never a silent downgrade).
+        const content = peer
+          ? { name: sealedMetaName(security.identity!.id), mime: SEALED_MIME, bytes: sealed!.envelope }
           : { name: file.name, mime: file.type, bytes: new Uint8Array(await file.arrayBuffer()) };
         const p = await Q6Plan.create(content, { profile, maxFileSize: limit, compression: settings.compression, protection: decision.protection, repeatSingle: decision.repeatSingle });
         if (!cancelled) setPlan(p);
@@ -164,8 +165,11 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
   };
 
   /** One-way pass (V6 path; with recovery packets when the plan is protected). */
+  /** Encryption chosen but the plan is not an envelope: refuse (never a silent downgrade). */
+  const downgrade = () => !!peer && plan?.info.mime !== SEALED_MIME;
   const play = async (packets?: number[]) => {
     if (!plan) return;
+    if (downgrade()) return setError('Not sent: encryption is selected but the file is not encrypted yet. Wait for “Encrypted for …”, or choose “Not encrypted”.');
     setError(null);
     setRepair(null);
     setStatus('playing');
@@ -189,7 +193,8 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     setMicNote(null);
     setStatus('playing');
     const player = (playerRef.current ??= new AcousticPlayer());
-    const sealedPeer = peer && sealed?.to === peer.id ? peer : null;
+    const sealedPeer = peer && sealed?.to === peer.id && sealed.file === file ? peer : null;
+    if (peer && !sealedPeer) return; // never transmit while the encryption target and the plan disagree
     let first = true;
     const sender = new RepairSender({
       plan,
@@ -255,7 +260,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     }
   };
 
-  const start = () => (plan && !plan.single && plan.layout && decision.feedback ? playWithRepair() : play());
+  const start = () => (downgrade() ? void play() : plan && !plan.single && plan.layout && decision.feedback ? playWithRepair() : play());
   const stop = () => {
     senderRef.current?.cancel();
     playerRef.current?.stop();

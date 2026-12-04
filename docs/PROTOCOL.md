@@ -583,3 +583,47 @@ listen window = 250 ms turnaround + 2 × NEED air time (largest NEED) + 2 × 450
 
 Bounds are unchanged: at most 4 requested repair rounds (+ 1 blind pass), 2 polls per pass,
 128 rows per group.
+
+# Version 8 additions (pairing, encrypted envelope, authenticated repair)
+
+Full design and threat model: [SECURITY.md](SECURITY.md). Nothing below changes the V6 modem,
+the V7.1/V7.2 frames or the unencrypted path: an encrypted transfer is an ordinary V6/V7.2
+transfer whose "file" is an envelope.
+
+## Pairing messages (CONTROL payloads, first byte 0xA8)
+
+Carried as V6 quiet control bursts (`renderQ6Control`, band 18.5–20 kHz, DBPSK r½) with the
+pairing session id as the transfer id. Byte 2 is the message type.
+
+| Type | Direction | Body after `A8 tt` |
+|---|---|---|
+| 01 | joiner → shower | pA: SPAKE2 share, compressed P-256 point (33) |
+| 02 | shower → joiner | pB (33) ‖ cB (32) ‖ AES-128-GCM_{K_s2j, nonce 0, AAD Hash(TT)}(idKey (33, compressed) ‖ nameLen u8 ‖ name ≤ 24 B) |
+| 03 | joiner → shower | cA (32) ‖ AES-128-GCM_{K_j2s, nonce 0, AAD Hash(TT)}(idKey ‖ nameLen ‖ name) |
+| 04 | shower → joiner | HMAC-SHA-256(K_ack, "AFT8 pair done") (32) |
+
+SPAKE2 per RFC 9382 (P256-SHA256-HKDF-HMAC), A = "AFT8 joiner", B = "AFT8 shower", no AAD.
+K_s2j, K_j2s (16 B), K_ack, K_control (32 B) = HKDF-SHA256(IKM Ke, salt Hash(TT), info
+"AFT8 pair s2j" / "AFT8 pair j2s" / "AFT8 pair ack" / "AFT8 pair control").
+
+## Envelope (the bytes the modem carries)
+
+`"AFT8S" ‖ 01 ‖ 01 ‖ senderId (8) ‖ recipientId (8) ‖ enc (33, compressed) ‖ HPKE ciphertext`
+
+HPKE Auth mode, suite DHKEM(P-256, HKDF-SHA256) / HKDF-SHA256 / AES-128-GCM, info = "AFT8 file
+v1" ‖ senderId ‖ recipientId, AAD = the 56-byte header. Plaintext: flags u8 (bit 0 = DEFLATE
+raw) ‖ createdAt u64 BE ms ‖ nameLen u8 ‖ name ‖ mimeLen u8 ‖ mime (empty = application/
+octet-stream) ‖ SHA-256 of the original (32) ‖ data. Device id = first 8 bytes of SHA-256 of
+the uncompressed identity public key.
+
+On the V6 layer the envelope is sent with name `aft8-<senderId hex>.sealed` and type
+`application/x-aft-sealed` (the name survives `sanitizeFilename`; the receiver uses the id to
+choose the control key before decryption).
+
+## Authenticated repair messages (CONTROL payloads, version byte 0x81)
+
+`81 ‖ <V7.1 NEED/DONE body after its version byte> ‖ tag (16)`, tag =
+HMAC-SHA-256(K_control, "AFT8 ctl v1" ‖ transferId u32 BE ‖ SHA-256(envelope) ‖ body)[0..16).
+Sent by a receiver whenever the META names a sender it holds a control key for; the sender of
+an encrypted transfer accepts DONE only in this form (NEED also in the plain 0x71 form when
+the receiver reports it lacks the description).

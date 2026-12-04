@@ -9,10 +9,12 @@
  * reordering, duplication or substitution of any byte makes the tag check fail.
  *
  *   envelope = header ‖ ciphertext
- *   header   = "AFT8S" ‖ version u8 (1) ‖ suite u8 (1) ‖ senderId (8) ‖ recipientId (8) ‖ enc (65)
+ *   header   = "AFT8S" ‖ version u8 (1) ‖ suite u8 (1) ‖ senderId (8) ‖ recipientId (8) ‖ enc (33)
+ *              (enc = the HPKE encapsulated key as a compressed SEC1 point; it is expanded to the
+ *              65-byte form RFC 9180 specifies before opening — an encoding choice, not a change to HPKE)
  *   info     = "AFT8 file v1" ‖ senderId ‖ recipientId        aad = header
  *   inner    = flags u8 (bit0 DEFLATE) ‖ createdAt u64 (ms) ‖ nameLen u8 ‖ name ‖ mimeLen u8 ‖
- *              mime ‖ SHA-256 of the original file (32) ‖ data
+ *              mime (empty = application/octet-stream) ‖ SHA-256 of the original file (32) ‖ data
  *
  * The envelope is what the modem carries; the acoustic layers (FEC, erasure recovery, the
  * transport SHA-256) operate on it unchanged. Visible to a listener: the header (which
@@ -22,13 +24,14 @@
 import { Aes128Gcm, CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from '@hpke/core';
 import { compressionAvailable, deflateRaw, inflateRawBounded } from '../utils/compression';
 import { buf, concatBytes, constantTimeEqual, hex } from './bytes';
-import { importPublicKey, sha256, type DeviceIdentity, type KeyValueStore, type TrustedDevice } from './identity';
+import { compressPublicKey, importPublicKey, normalizePublicKey, sha256, type DeviceIdentity, type KeyValueStore, type TrustedDevice } from './identity';
 
 export { SEALED_MIME, sealedMetaName, senderIdFromMetaName } from './names';
 const MAGIC = new TextEncoder().encode('AFT8S');
 export const ENVELOPE_VERSION = 1;
 export const SUITE_P256_SHA256_AES128GCM = 1;
-export const HEADER_BYTES = 5 + 1 + 1 + 8 + 8 + 65;
+export const HEADER_BYTES = 5 + 1 + 1 + 8 + 8 + 33;
+const DEFAULT_MIME = 'application/octet-stream';
 const TAG_BYTES = 16;
 /** Accepted age of an envelope (its sender clock) and future skew. */
 export const MAX_AGE_MS = 30 * 24 * 3600 * 1000;
@@ -79,14 +82,14 @@ export async function sealFile(me: DeviceIdentity, to: TrustedDevice, input: Sea
     }
   }
   const name = new TextEncoder().encode(input.name.slice(0, 120)).slice(0, 200);
-  const mime = new TextEncoder().encode(input.mime.slice(0, 100));
+  const mime = new TextEncoder().encode(input.mime === DEFAULT_MIME ? '' : input.mime.slice(0, 100));
   const created = new Uint8Array(8);
   new DataView(created.buffer).setBigUint64(0, BigInt(Math.floor(input.now ?? Date.now())));
   const inner = concatBytes(new Uint8Array([flags]), created, new Uint8Array([name.length]), name, new Uint8Array([mime.length]), mime, await sha256(original), data);
   const sid = idBytes(me.id);
   const rid = idBytes(to.id);
   const sender = await suite.createSenderContext({ recipientPublicKey: await importPublicKey(to.publicKey), senderKey: me.keyPair, info: buf(infoFor(sid, rid)) });
-  const enc = new Uint8Array(sender.enc);
+  const enc = compressPublicKey(new Uint8Array(sender.enc));
   const header = concatBytes(MAGIC, new Uint8Array([ENVELOPE_VERSION, SUITE_P256_SHA256_AES128GCM]), sid, rid, enc);
   const ct = new Uint8Array(await sender.seal(buf(inner), buf(header)));
   const envelope = concatBytes(header, ct);
@@ -158,11 +161,17 @@ export async function openFile(me: DeviceIdentity, trusted: TrustedDevice[], env
   if (hex(rid) !== me.id) fail('not-for-me');
   const sender = trusted.find((d) => d.id === hex(sid));
   if (!sender) fail('unknown-sender');
+  let encFull: Uint8Array;
+  try {
+    encFull = normalizePublicKey(enc); // validates the point (compressed encoding is unique per point)
+  } catch {
+    return fail('auth-failed');
+  }
   const replayKey = hex((await sha256(enc)).slice(0, 16));
   if (await replay.seen(replayKey)) fail('replay');
   let inner: Uint8Array;
   try {
-    const r = await suite.createRecipientContext({ recipientKey: me.keyPair, enc: buf(enc), senderPublicKey: await importPublicKey(sender!.publicKey), info: buf(infoFor(sid, rid)) });
+    const r = await suite.createRecipientContext({ recipientKey: me.keyPair, enc: buf(encFull), senderPublicKey: await importPublicKey(sender!.publicKey), info: buf(infoFor(sid, rid)) });
     inner = new Uint8Array(await r.open(buf(envelope.slice(HEADER_BYTES)), buf(envelope.slice(0, HEADER_BYTES))));
   } catch {
     return fail('auth-failed');
@@ -179,7 +188,7 @@ export async function openFile(me: DeviceIdentity, trusted: TrustedDevice[], env
   o += nl;
   const ml = inner[o++];
   if (o + ml + 32 > inner.length) fail('malformed');
-  const mime = new TextDecoder().decode(inner.slice(o, o + ml));
+  const mime = ml ? new TextDecoder().decode(inner.slice(o, o + ml)) : DEFAULT_MIME;
   o += ml;
   const hash = inner.slice(o, o + 32);
   o += 32;

@@ -1,0 +1,74 @@
+{
+ "section": "long",
+ "scale": 1,
+ "generated": "2026-12-04T19:03:33.655Z",
+ "rows": [
+  {
+   "size": 51200,
+   "pref": "speed",
+   "rx": "48 kHz, +200 ppm clock",
+   "airSec": 335.81199999999967,
+   "verifiedSec": 300.0586666666667,
+   "ok": true,
+   "cpuSec": 4.069681199999999,
+   "crc": 0,
+   "header": 0
+  },
+  {
+   "size": 51200,
+   "pref": "speed",
+   "rx": "44.1 kHz",
+   "airSec": 335.81199999999967,
+   "verifiedSec": 296.9082993197279,
+   "ok": true,
+   "cpuSec": 4.0776464,
+   "crc": 0,
+   "header": 0
+  },
+  {
+   "size": 51200,
+   "pref": "auto",
+   "rx": "48 kHz, +200 ppm clock",
+   "airSec": 533.0586666666663,
+   "verifiedSec": 425.6693333333334,
+   "ok": true,
+   "cpuSec": 6.090783800000001,
+   "crc": 0,
+   "header": 0
+  },
+  {
+   "size": 51200,
+   "pref": "auto",
+   "rx": "44.1 kHz",
+   "airSec": 533.0586666666663,
+   "verifiedSec": 421.7387755102041,
+   "ok": true,
+   "cpuSec": 6.412778499999993,
+   "crc": 0,
+   "header": 0
+  },
+  {
+   "size": 102400,
+   "pref": "speed",
+   "rx": "48 kHz, +200 ppm clock",
+   "airSec": 670.6493333333352,
+   "verifiedSec": 594.9706666666667,
+   "ok": true,
+   "cpuSec": 7.668978800000004,
+   "crc": 0,
+   "header": 0
+  },
+  {
+   "size": 102400,
+   "pref": "speed",
+   "rx": "44.1 kHz",
+   "airSec": 670.6493333333352,
+   "verifiedSec": 594.1237188208617,
+   "ok": true,
+   "cpuSec": 7.452392999999996,
+   "crc": 0,
+   "header": 0
+  }
+ ],
+ "cpuMinutes": 1.3211333333333333
+}
