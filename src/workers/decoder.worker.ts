@@ -35,6 +35,8 @@ let planInfo: Extract<FromWorker, { type: 'session' }>['planInfo'] = null;
 let txSeq = 0;
 /** V7.1: answers quiet senders that listen for repair requests (null unless enabled). */
 let requester: RepairRequester | null = null;
+/** V8: per-pair control keys of trusted senders (authenticated repair replies for encrypted transfers). */
+let controlKeys: Record<string, Uint8Array> = {};
 const txPending = new Map<number, () => void>();
 
 /** Session I/O backed by the main thread's speaker and this worker's timers. */
@@ -272,7 +274,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
       );
       engineRate = msg.sampleRate;
       requester?.dispose();
-      requester = msg.repairAnswers ? new RepairRequester({ io, receiver: engine.receiver, amplitude: msg.repairAnswers.amplitude, turnaroundMs: msg.repairAnswers.turnaroundMs }) : null;
+      requester = msg.repairAnswers ? new RepairRequester({ io, receiver: engine.receiver, amplitude: msg.repairAnswers.amplitude, turnaroundMs: msg.repairAnswers.turnaroundMs, controlKeys: () => controlKeys }) : null;
       spectrumReq = msg.spectrum ?? null;
       specRing = spectrumReq ? new Float32Array(1 << 15) : null;
       specPos = specFilled = specTick = 0;
@@ -290,6 +292,9 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
       break;
     case 'samples':
       feed(msg.samples);
+      break;
+    case 'control-keys':
+      controlKeys = msg.keys;
       break;
     case 'spectrum-reset':
       toneBest = [];

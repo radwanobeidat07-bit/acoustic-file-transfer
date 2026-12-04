@@ -6,6 +6,7 @@ import { V3ReceivePanel } from './components/V3ReceivePanel';
 import { V3SendPanel } from './components/V3SendPanel';
 import { ComparisonPanel } from './components/ComparisonPanel';
 import { NearbyPanel } from './components/NearbyPanel';
+import { SecurePanel } from './components/SecurePanel';
 import { QuietSettings, QuietToggle } from './components/QuietCommon';
 import { QuietReceivePanel } from './components/QuietReceivePanel';
 import { QuietSendPanel } from './components/QuietSendPanel';
@@ -13,11 +14,11 @@ import { Notice } from './components/ui';
 import { loadSettings, saveSettings, type AppSettings } from './settings';
 import { APP_GENERATION, APP_VERSION_LABEL, BUILD_DATE, BUILD_ID } from './version';
 
-type Mode = 'send' | 'receive' | 'nearby';
+type Mode = 'send' | 'receive' | 'nearby' | 'secure';
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
-  const [mode, setMode] = useState<Mode>(() => (location.hash === '#receive' ? 'receive' : location.hash === '#nearby' && loadSettings().v4.enabled ? 'nearby' : 'send'));
+  const [mode, setMode] = useState<Mode>(() => (location.hash === '#receive' ? 'receive' : location.hash === '#secure' ? 'secure' : location.hash === '#nearby' && loadSettings().v4.enabled ? 'nearby' : 'send'));
   const [busy, setBusy] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
 
@@ -62,7 +63,7 @@ export function App() {
         </span>
       </header>
       <nav className="tabs" role="tablist">
-        {(settings.v4.enabled ? (['send', 'receive', 'nearby'] as const) : (['send', 'receive'] as const)).map((m) => (
+        {(settings.v4.enabled ? (['send', 'receive', 'secure', 'nearby'] as const) : (['send', 'receive', 'secure'] as const)).map((m) => (
           <button
             key={m}
             role="tab"
@@ -70,14 +71,16 @@ export function App() {
             className={mode === m ? 'active' : ''}
             disabled={busy && mode !== m}
             onClick={() => setMode(m)}
-            title={m === 'nearby' ? 'V4: find nearby devices, connect, and share several files in one session' : 'Direct transfer: no discovery or connection needed'}
+            title={m === 'nearby' ? 'V4: find nearby devices, connect, and share several files in one session' : m === 'secure' ? 'V8: pair devices for encrypted, authenticated transfers' : 'Direct transfer: no discovery or connection needed'}
           >
-            {m === 'send' ? 'Send' : m === 'receive' ? 'Receive' : 'Nearby devices'}
+            {m === 'send' ? 'Send' : m === 'receive' ? 'Receive' : m === 'secure' ? 'Secure devices' : 'Nearby devices'}
           </button>
         ))}
       </nav>
       <QuietToggle settings={settings} onSettings={setSettings} disabled={busy} />
-      {mode === 'nearby' && settings.v4.enabled ? (
+      {mode === 'secure' ? (
+        <SecurePanel settings={settings} onBusy={onBusy} />
+      ) : mode === 'nearby' && settings.v4.enabled ? (
         <NearbyPanel settings={settings} onSettings={setSettings} onBusy={onBusy} />
       ) : settings.v5.enabled ? (
         mode === 'send' ? (

@@ -695,3 +695,39 @@ pre.diag-text {
   padding: 8px;
   max-width: 100%;
 }
+/* V8: pairing */
+.pair-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 32px;
+  margin: 10px 0;
+}
+.pair-code {
+  font-size: 2.6rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  font-variant-numeric: tabular-nums;
+  margin: 6px 0;
+}
+.pair-running {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 10px 0;
+}
+button.danger {
+  border-color: var(--err);
+  color: var(--err);
+}
+.received-list-plain {
+  list-style: none;
+  padding: 0;
+}
+.received-list-plain li {
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+input {
+  max-width: 100%;
+}

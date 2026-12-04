@@ -77,6 +77,8 @@ export type ToWorker =
   /** A MessagePort on which raw Float32Array sample blocks arrive (from the capture AudioWorklet). */
   | { type: 'port'; port: MessagePort }
   | { type: 'samples'; samples: Float32Array }
+  /** V8: control keys of trusted senders (device id → per-pair key). */
+  | { type: 'control-keys'; keys: Record<string, Uint8Array> }
   /** Wait for pending verification, then reply 'flushed' with a final snapshot. */
   | { type: 'flush' }
   | { type: 'session-init'; init: SessionInit }

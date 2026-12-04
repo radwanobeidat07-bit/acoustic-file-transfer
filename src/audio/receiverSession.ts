@@ -123,6 +123,13 @@ export class MicReceiver {
   private releaseSession: (() => void) | null = null;
   private unwatch: (() => void) | null = null;
   private healthState: AudioHealth['state'] = 'stopped';
+  private controlKeys: Record<string, Uint8Array> = {};
+
+  /** V8: keys used to authenticate repair replies to paired senders (kept across restarts). */
+  setControlKeys(keys: Record<string, Uint8Array>): void {
+    this.controlKeys = keys;
+    if (this.worker) send(this.worker, { type: 'control-keys', keys });
+  }
 
   constructor(private readonly cb: SessionCallbacks) {}
 
@@ -224,6 +231,7 @@ export class MicReceiver {
       });
       this.workerKey = key;
       send(this.worker, { type: 'init', ...cfg, sampleRate: ctx.sampleRate });
+      send(this.worker, { type: 'control-keys', keys: this.controlKeys });
     }
     if (session) {
       const transfer: Transferable[] = session.role === 'sender' ? [session.bytes.buffer] : [];

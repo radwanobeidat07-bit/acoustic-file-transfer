@@ -31,15 +31,22 @@ export interface RepairPairOptions extends SimOptions {
   damageReply?: (call: number) => 'all' | 'first' | false;
   /** Delay the receiver's replies by this many ms (on top of the turnaround). */
   replyDelayMs?: number;
+  /** V8: file name / MIME in META (an encrypted envelope uses "aft8:<id>" / SEALED_MIME). */
+  name?: string;
+  mime?: string;
+  /** V8: receiver control keys (encrypted transfers from paired devices). */
+  controlKeys?: Record<string, Uint8Array>;
+  /** V8: sender-side check of a control payload (default: plain V7.1 decoding). */
+  verifyControl?: (payload: Uint8Array, transferId: number) => ReturnType<typeof decodeRepairMessage>;
 }
 
 export async function repairPair(o: RepairPairOptions) {
-  const plan = await Q6Plan.create({ name: 'r.bin', mime: 'application/octet-stream', bytes: o.bytes }, { profile: o.packetSize ? { ...(o.profile ?? getQ6Profile('q6-auto')!), packetSize: o.packetSize } : o.profile ?? getQ6Profile('q6-auto')!, maxFileSize: 1 << 21, tid: 0x7101, protection: o.protection });
+  const plan = await Q6Plan.create({ name: o.name ?? 'r.bin', mime: o.mime ?? 'application/octet-stream', bytes: o.bytes }, { profile: o.packetSize ? { ...(o.profile ?? getQ6Profile('q6-auto')!), packetSize: o.packetSize } : o.profile ?? getQ6Profile('q6-auto')!, maxFileSize: 1 << 21, tid: 0x7101, protection: o.protection });
   let sender: RepairSender | null = null;
   let requester: RepairRequester | null = null;
   const txEngine = new ReceiverEngine({ profiles: [], sampleRate: SR, maxFileSize: 1 << 21, acceptData: false, quiet6: [Q6_BANDS[0]] }, (e) => {
     if (e.kind === 'control' && e.origin.kind === 'q6' && e.frame.transferId === sender?.transferId) {
-      const m = decodeRepairMessage(e.frame.payload);
+      const m = o.verifyControl ? o.verifyControl(e.frame.payload, e.frame.transferId) : decodeRepairMessage(e.frame.payload);
       if (m) sender.handle(m, o.adaptive === false ? undefined : e.frame.seq);
     } else if (e.kind === 'q6undecoded') sender?.noteUndecoded(e.stage);
   });
@@ -66,7 +73,7 @@ export async function repairPair(o: RepairPairOptions) {
       return rxIo.transmit(x);
     },
   };
-  if (o.feedback !== false) requester = new RepairRequester({ io: replyIo, receiver: rxEngine.receiver, amplitude: 0.35, needCopies: o.needCopies ?? (o.adaptive === false ? 1 : 2), turnaroundMs: 250 + (o.replyDelayMs ?? 0) });
+  if (o.feedback !== false) requester = new RepairRequester({ io: replyIo, receiver: rxEngine.receiver, amplitude: 0.35, needCopies: o.needCopies ?? (o.adaptive === false ? 1 : 2), turnaroundMs: 250 + (o.replyDelayMs ?? 0), controlKeys: o.controlKeys ? () => o.controlKeys! : undefined });
   void rr;
   const txIo = sim.io('a');
   let calls = 0;

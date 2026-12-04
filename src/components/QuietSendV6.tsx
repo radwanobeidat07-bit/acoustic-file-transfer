@@ -19,6 +19,10 @@ import { benchName, benchPayload } from '../utils/benchmark';
 import { formatBytes, formatDuration, parseRanges, toHex } from '../utils/bytes';
 import { AnalysisStats, QUIET_DESCRIPTION, QuietSafetyNote, SpectrumChart } from './QuietCommon';
 import { Notice, Progress, Stat } from './ui';
+import { useSecurity } from '../security/useSecurity';
+import { sealFile, type SealResult } from '../security/envelope';
+import { SEALED_MIME, sealedMetaName } from '../security/names';
+import { acceptForSealed, verifyRepair } from '../security/controlAuth';
 
 type Status = 'idle' | 'playing' | 'finished' | 'stopped';
 
@@ -68,14 +72,41 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
   const senderRef = useRef<RepairSender | null>(null);
   const micRef = useRef<MicReceiver | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // V8: optional encryption for a paired device ('' = not encrypted).
+  const security = useSecurity();
+  const [encryptTo, setEncryptTo] = useState('');
+  const [sealed, setSealed] = useState<(SealResult & { to: string }) | null>(null);
+  const peer = security.trusted.find((d) => d.id === encryptTo) ?? null;
+  useEffect(() => {
+    if (encryptTo && !peer) setEncryptTo(''); // the device was removed: the selector shows "not encrypted" again, visibly
+  }, [encryptTo, peer]);
+  useEffect(() => {
+    let cancelled = false;
+    setSealed(null);
+    if (!file || !peer) return;
+    (async () => {
+      try {
+        if (file.size > limitRef.current) return;
+        const me = await security.ensureIdentity();
+        const r = await sealFile(me, peer, { bytes: new Uint8Array(await file.arrayBuffer()), name: file.name, mime: file.type || 'application/octet-stream' });
+        if (!cancelled) setSealed({ ...r, to: peer.id });
+      } catch (e) {
+        if (!cancelled) setError(`Encryption failed: ${(e as Error).message}. Nothing will be sent unencrypted unless you choose “Not encrypted”.`);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [file, peer?.id]);
 
   // V7.2: evidence from the last transfer on this channel (memory only, this page session).
   const [observation, setObservation] = useState<ChannelObservation | null>(() => recentObservation(performance.now()));
-  const resolved = q71SendDecision(settings, file?.size, 48000, observation);
+  const sendSize = peer ? sealed?.envelope.length : file?.size;
+  const resolved = q71SendDecision(settings, sendSize, 48000, observation);
   const decision = resolved.decision;
   const profile = resolved.ok ? decision.profile : null;
   const amplitude = quietAmplitude(settings);
   const limit = maxFileSize(settings);
+  const limitRef = useRef(limit);
+  limitRef.current = limit;
   const busy = status === 'playing';
 
   useEffect(() => {
@@ -83,19 +114,22 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     setPlan(null);
     setPasses(0);
     if (!file || !profile) return;
+    if (peer && sealed?.to !== peer.id) return; // wait for the encrypted envelope: never plan the plaintext
     setError(null);
     (async () => {
       try {
         if (file.size > limit) throw new Error(`File is ${formatBytes(file.size)}; the limit is ${formatBytes(limit)}.`);
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const p = await Q6Plan.create({ name: file.name, mime: file.type, bytes }, { profile, maxFileSize: limit, compression: settings.compression, protection: decision.protection, repeatSingle: decision.repeatSingle });
+        const content = peer && sealed && security.identity
+          ? { name: sealedMetaName(security.identity.id), mime: SEALED_MIME, bytes: sealed.envelope }
+          : { name: file.name, mime: file.type, bytes: new Uint8Array(await file.arrayBuffer()) };
+        const p = await Q6Plan.create(content, { profile, maxFileSize: limit, compression: settings.compression, protection: decision.protection, repeatSingle: decision.repeatSingle });
         if (!cancelled) setPlan(p);
       } catch (e) {
         if (!cancelled) setError((e as Error).message);
       }
     })();
     return () => { cancelled = true; };
-  }, [file, profile?.key, limit, settings.compression, JSON.stringify(decision.protection), decision.repeatSingle]);
+  }, [file, profile?.key, limit, settings.compression, JSON.stringify(decision.protection), decision.repeatSingle, peer?.id, sealed, security.identity?.id]);
 
   const releaseMic = () => {
     micRef.current?.reset();
@@ -155,6 +189,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     setMicNote(null);
     setStatus('playing');
     const player = (playerRef.current ??= new AcousticPlayer());
+    const sealedPeer = peer && sealed?.to === peer.id ? peer : null;
     let first = true;
     const sender = new RepairSender({
       plan,
@@ -195,6 +230,13 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
       onError: (m) => setMicNote(`Microphone: ${m}`),
       onQ6Control: (tid, payload, seq) => {
         if (tid !== sender.transferId) return;
+        if (sealedPeer) {
+          // V8: encrypted transfer — only authenticated answers count (a plain "need … + description" excepted).
+          const v = verifyRepair(payload, sealedPeer.controlKey, tid, plan.info.sha256);
+          if (acceptForSealed(v)) sender.handle(v!.message, seq);
+          else if (v) setMicNote(`Ignored an unauthenticated “${v.message.type}” answer (this transfer only accepts answers from ${sealedPeer.name}).`);
+          return;
+        }
         const m = decodeRepairMessage(payload);
         if (m) sender.handle(m, seq);
       },
@@ -264,6 +306,21 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
         <input ref={inputRef} type="file" hidden onChange={(ev) => pick(ev.target.files?.[0])} />
       </div>
       {file && <p>File: <strong>{file.name}</strong> ({formatBytes(file.size)})</p>}
+      <label className="small encrypt-picker">
+        Encryption{' '}
+        <select value={encryptTo} disabled={busy} onChange={(ev) => setEncryptTo(ev.target.value)}>
+          <option value="">Not encrypted (anyone nearby could decode it)</option>
+          {security.trusted.map((d) => <option key={d.id} value={d.id}>🔒 Encrypt for {d.name}</option>)}
+        </select>
+        {security.trusted.length === 0 && <span className="muted"> — pair a device under “Secure devices” to encrypt</span>}
+      </label>
+      {peer && file && !sealed && <p className="small muted">Encrypting…</p>}
+      {peer && sealed && (
+        <p className="small">
+          🔒 Encrypted for <strong>{peer.name}</strong> (HPKE, authenticated) · {sealed.compressed ? 'compressed, then ' : ''}+{sealed.overheadBytes} B of security data
+          · encrypted in {sealed.ms.toFixed(0)} ms. Only {peer.name} can decrypt it; the filename and type are hidden; the size and timing are not.
+        </p>
+      )}
       {plan && <p className="small muted">SHA-256 <code className="hash">{toHex(plan.info.sha256)}</code> · {describePlan(decision, plan)}{!plan.single ? ` (packets of ≤ ${plan.info.packetSize} B${plan.layout ? `; any ${plan.packetCount} of the ${plan.packetCount + plan.repairCount} rebuild the file${plan.layout.G > 1 ? ` — per group of ≤ ${Math.ceil(plan.packetCount / plan.layout.G)}` : ''}` : ''})` : ''}{plan.info.compressed ? ` · compressed to ${formatBytes(plan.info.payloadSize)}` : ''}</p>}
       {plan && !plan.single && plan.layout && decision.feedback && <p className="small muted">After sending, this device listens briefly (microphone) for the receiver&apos;s quiet answer: “done”, or how many packets are still missing — then only those are sent.</p>}
 
@@ -354,10 +411,17 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
         </Notice>
       )}
       {repair?.state === 'confirmed' && (
-        <Notice kind="ok">
-          ✓ Delivered successfully: the receiver reported, acoustically, that it rebuilt the file and verified its SHA-256. This transfer was not
-          encrypted, so the acknowledgement is not authenticated (another nearby device could imitate it).
-        </Notice>
+        peer && sealed ? (
+          <Notice kind="ok">
+            ✓ Delivered successfully to <strong>{peer.name}</strong>: its confirmation carried a valid authentication tag for this transfer (only the
+            paired device holds the key).
+          </Notice>
+        ) : (
+          <Notice kind="ok">
+            ✓ Delivered successfully: the receiver reported, acoustically, that it rebuilt the file and verified its SHA-256. This transfer was not
+            encrypted, so the acknowledgement is not authenticated (another nearby device could imitate it).
+          </Notice>
+        )
       )}
       {repair?.state === 'failed' && <Notice kind="error">{repair.status}. Move the devices closer, choose Reliability, or send again.</Notice>}
       {status === 'finished' && repair?.state !== 'confirmed' && (

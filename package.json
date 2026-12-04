@@ -28,6 +28,9 @@
     "bench:v72": "vitest run --config vitest.bench.config.ts tests/benchmark-v72.bench.ts"
   },
   "dependencies": {
+    "@hpke/core": "^1.10.1",
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

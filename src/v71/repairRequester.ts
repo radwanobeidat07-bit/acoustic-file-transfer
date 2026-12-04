@@ -19,6 +19,8 @@
  * queued, when playback started and when it completed (local monotonic clock), so a
  * reply that was decided but never played can be told from one that was played.
  */
+import { authenticateRepair } from '../security/controlAuth';
+import { senderIdFromMetaName } from '../security/names';
 import { renderQ6Control } from '../modem/quiet6/control';
 import type { SessionIO } from '../protocol/session/air';
 import type { TransferReceiver } from '../transfer/receiver';
@@ -32,6 +34,11 @@ export interface RepairRequesterOptions {
   turnaroundMs?: number;
   /** V7.2: copies of each reply, back to back (default 2; 1 = V7.1 NEED behaviour, DONE stays 2). */
   needCopies?: number;
+  /**
+   * V8: per-pair control keys of trusted senders (device id → key). A reply about an encrypted
+   * transfer from one of them (META name "aft8-<id>.sealed") is authenticated (src/security/controlAuth.ts).
+   */
+  controlKeys?: () => Record<string, Uint8Array>;
   onUpdate?(): void;
 }
 
@@ -48,6 +55,8 @@ export interface RepairRequestLog {
   playStartT?: number | null;
   playEndT?: number | null;
   airMs?: number;
+  /** V8: the reply carried an authentication tag (encrypted transfer from a paired device). */
+  authenticated?: boolean;
 }
 
 /** V7.2: TRAILERs heard (to tell "no TRAILER heard" from "reply not heard by the sender"). */
@@ -129,7 +138,13 @@ export class RepairRequester {
       // first copy has an even sequence number, the second an odd one.
       if (this.seq % 2) this.seq++;
       const parts: Float32Array[] = [];
-      const payload = encodeRepairMessage(msg);
+      let payload = encodeRepairMessage(msg);
+      const sid = senderIdFromMetaName(info?.meta?.name);
+      const key = sid ? this.o.controlKeys?.()[sid] : undefined;
+      if (key && info?.meta) {
+        payload = authenticateRepair(payload, key, p.transferId, info.meta.sha256);
+        entry.authenticated = true;
+      }
       for (let k = 0; k < copies; k++) parts.push(renderQ6Control(p.transferId, this.seq++, payload, this.o.amplitude));
       if (this.seq % 2) this.seq++;
       const all = new Float32Array(parts.reduce((a, x) => a + x.length, 0));

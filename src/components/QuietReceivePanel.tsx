@@ -4,6 +4,11 @@ import { decodeRecording, MicReceiver, type AudioHealth, type DecoderConfig, typ
 import { MicError, micDiagnosticsText, type MicDiagnostics } from '../audio/microphone';
 import { ReceivedList, SuccessCard, type ReceivedEntry } from './ReceivedFiles';
 import { ObjectUrls } from '../utils/save';
+import { SEALED_MIME } from '../security/names';
+import { openFile, OpenError, ReplayGuard } from '../security/envelope';
+import { securityKv, securityStore } from '../security/identity';
+import { hex } from '../security/bytes';
+import { useSecurity } from '../security/useSecurity';
 import type { WaveformAnalysis } from '../modem/quiet/spectrum';
 import { QUIET_BANDS, validateQuietConfig, QUIET_PRESETS } from '../modem/quiet/profiles';
 import { PROFILES } from '../modem/profiles';
@@ -132,6 +137,11 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
   const [micErr, setMicErr] = useState<MicError | null>(null);
   const [micDiag, setMicDiag] = useState<MicDiagnostics | null>(null);
   const urls = useRef(new ObjectUrls());
+  const [opening, setOpening] = useState(false);
+  const [securityError, setSecurityError] = useState<string | null>(null);
+  const security = useSecurity();
+  const maxSizeRef = useRef(maxFileSize(settings));
+  maxSizeRef.current = maxFileSize(settings);
   const [importing, setImporting] = useState(false);
   const [source, setSource] = useState<'mic' | 'wav' | null>(null);
   const [lastProgressAt, setLastProgressAt] = useState(0);
@@ -143,9 +153,33 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       onSnapshot: (s) => setSnap(s),
       onLogs: () => {},
       onFile: (f) => {
-        const url = urls.current.get(String(f.transferId), () => new Blob([f.bytes.buffer as ArrayBuffer], { type: f.mime || 'application/octet-stream' }));
-        setFiles((list) => (list.some((x) => x.transferId === f.transferId) ? list : [{ ...f, url, receivedAt: performance.now(), security: null }, ...list]));
-        setShownId(f.transferId);
+        const add = (e: ReceivedEntry) => {
+          setFiles((list) => (list.some((x) => x.transferId === e.transferId) ? list : [e, ...list]));
+          setShownId(e.transferId);
+        };
+        if (f.mime !== SEALED_MIME) {
+          const url = urls.current.get(String(f.transferId), () => new Blob([f.bytes.buffer as ArrayBuffer], { type: f.mime || 'application/octet-stream' }));
+          add({ ...f, url, receivedAt: performance.now(), security: null });
+          return;
+        }
+        // V8: an encrypted envelope (its transport SHA-256 already matched). Authenticate and decrypt
+        // before anything is shown or saved; on any failure nothing is released.
+        setOpening(true);
+        setSecurityError(null);
+        void (async () => {
+          try {
+            const store = securityStore();
+            const me = await store.peekIdentity();
+            if (!me) throw new OpenError('unknown-sender', 'An encrypted file arrived, but this device has never been paired. Pair the devices under “Secure devices”, then ask the sender to send again.');
+            const o = await openFile(me, await store.trusted(), f.bytes, new ReplayGuard(securityKv()), { maxSize: maxSizeRef.current });
+            const url = urls.current.get(String(f.transferId), () => new Blob([o.bytes.buffer as ArrayBuffer], { type: o.mime || 'application/octet-stream' }));
+            add({ ...f, name: o.name, mime: o.mime, bytes: o.bytes, sha256: hex(o.sha256), url, receivedAt: performance.now(), security: { encrypted: true, sender: o.sender.name, overheadBytes: o.overheadBytes } });
+          } catch (e) {
+            setSecurityError(e instanceof OpenError ? e.message : `Security verification failed: ${(e as Error).message}. Nothing was saved.`);
+          } finally {
+            setOpening(false);
+          }
+        })();
       },
       onError: setError,
       onAudioState: (h) => setHealth(h),
@@ -156,6 +190,10 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
   const receiverRef = useRef<MicReceiver | null>(null);
   receiverRef.current ??= new MicReceiver(callbacks);
   useEffect(() => () => { receiverRef.current?.reset(); urls.current.revokeAll(); }, []);
+  // V8: repair replies to paired senders are authenticated with the per-pair keys.
+  useEffect(() => {
+    receiverRef.current?.setControlKeys(Object.fromEntries(security.trusted.map((d) => [d.id, d.controlKey])));
+  }, [security.trusted]);
   useEffect(() => onBusy(listening || importing), [listening, importing, onBusy]);
 
   const v6 = settings.v6.modem === 'v6';
@@ -281,7 +319,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
         <input ref={wavInput} type="file" hidden accept=".wav,audio/wav,audio/x-wav" onChange={(e) => { void importWav(e.target.files?.[0]); e.target.value = ''; }} />
       </div>
       {(() => {
-        const st = receiverState({ starting, listening, health, micErr, t, snap, stalled });
+        const st = opening ? { text: 'Decrypting and authenticating…', kind: 'busy' as const, detail: undefined } : receiverState({ starting, listening, health, micErr, t, snap, stalled });
         return (
           <>
             <p className={`receiver-state ${st.kind}`} role="status">{st.text}</p>
@@ -292,6 +330,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       })()}
       {shown && <SuccessCard file={shown} onDismiss={() => setShownId(null)} />}
       {micErr && <Notice kind="error">{micErr.message}</Notice>}
+      {securityError && <Notice kind="error"><strong>Security verification failed.</strong> {securityError}</Notice>}
       {micDiag && (
         <details open={!!micErr}>
           <summary>Microphone and audio diagnostics</summary>
