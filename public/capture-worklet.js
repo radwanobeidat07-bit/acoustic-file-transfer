@@ -2,6 +2,8 @@
 // 2048 to a MessagePort connected directly to the decoder Web Worker.
 // V7.1: each block carries the audio frame index of its first sample, so the worker can
 // detect render quanta the browser skipped (input lost before the decoder).
+// V8: reports to the main thread (this.port) when the first input arrives and how many
+// frames it has received (about twice a second), so "Ready to receive" means samples flow.
 // Kept as plain JavaScript (not bundled) so it loads identically in dev and production.
 class AfxCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -10,6 +12,8 @@ class AfxCaptureProcessor extends AudioWorkletProcessor {
     this.block = new Float32Array(2048);
     this.fill = 0;
     this.expected = -1;
+    this.frames = 0;
+    this.reported = 0;
     this.port.onmessage = (e) => {
       if (e.data && e.data.type === 'port') this.target = e.data.port;
     };
@@ -18,6 +22,13 @@ class AfxCaptureProcessor extends AudioWorkletProcessor {
   process(inputs) {
     const input = inputs[0];
     const ch = input && input[0];
+    if (ch && ch.length) {
+      this.frames += ch.length;
+      if (this.reported === 0 || this.frames - this.reported >= 24000) {
+        this.reported = this.frames;
+        this.port.postMessage({ type: 'stats', frames: this.frames });
+      }
+    }
     if (ch && this.target) {
       // currentFrame: index of this render quantum's first frame (AudioWorkletGlobalScope).
       const gap = this.expected >= 0 && currentFrame > this.expected ? currentFrame - this.expected : 0;

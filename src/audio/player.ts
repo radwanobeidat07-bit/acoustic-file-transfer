@@ -3,7 +3,8 @@ import type { LinkProfile } from '../modem/profiles';
 import { createTransmitter, type Transmitter } from '../modem/transmitter';
 import { renderTransmission, transmissionSampleCount, type RenderOptions } from '../transfer/render';
 import type { PlannedFrame, TransmissionPlan } from '../transfer/sender';
-import { acquireWakeLock, createAudioContext, preferPlaybackSession } from './environment';
+import { audioSession } from './audioSession';
+import { acquireWakeLock, createAudioContext } from './environment';
 import { encodeWav, floatToPcm16, wavHeader } from './wav';
 
 export interface PlaybackProgress {
@@ -57,6 +58,12 @@ export class AcousticPlayer {
   private wakeLock: { release(): Promise<void> } | null = null;
   /** V7.1: units that had to start later than scheduled (playStream; diagnostics). */
   slips = 0;
+  /** V8: playback hold on the page's audio session (released by stop()). */
+  private releaseSession: (() => void) | null = null;
+
+  private holdSession(): void {
+    this.releaseSession ??= audioSession.acquire('playback', 'acoustic player');
+  }
 
   get playing(): boolean {
     return this.timer !== null;
@@ -72,7 +79,7 @@ export class AcousticPlayer {
     onEnded: (completed: boolean) => void;
   }): Promise<void> {
     this.stop();
-    preferPlaybackSession();
+    this.holdSession();
     const profile: LinkProfile = opts.plan.options.profile;
     // MFSK synthesises at whatever rate the device uses; OFDM needs its own rate.
     let tx = createTransmitter(profile, 48000, opts.amplitude);
@@ -167,7 +174,7 @@ export class AcousticPlayer {
       ctx = this.ctx;
     } else {
       this.stop();
-      preferPlaybackSession();
+      this.holdSession();
       ctx = createAudioContext({ latencyHint: 'playback' });
       this.ctx = ctx;
     }
@@ -244,6 +251,8 @@ export class AcousticPlayer {
       void this.ctx.close();
       this.ctx = null;
     }
+    this.releaseSession?.();
+    this.releaseSession = null;
   }
 }
 

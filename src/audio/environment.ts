@@ -41,16 +41,6 @@ export function createAudioContext(options?: AudioContextOptions): AudioContext 
   return new AC(options);
 }
 
-/** iOS 17+: ask for the "playback" audio session so the ring/silent switch does not mute Web Audio. */
-export function preferPlaybackSession(): void {
-  const nav = navigator as Navigator & { audioSession?: { type: string } };
-  try {
-    if (nav.audioSession) nav.audioSession.type = 'playback';
-  } catch {
-    /* not supported */
-  }
-}
-
 type WakeLockSentinelLike = { release(): Promise<void> };
 
 /** Keep the screen on during a transfer (mobile devices suspend audio when the screen sleeps). */
@@ -60,21 +50,5 @@ export async function acquireWakeLock(): Promise<WakeLockSentinelLike | null> {
     return (await nav.wakeLock?.request('screen')) ?? null;
   } catch {
     return null;
-  }
-}
-
-export function describeMediaError(e: unknown): string {
-  const err = e as DOMException;
-  switch (err?.name) {
-    case 'NotAllowedError':
-    case 'SecurityError':
-      return 'Microphone permission was denied. Allow microphone access for this site in the browser settings and try again.';
-    case 'NotFoundError':
-    case 'OverconstrainedError':
-      return 'No microphone was found (or none satisfies the requested settings).';
-    case 'NotReadableError':
-      return 'The microphone is in use by another application or could not be opened.';
-    default:
-      return `Could not start the microphone: ${err?.message ?? String(e)}`;
   }
 }

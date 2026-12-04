@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { checkEnvironment } from '../audio/environment';
-import { decodeRecording, MicReceiver, type DecoderConfig, type MicInfo, type ReceivedFile, type SessionCallbacks } from '../audio/receiverSession';
+import { decodeRecording, MicReceiver, type AudioHealth, type DecoderConfig, type MicInfo, type SessionCallbacks } from '../audio/receiverSession';
+import { MicError, micDiagnosticsText, type MicDiagnostics } from '../audio/microphone';
+import { ReceivedList, SuccessCard, type ReceivedEntry } from './ReceivedFiles';
+import { ObjectUrls } from '../utils/save';
 import type { WaveformAnalysis } from '../modem/quiet/spectrum';
 import { QUIET_BANDS, validateQuietConfig, QUIET_PRESETS } from '../modem/quiet/profiles';
 import { PROFILES } from '../modem/profiles';
@@ -10,7 +13,6 @@ import type { TransferSnapshot } from '../transfer/receiver';
 import type { ToneReport } from '../workers/messages';
 import { formatBytes } from '../utils/bytes';
 import { AnalysisStats, QUIET_DESCRIPTION, QuietSafetyNote, SpectrumChart, TEST_TONES } from './QuietCommon';
-import { ReceivedFileCard } from './ReceivePanel';
 import { Notice, Progress, Stat } from './ui';
 import { copyText, receiverReport } from '../v71/report';
 import { APP_VERSION } from '../version';
@@ -90,6 +92,31 @@ function transferStatus(t: TransferSnapshot, snap: EngineSnapshot, stalled: bool
   return 'Receiving file';
 }
 
+/** V8: one plain-language receiver state (microphone first, then the transfer). */
+function receiverState(a: {
+  starting: boolean;
+  listening: boolean;
+  health: AudioHealth | null;
+  micErr: MicError | null;
+  t: TransferSnapshot | null;
+  snap: EngineSnapshot | null;
+  stalled: boolean;
+}): { text: string; detail?: string; kind: 'ready' | 'problem' | 'busy' | 'idle' } {
+  if (a.starting) return { text: 'Initializing microphone…', kind: 'busy' };
+  if (a.micErr) return { text: a.micErr.kind === 'permission-denied' ? 'Microphone permission required' : 'Microphone could not start', kind: 'problem' };
+  if (!a.listening) return { text: 'Not listening — press Start listening', kind: 'idle' };
+  const h = a.health;
+  if (!h || h.state === 'starting') return { text: 'Initializing microphone… (waiting for audio)', kind: 'busy' };
+  if (h.state !== 'running') return { text: 'Microphone interrupted', detail: h.detail, kind: 'problem' };
+  const active = a.t && a.t.status !== 'verified' ? a.t : null;
+  if (active && a.snap) {
+    const s = transferStatus(active, a.snap, a.stalled);
+    return { text: s, kind: s.startsWith('Incomplete') ? 'problem' : 'busy' };
+  }
+  if (a.snap && a.snap.sync !== 'searching') return { text: 'Incoming transmission detected', kind: 'busy' };
+  return { text: 'Ready to receive', detail: 'The microphone is delivering audio and the decoder is running.', kind: 'ready' };
+}
+
 export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings; onBusy: (b: boolean) => void }) {
   const env = useMemo(() => checkEnvironment(), []);
   const [listening, setListening] = useState(false);
@@ -97,7 +124,14 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
   const [error, setError] = useState<string | null>(null);
   const [snap, setSnap] = useState<EngineSnapshot | null>(null);
   const [spectrum, setSpectrum] = useState<{ analysis: WaveformAnalysis; filtered?: WaveformAnalysis; tones: ToneReport[] } | null>(null);
-  const [files, setFiles] = useState<Array<ReceivedFile & { url: string }>>([]);
+  const [files, setFiles] = useState<ReceivedEntry[]>([]);
+  /** V8: the file whose success card is shown (stays until dismissed). */
+  const [shownId, setShownId] = useState<number | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [health, setHealth] = useState<AudioHealth | null>(null);
+  const [micErr, setMicErr] = useState<MicError | null>(null);
+  const [micDiag, setMicDiag] = useState<MicDiagnostics | null>(null);
+  const urls = useRef(new ObjectUrls());
   const [importing, setImporting] = useState(false);
   const [source, setSource] = useState<'mic' | 'wav' | null>(null);
   const [lastProgressAt, setLastProgressAt] = useState(0);
@@ -109,17 +143,19 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       onSnapshot: (s) => setSnap(s),
       onLogs: () => {},
       onFile: (f) => {
-        const url = URL.createObjectURL(new Blob([f.bytes.buffer as ArrayBuffer], { type: 'application/octet-stream' }));
-        setFiles((list) => (list.some((x) => x.transferId === f.transferId) ? list : [{ ...f, url }, ...list]));
+        const url = urls.current.get(String(f.transferId), () => new Blob([f.bytes.buffer as ArrayBuffer], { type: f.mime || 'application/octet-stream' }));
+        setFiles((list) => (list.some((x) => x.transferId === f.transferId) ? list : [{ ...f, url, receivedAt: performance.now(), security: null }, ...list]));
+        setShownId(f.transferId);
       },
       onError: setError,
+      onAudioState: (h) => setHealth(h),
       onSpectrum: (m) => setSpectrum({ analysis: m.analysis, filtered: m.filtered, tones: m.tones }),
     }),
     [],
   );
   const receiverRef = useRef<MicReceiver | null>(null);
   receiverRef.current ??= new MicReceiver(callbacks);
-  useEffect(() => () => receiverRef.current?.reset(), []);
+  useEffect(() => () => { receiverRef.current?.reset(); urls.current.revokeAll(); }, []);
   useEffect(() => onBusy(listening || importing), [listening, importing, onBusy]);
 
   const v6 = settings.v6.modem === 'v6';
@@ -153,24 +189,47 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
     const cfg = config();
     if (!cfg) return;
     setError(null);
+    setMicErr(null);
+    setStarting(true);
     try {
       const info = await receiverRef.current!.start(cfg);
       setMic(info);
+      setMicDiag(info.diagnostics);
       setListening(true);
       setSource('mic');
     } catch (e) {
-      setError((e as Error).message);
+      if (e instanceof MicError) {
+        setMicErr(e);
+        setMicDiag(e.diagnostics ?? receiverRef.current!.diagnostics);
+      } else setError((e as Error).message);
+    } finally {
+      setStarting(false);
     }
+  };
+  /** V8: resume after an interruption (a fresh stream; the decoder keeps every packet). */
+  const resume = async () => {
+    receiverRef.current?.stop();
+    setListening(false);
+    await start();
   };
   const stop = useCallback(() => {
     receiverRef.current?.stop();
     setListening(false);
+    setStarting(false);
   }, []);
   const reset = () => {
     receiverRef.current?.reset();
     setListening(false);
     setSnap(null);
     setSpectrum(null);
+    setFiles([]);
+    setShownId(null);
+    urls.current.revokeAll();
+  };
+  const removeFile = (id: number) => {
+    urls.current.revoke(String(id));
+    setFiles((l) => l.filter((f) => f.transferId !== id));
+    if (shownId === id) setShownId(null);
   };
   const resetTones = () => receiverRef.current?.resetSpectrum();
 
@@ -198,6 +257,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
   // Profiles that the actual microphone rate cannot support (validated against the real rate after start).
   const unsupportedAtMic = mic ? QUIET_PRESETS.filter((p) => validateQuietConfig(p.config, mic.sampleRate).length).map((p) => p.name) : [];
   const detecting = !!snap && snap.sync !== 'searching';
+  const shown = files.find((f) => f.transferId === shownId) ?? null;
   const toneRows = (spectrum?.tones ?? []).filter((x) => !mic || x.hz <= mic.sampleRate / 2 - 1000);
 
   return (
@@ -214,13 +274,33 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       {!canListen && <Notice kind="error">No valid quiet profile to listen for{listen.errors.length ? `: ${listen.errors.join('; ')}` : ''}.</Notice>}
 
       <div className="buttons">
-        <button className="primary" disabled={listening || importing || !canListen || !env.getUserMedia} onClick={start}>Start listening</button>
-        <button disabled={!listening} onClick={stop}>Stop listening</button>
+        <button className="primary" disabled={listening || starting || importing || !canListen || !env.getUserMedia} onClick={start}>Start listening</button>
+        <button disabled={!listening && !starting} onClick={stop}>Stop listening</button>
         <button disabled={importing} onClick={() => wavInput.current?.click()}>{importing ? 'Decoding…' : 'Import WAV…'}</button>
         <button disabled={listening || importing} onClick={reset}>Clear</button>
         <input ref={wavInput} type="file" hidden accept=".wav,audio/wav,audio/x-wav" onChange={(e) => { void importWav(e.target.files?.[0]); e.target.value = ''; }} />
       </div>
-      {listening && <p className="mic-on">● Microphone on — listening for quiet transmissions</p>}
+      {(() => {
+        const st = receiverState({ starting, listening, health, micErr, t, snap, stalled });
+        return (
+          <>
+            <p className={`receiver-state ${st.kind}`} role="status">{st.text}</p>
+            {st.detail && <p className="small">{st.detail}</p>}
+            {listening && health?.needsUser && <div className="buttons"><button className="primary big" onClick={() => void resume()}>Resume listening</button></div>}
+          </>
+        );
+      })()}
+      {shown && <SuccessCard file={shown} onDismiss={() => setShownId(null)} />}
+      {micErr && <Notice kind="error">{micErr.message}</Notice>}
+      {micDiag && (
+        <details open={!!micErr}>
+          <summary>Microphone and audio diagnostics</summary>
+          <pre className="small diag-text">{micDiagnosticsText(receiverRef.current?.diagnostics ?? micDiag)}</pre>
+          <button onClick={() => void copyText(`Acoustic File Transfer ${APP_VERSION} — microphone report\n${micDiagnosticsText(receiverRef.current?.diagnostics ?? micDiag)}`).then((ok) => setCopied(ok ? 'Microphone report copied.' : 'Copying failed (clipboard not available).'))}>
+            Copy microphone report
+          </button>
+        </details>
+      )}
 
       <div className="stats">
         <Stat label="Source">{source === 'mic' ? (listening ? 'microphone (live)' : 'microphone (stopped)') : source === 'wav' ? 'imported WAV' : '—'}</Stat>
@@ -283,7 +363,6 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
 
       {t && t.status !== 'verified' && snap && (
         <>
-          <p><strong>{transferStatus(t, snap, stalled)}</strong></p>
           <Progress
             value={t.packetCount ? (t.erasure ? Math.min(1, (received + Math.min(t.erasure.repairsHeld, t.missing ?? 0)) / t.packetCount) : received / t.packetCount) : 0}
             label={`${received} of ${t.packetCount ?? '?'} file packets${t.fileSize != null ? ` · ${formatBytes(t.fileSize)}` : ''}`}
@@ -297,7 +376,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           {t.status === 'failed' && <Notice kind="error">Verification failed: the reconstructed file does not match its SHA-256. Nothing was saved. Ask the sender to send again.</Notice>}
         </>
       )}
-      {stalled && (
+      {stalled && health?.state === 'running' && (
         <Notice kind="warn">
           No progress for 30 s. These devices may not reproduce or capture the selected frequencies reliably. Try: moving the devices closer or
           pointing the speaker at the microphone; another quiet profile (e.g. 17.5–19 kHz Compatibility) on the sender; a moderately higher
@@ -305,7 +384,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
         </Notice>
       )}
       {error && <Notice kind="error">{error}</Notice>}
-      {files.map((f) => <ReceivedFileCard key={f.transferId} file={f} />)}
+      <ReceivedList files={files.filter((f) => f.transferId !== shownId)} onRemove={removeFile} />
 
       {spectrum && (
         <details open>

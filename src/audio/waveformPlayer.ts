@@ -1,5 +1,6 @@
 import { Resampler } from '../dsp/resampler';
-import { createAudioContext, preferPlaybackSession } from './environment';
+import { audioSession } from './audioSession';
+import { createAudioContext } from './environment';
 
 /**
  * Plays 48 kHz waveforms produced by the V3 session (control replies, data windows)
@@ -11,9 +12,11 @@ export class WaveformPlayer {
   private readonly ctx: AudioContext;
   private queueEnd = 0;
   private sources = new Set<AudioBufferSourceNode>();
+  private readonly releaseSession: () => void;
 
+  /** V8: a player used next to a live microphone takes no session action of its own (the capture hold decides). */
   constructor() {
-    preferPlaybackSession();
+    this.releaseSession = audioSession.acquire('playback', 'reply player');
     let ctx: AudioContext;
     try {
       ctx = createAudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
@@ -67,5 +70,6 @@ export class WaveformPlayer {
     }
     this.sources.clear();
     void this.ctx.close();
+    this.releaseSession();
   }
 }

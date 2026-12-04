@@ -29,6 +29,29 @@ type Status = 'idle' | 'playing' | 'finished' | 'stopped';
  * DONE or with how many packets it still needs; only that many NEW recovery packets are
  * sent). One-burst files keep the unchanged V6 transmission (Reliability sends it twice).
  */
+/** V8: one sender state; playback ending is never shown as delivery. */
+function senderState(status: string, repair: RepairSenderSnapshot | null, feedback: boolean): { text: string; detail?: string; kind: 'ready' | 'problem' | 'busy' | 'idle' } | null {
+  if (repair) {
+    switch (repair.state) {
+      case 'sending':
+        return repair.repairPasses || repair.blindPasses ? { text: 'Recovering — sending missing data', kind: 'busy' } : { text: 'Transmitting', kind: 'busy' };
+      case 'listening':
+        return { text: 'Transmission finished — awaiting confirmation', detail: 'listening for the receiver’s answer', kind: 'busy' };
+      case 'confirmed':
+        return { text: 'Delivered successfully', detail: 'confirmed by the receiver', kind: 'ready' };
+      case 'unconfirmed':
+        return { text: 'Transmission finished — delivery unconfirmed', detail: 'no answer was heard; check the receiving device', kind: 'idle' };
+      case 'failed':
+        return { text: 'Not delivered', detail: repair.status, kind: 'problem' };
+      case 'cancelled':
+        return { text: 'Stopped', kind: 'idle' };
+    }
+  }
+  if (status === 'playing') return { text: 'Transmitting', kind: 'busy' };
+  if (status === 'finished') return { text: 'Transmission finished — delivery unconfirmed', detail: feedback ? 'no confirmation' : 'one-way transfer: only the receiving device can confirm the file', kind: 'idle' };
+  return null;
+}
+
 export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSettings; onSettings: (s: AppSettings) => void; onBusy: (b: boolean) => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [plan, setPlan] = useState<Q6Plan | null>(null);
@@ -269,6 +292,10 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
           <p className="small muted">Output {progress.sampleRate} Hz (synthesised directly at this rate) · measured peak {progress.peak.toFixed(3)} · RMS {progress.rms.toFixed(3)} (digital)</p>
         </>
       )}
+      {(() => {
+        const st = senderState(status, repair, !!plan && !plan.single && !!plan.layout && decision.feedback);
+        return st ? <p className={`receiver-state ${st.kind}`} role="status">{st.text}{st.detail ? <span className="small muted"> — {st.detail}</span> : null}</p> : null;
+      })()}
       {repair && (
         <p className={repair.state === 'confirmed' ? 'ok small' : 'small'}>
           {repair.status}
@@ -326,7 +353,12 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
           deliver sooner here.
         </Notice>
       )}
-      {repair?.state === 'confirmed' && <Notice kind="ok">Delivered: the receiver verified the SHA-256 and confirmed it acoustically.</Notice>}
+      {repair?.state === 'confirmed' && (
+        <Notice kind="ok">
+          ✓ Delivered successfully: the receiver reported, acoustically, that it rebuilt the file and verified its SHA-256. This transfer was not
+          encrypted, so the acknowledgement is not authenticated (another nearby device could imitate it).
+        </Notice>
+      )}
       {repair?.state === 'failed' && <Notice kind="error">{repair.status}. Move the devices closer, choose Reliability, or send again.</Notice>}
       {status === 'finished' && repair?.state !== 'confirmed' && (
         <Notice kind="ok">

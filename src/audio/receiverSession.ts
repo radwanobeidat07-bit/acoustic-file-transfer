@@ -3,7 +3,9 @@ import type { Q6Band } from '../modem/quiet6/params';
 import type { EngineSnapshot, LogEntry } from '../transfer/engine';
 import type { FromWorker, LinkCommand, RepairAnswerConfig, SessionInit, SpectrumRequest, ToWorker } from '../workers/messages';
 import { WaveformPlayer } from './waveformPlayer';
-import { acquireWakeLock, createAudioContext, describeMediaError } from './environment';
+import { audioSession } from './audioSession';
+import { acquireWakeLock, createAudioContext } from './environment';
+import { describeTrack, emptyDiagnostics, MicError, micErrorMessage, microphonePermission, openMicrophone, type MicDiagnostics } from './microphone';
 import { decodeWav } from './wav';
 
 export type ReceivedFile = Omit<Extract<FromWorker, { type: 'file' }>, 'type'>;
@@ -25,6 +27,19 @@ export interface SessionCallbacks {
   onQ6Control?(transferId: number, payload: Uint8Array, seq: number): void;
   /** V7.2: a quiet burst was acquired but not decoded. */
   onQ6Undecoded?(stage: 'header-rejected' | 'crc-failed'): void;
+  /** V8: the live microphone pipeline changed health (interruption, mute, end, recovery). */
+  onAudioState?(h: AudioHealth): void;
+}
+
+/**
+ * V8: health of the live capture pipeline. "running" only once microphone samples
+ * actually reach the decoder.
+ */
+export interface AudioHealth {
+  state: 'starting' | 'running' | 'no-samples' | 'interrupted' | 'muted' | 'ended' | 'stopped';
+  detail: string;
+  /** The user must press a button to resume (the browser needs a gesture or a new stream). */
+  needsUser: boolean;
 }
 
 export interface MicInfo {
@@ -33,7 +48,12 @@ export interface MicInfo {
   /** Settings actually applied by the browser (may ignore our requests). */
   applied: { echoCancellation?: boolean | string; noiseSuppression?: boolean; autoGainControl?: boolean; sampleRate?: number; channelCount?: number };
   supported: { echoCancellation?: boolean; noiseSuppression?: boolean; autoGainControl?: boolean };
+  /** V8: full initialisation report (copyable). */
+  diagnostics: MicDiagnostics;
 }
+
+/** ms to wait for the first microphone samples before reporting "no samples". */
+export const FIRST_SAMPLES_TIMEOUT_MS = 2500;
 
 export interface DecoderConfig {
   /** Physical layers to listen for (all of them in "auto" mode). */
@@ -97,6 +117,12 @@ export class MicReceiver {
   private wakeLock: { release(): Promise<void> } | null = null;
   private player: WaveformPlayer | null = null;
   analyser: AnalyserNode | null = null;
+  private starting = false;
+  private startToken = 0;
+  private diag: MicDiagnostics | null = null;
+  private releaseSession: (() => void) | null = null;
+  private unwatch: (() => void) | null = null;
+  private healthState: AudioHealth['state'] = 'stopped';
 
   constructor(private readonly cb: SessionCallbacks) {}
 
@@ -107,39 +133,84 @@ export class MicReceiver {
   /**
    * Start the microphone. With `session`, also start a V3 bidirectional session: this
    * device then plays the session's transmissions through its speaker as well.
+   *
+   * V8 order (everything before the first await runs inside the user's tap):
+   *   1. capture hold on the page audio session → "play-and-record" where the API exists
+   *   2. reply player (if this receiver answers) — no longer forces "playback"
+   *   3. AudioContext created and resume() requested
+   *   4. getUserMedia with the bounded fallback ladder (src/audio/microphone.ts)
+   *   5. capture worklet; resolves once the context runs. `diagnostics.timing.firstSamples`
+   *      and onAudioState('running') follow when samples actually arrive.
    */
   async start(cfg: DecoderConfig, session?: SessionInit): Promise<MicInfo> {
+    if (this.ctx || this.starting) throw new Error('already listening');
+    const token = ++this.startToken;
+    this.starting = true;
+    const cancelled = () => token !== this.startToken;
+    const t0 = performance.now();
+    const diag = emptyDiagnostics();
+    this.diag = diag;
+    this.releaseSession?.();
+    this.releaseSession = audioSession.acquire('capture', 'microphone');
     if ((session || cfg.repairAnswers) && !this.player) this.player = new WaveformPlayer(); // inside the user gesture
-    if (this.ctx) throw new Error('already listening');
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
-        video: false,
-      });
-    } catch (e) {
-      throw new Error(describeMediaError(e));
-    }
-    const track = stream.getAudioTracks()[0];
-    const settings = track.getSettings();
-    let ctx: AudioContext;
-    let source: MediaStreamAudioSourceNode;
+    const permission = microphonePermission();
+    let ctx: AudioContext | null = null;
+    let stream: MediaStream | null = null;
+    const fail = (e: unknown): never => {
+      stream?.getTracks().forEach((t) => t.stop());
+      if (ctx) void ctx.close();
+      if (token === this.startToken) {
+        this.starting = false;
+        this.releaseSession?.();
+        this.releaseSession = null;
+      }
+      diag.sessionEvents = audioSession.status().events.map((e) => `${e.t} ${e.what}`);
+      throw e instanceof MicError ? e : new MicError('unknown', micErrorMessage('unknown', (e as Error)?.message), null, null, diag);
+    };
     try {
       ctx = createAudioContext({ latencyHint: 'interactive' });
+      void ctx.resume().catch(() => undefined);
+    } catch (e) {
+      return fail(new MicError('worklet-failed', micErrorMessage('worklet-failed', (e as Error).message), null, null, diag));
+    }
+    try {
+      stream = await openMicrophone(diag, { cancelled });
+    } catch (e) {
+      diag.permission = await permission;
+      return fail(e);
+    }
+    diag.permission = await permission;
+    diag.timing.stream = Math.round(performance.now() - t0);
+    if (cancelled()) return fail(new MicError('cancelled', micErrorMessage('cancelled'), null, null, diag));
+    const track = stream.getAudioTracks()[0];
+    describeTrack(track, diag.requested, diag);
+    const settings = track.getSettings();
+    let source: MediaStreamAudioSourceNode;
+    try {
       source = ctx.createMediaStreamSource(stream);
     } catch {
       // Firefox requires the context rate to match the device rate.
+      void ctx.close();
       ctx = createAudioContext({ sampleRate: settings.sampleRate });
       source = ctx.createMediaStreamSource(stream);
     }
     try {
       await ctx.resume();
-      await ctx.audioWorklet.addModule(new URL('capture-worklet.js', document.baseURI).href);
     } catch (e) {
-      stream.getTracks().forEach((t) => t.stop());
-      void ctx.close();
-      throw new Error(`Could not start audio processing: ${(e as Error).message}`);
+      return fail(new MicError('context-suspended', micErrorMessage('context-suspended'), (e as Error).name, (e as Error).message, diag));
     }
+    if (ctx.state !== 'running') return fail(new MicError('context-suspended', micErrorMessage('context-suspended'), null, `AudioContext state ${ctx.state}`, diag));
+    diag.timing.context = Math.round(performance.now() - t0);
+    diag.contextState = ctx.state;
+    diag.contextRate = ctx.sampleRate;
+    try {
+      await ctx.audioWorklet.addModule(new URL('capture-worklet.js', document.baseURI).href);
+      diag.worklet = 'ok';
+    } catch (e) {
+      diag.worklet = 'failed';
+      return fail(new MicError('worklet-failed', micErrorMessage('worklet-failed', (e as Error).message), (e as Error).name, (e as Error).message, diag));
+    }
+    if (cancelled()) return fail(new MicError('cancelled', micErrorMessage('cancelled'), null, null, diag));
 
     const key = `${JSON.stringify(cfg)}@${ctx.sampleRate}`;
     // Reuse the worker (and every packet it holds) unless the decoder configuration
@@ -185,8 +256,9 @@ export class MicReceiver {
     this.stream = stream;
     this.node = node;
     this.analyser = analyser;
+    this.starting = false;
+    this.watch(ctx, track, node, diag, t0);
     this.wakeLock = await acquireWakeLock();
-    track.addEventListener('ended', () => this.cb.onError('The microphone was disconnected.'));
 
     const caps = (track.getCapabilities?.() ?? {}) as MediaTrackCapabilities;
     const capBool = (v: unknown) => (Array.isArray(v) ? v.includes(false) : undefined);
@@ -205,7 +277,80 @@ export class MicReceiver {
         noiseSuppression: capBool(caps.noiseSuppression),
         autoGainControl: capBool(caps.autoGainControl),
       },
+      diagnostics: diag,
     };
+  }
+
+  /** The latest initialisation / health report (also after a failed start). */
+  get diagnostics(): MicDiagnostics | null {
+    if (this.diag) {
+      this.diag.sessionEvents = audioSession.status().events.map((e) => `${e.t} ${e.what}`);
+      this.diag.sessionState = audioSession.state;
+      this.diag.sessionTypeAfter = audioSession.type;
+      if (this.ctx) this.diag.contextState = this.ctx.state;
+      const tr = this.stream?.getAudioTracks()[0];
+      if (tr) { this.diag.trackState = tr.readyState; this.diag.trackMuted = tr.muted; }
+    }
+    return this.diag;
+  }
+
+  get health(): AudioHealth['state'] {
+    return this.healthState;
+  }
+
+  private setHealth(state: AudioHealth['state'], detail: string, needsUser = false): void {
+    if (state === this.healthState && state !== 'interrupted') return;
+    this.healthState = state;
+    this.cb.onAudioState?.({ state, detail, needsUser });
+  }
+
+  /** V8: lifecycle observers for one started pipeline (removed by stop()). */
+  private watch(ctx: AudioContext, track: MediaStreamTrack, node: AudioWorkletNode, diag: MicDiagnostics, t0: number): void {
+    const offs: Array<() => void> = [];
+    const on = <T extends EventTarget>(target: T, ev: string, fn: () => void) => {
+      target.addEventListener(ev, fn);
+      offs.push(() => target.removeEventListener(ev, fn));
+    };
+    this.setHealth('starting', 'Microphone opened — waiting for audio samples');
+    let lastFrames = 0;
+    node.port.onmessage = (e: MessageEvent<{ type: string; frames: number }>) => {
+      if (e.data?.type !== 'stats') return;
+      diag.samplesReceived = e.data.frames;
+      if (diag.timing.firstSamples === null) diag.timing.firstSamples = Math.round(performance.now() - t0);
+      if (e.data.frames > lastFrames && this.healthState !== 'running' && this.healthState !== 'muted') this.setHealth('running', 'Receiving microphone audio');
+      lastFrames = e.data.frames;
+    };
+    const firstTimer = window.setTimeout(() => {
+      if (diag.timing.firstSamples === null) this.setHealth('no-samples', 'The microphone opened but delivers no audio. Another app may hold it, or the browser paused it. Press Stop, then Start listening.', true);
+    }, FIRST_SAMPLES_TIMEOUT_MS);
+    offs.push(() => window.clearTimeout(firstTimer));
+    on(track, 'mute', () => { diag.interruptions++; this.setHealth('muted', 'The system muted the microphone (another app, a call or Siri may be using it). Reception resumes automatically when it is released.'); });
+    on(track, 'unmute', () => this.setHealth('running', 'Microphone audio resumed'));
+    on(track, 'ended', () => { diag.interruptions++; this.setHealth('ended', 'The microphone stopped (disconnected, permission revoked or taken by the system). Packets received so far are kept: press Resume listening.', true); });
+    const onCtx = () => {
+      const st = ctx.state as string;
+      diag.contextState = st;
+      if (st === 'running') {
+        if (track.readyState === 'live' && !track.muted) this.setHealth('running', 'Audio processing resumed');
+      } else if (st === 'suspended' || st === 'interrupted') {
+        diag.interruptions++;
+        this.setHealth('interrupted', st === 'interrupted' ? 'Audio was interrupted by the system (a call, Siri or another app). Trying to resume…' : 'Audio processing was suspended by the browser.', false);
+        void ctx.resume().catch(() => this.setHealth('interrupted', 'Audio processing is paused: press Resume listening.', true));
+      }
+    };
+    on(ctx, 'statechange', onCtx);
+    offs.push(audioSession.onStateChange((st) => {
+      if (st === 'interrupted') { diag.interruptions++; this.setHealth('interrupted', 'The audio session was interrupted (a call, Siri or another app). Trying to resume when it ends…'); }
+      else if (st === 'active' && ctx.state !== 'running') void ctx.resume().catch(() => undefined);
+    }));
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (ctx.state !== 'running') void ctx.resume().catch(() => this.setHealth('interrupted', 'Audio processing is paused: press Resume listening.', true));
+      if (track.readyState === 'ended') this.setHealth('ended', 'The microphone stopped while the page was in the background. Packets received so far are kept: press Resume listening.', true);
+    };
+    on(document, 'visibilitychange', onVisible);
+    on(window, 'pageshow', onVisible);
+    this.unwatch = () => offs.forEach((f) => f());
   }
 
   /** V4 link-layer command (Nearby devices mode). */
@@ -226,6 +371,10 @@ export class MicReceiver {
   }
 
   stop(): void {
+    this.startToken++; // cancels a start still in progress
+    this.starting = false;
+    this.unwatch?.();
+    this.unwatch = null;
     this.player?.close();
     this.player = null;
     this.node?.disconnect();
@@ -237,6 +386,9 @@ export class MicReceiver {
     this.ctx = null;
     this.analyser = null;
     this.wakeLock = null;
+    this.releaseSession?.();
+    this.releaseSession = null;
+    if (this.healthState !== 'stopped') this.setHealth('stopped', 'Not listening');
   }
 
   /** Discard all received state. */

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AcousticPlayer, exportWav, type PlaybackProgress } from '../audio/player';
-import { createAudioContext, preferPlaybackSession } from '../audio/environment';
+import { audioSession } from '../audio/audioSession';
+import { createAudioContext } from '../audio/environment';
 import { createTransmitter } from '../modem/transmitter';
 import { QUIET_BANDS, quietRates, getQuietPreset } from '../modem/quiet/profiles';
 import { analyzeWaveform, type WaveformAnalysis } from '../modem/quiet/spectrum';
@@ -162,7 +163,7 @@ function QuietSendPanelV5({ settings, onSettings, onBusy }: { settings: AppSetti
   const playTones = async () => {
     setError(null);
     try {
-      preferPlaybackSession();
+      const release = audioSession.acquire('playback', 'test tones');
       const ctx = (toneCtx.current ??= createAudioContext({ latencyHint: 'playback' }));
       await ctx.resume();
       const freqs = supportedTestTones(ctx.sampleRate);
@@ -172,7 +173,7 @@ function QuietSendPanelV5({ settings, onSettings, onBusy }: { settings: AppSetti
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.connect(ctx.destination);
-      src.onended = () => setToneState(null);
+      src.onended = () => { setToneState(null); release(); };
       src.start();
       setToneState(`Playing ${freqs.length} test tones (${freqs.map((f) => (f / 1000).toFixed(1)).join(', ')} kHz) at ${ctx.sampleRate} Hz output, ${testSequenceSeconds(freqs.length).toFixed(1)} s`);
       (toneCtx.current as AudioContext & { _src?: AudioBufferSourceNode })._src = src;
