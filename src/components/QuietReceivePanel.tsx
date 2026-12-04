@@ -12,6 +12,8 @@ import { formatBytes } from '../utils/bytes';
 import { AnalysisStats, QUIET_DESCRIPTION, QuietSafetyNote, SpectrumChart, TEST_TONES } from './QuietCommon';
 import { ReceivedFileCard } from './ReceivePanel';
 import { Notice, Progress, Stat } from './ui';
+import { copyText, receiverReport } from '../v71/report';
+import { APP_VERSION } from '../version';
 import { bandEdges, getQ6Profile, Q6_BANDS } from '../modem/quiet6/params';
 import type { Q6Snapshot } from '../transfer/engine';
 
@@ -70,16 +72,21 @@ function Q6Diagnostics({ q }: { q: Q6Snapshot }) {
 
 /** V7.1 user-facing state of a transfer (recovery-aware). */
 function transferStatus(t: TransferSnapshot, snap: EngineSnapshot, stalled: boolean): string {
-  if (t.status === 'verified') return 'Transfer complete';
-  if (t.status === 'verifying') return t.erasure?.reconstructed ? 'Recovering missing data — verifying file' : 'Verifying file';
-  if (t.status === 'failed') return 'Transfer incomplete: verification failed';
+  if (t.status === 'verified') return 'Completed — SHA-256 verified';
+  if (t.status === 'verifying') return t.erasure?.reconstructed ? 'Reconstructing missing packets — verifying the file' : 'Verifying the file';
+  if (t.status === 'failed') return 'Incomplete: verification failed';
   const last = snap.quiet6?.journal.at(-1);
   const reply = snap.repairReplies?.filter((r) => r.transferId === t.transferId).at(-1);
   const recentReply = reply && snap.repairReplies && reply === snap.repairReplies.at(-1) && last && last.frame?.startsWith('TRAILER');
   if (t.packetCount == null) return 'Receiving file (waiting for the file description)';
-  if (recentReply && reply.message === 'need') return `Requesting missing packets (${reply.needed} more needed)`;
+  if (recentReply && reply.message === 'need') {
+    // V7.2: tell "decided" from "playing" from "played" (playback timestamps of the reply).
+    if (reply.playStartT == null) return `Requesting repair: ${reply.needed} more packet(s) needed (request queued)`;
+    if (reply.playEndT == null) return `Requesting repair: sending the request (${reply.needed} more packet(s) needed)`;
+    return `Repair requested (${reply.needed} more packet(s)) — waiting for the sender's repair packets`;
+  }
   if (last?.frame?.startsWith('REPAIR')) return reply ? 'Receiving repair packets' : 'Receiving recovery packets';
-  if (stalled) return `Transfer incomplete: ${t.erasure ? t.erasure.neededTotal : (t.missing ?? 0)} more packet(s) needed`;
+  if (stalled) return `Incomplete: ${t.erasure ? t.erasure.neededTotal : (t.missing ?? 0)} more packet(s) needed`;
   return 'Receiving file';
 }
 
@@ -94,6 +101,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
   const [importing, setImporting] = useState(false);
   const [source, setSource] = useState<'mic' | 'wav' | null>(null);
   const [lastProgressAt, setLastProgressAt] = useState(0);
+  const [copied, setCopied] = useState<string | null>(null);
   const wavInput = useRef<HTMLInputElement>(null);
 
   const callbacks: SessionCallbacks = useMemo(
@@ -233,8 +241,35 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       {snap && (snap.input.gaps > 0 || (snap.repairReplies?.length ?? 0) > 0) && (
         <p className="small muted">
           {snap.input.gaps > 0 ? `Audio input gaps: ${snap.input.gaps} (${snap.input.lostSamples} samples lost before the decoder). ` : ''}
-          {snap.repairReplies?.length ? `Quiet replies sent to the sender: ${snap.repairReplies.map((r) => (r.message === 'done' ? 'done' : `need ${r.needed}${r.noMeta ? ' + description' : ''}`)).join(', ')}.` : ''}
+          {snap.repairReplies?.length ? `Quiet replies sent to the sender: ${snap.repairReplies.map((r) => `${r.message === 'done' ? 'done' : `need ${r.needed}${r.noMeta ? ' + description' : ''}`}${r.playEndT == null ? (r.playStartT == null ? ' (queued)' : ' (playing)') : ''}`).join(', ')}.` : ''}
         </p>
+      )}
+      {snap && ((snap.repairReplies?.length ?? 0) > 0 || (snap.repairTrailers?.length ?? 0) > 0 || snap.quiet6) && (
+        <div className="buttons">
+          <button
+            onClick={() => {
+              const tr = snap.repairTrailers ?? [];
+              const rp = snap.repairReplies ?? [];
+              const t0 = Math.min(tr[0]?.t ?? Infinity, rp[0]?.t ?? Infinity);
+              void copyText(
+                receiverReport({
+                  version: APP_VERSION,
+                  t0: isFinite(t0) ? t0 : 0,
+                  mic,
+                  transfer: t ? `${t.name ?? '?'} · ${t.status} · ${t.packetCount ?? '?'} packets · missing ${t.missingRanges || 'none'}${t.erasure ? ` · ${t.erasure.sourceReceived} received, ${t.erasure.reconstructed} rebuilt, ${t.erasure.repairsHeld} recovery held, ${t.erasure.neededTotal} more needed` : ''}` : undefined,
+                  stageCounts: snap.quiet6?.stageCounts,
+                  input: snap.input,
+                  replies: rp,
+                  trailers: tr,
+                  journal: snap.quiet6?.journal.slice(-40),
+                }),
+              ).then((ok) => setCopied(ok ? 'Receiver report copied.' : 'Copying failed (clipboard not available).'));
+            }}
+          >
+            Copy receiver report
+          </button>
+          {copied && <span className="small muted">{copied}</span>}
+        </div>
       )}
       {mic && (
         <p className="small muted">
@@ -251,8 +286,12 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           <p><strong>{transferStatus(t, snap, stalled)}</strong></p>
           <Progress
             value={t.packetCount ? (t.erasure ? Math.min(1, (received + Math.min(t.erasure.repairsHeld, t.missing ?? 0)) / t.packetCount) : received / t.packetCount) : 0}
-            label={`${t.name ?? 'Receiving'}: ${received} of ${t.packetCount ?? '?'} file packets${t.erasure ? ` (${t.erasure.sourceReceived} received, ${t.erasure.reconstructed} rebuilt) · ${t.erasure.repairsHeld} recovery packet(s) held${t.packetCount != null ? ` · ${t.erasure.neededTotal ? `${t.erasure.neededTotal} more needed` : 'enough to rebuild'}` : ''}` : ''}${t.fileSize != null ? ` (${formatBytes(t.fileSize)})` : ''}`}
+            label={`${received} of ${t.packetCount ?? '?'} file packets${t.fileSize != null ? ` · ${formatBytes(t.fileSize)}` : ''}`}
           />
+          <p className="small muted">
+            {t.name ?? 'Receiving'}
+            {t.erasure ? ` · ${t.erasure.sourceReceived} received, ${t.erasure.reconstructed} rebuilt · ${t.erasure.repairsHeld} recovery packet(s) held${t.packetCount != null ? ` · ${t.erasure.neededTotal ? `${t.erasure.neededTotal} more needed` : 'enough to rebuild'}` : ''}` : ''}
+          </p>
           {t.packetCount != null && t.missing && !t.erasure ? <p className="small">Missing packets: <code>{t.missingRanges}</code> — ask the sender to send these (Send → “Send only packets”).</p> : null}
           {t.packetCount != null && t.missing && t.erasure && t.erasure.neededTotal > 0 ? <p className="small">Missing file packets: <code>{t.missingRanges}</code>. Any {t.erasure.neededTotal} further packet(s) of this transfer complete it{settings.v7.answerRepairs ? ' — requested automatically from a sender that listens' : ''}.</p> : null}
           {t.status === 'failed' && <Notice kind="error">Verification failed: the reconstructed file does not match its SHA-256. Nothing was saved. Ask the sender to send again.</Notice>}

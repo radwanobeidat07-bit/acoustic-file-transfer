@@ -1,0 +1,50 @@
+{
+ "section": "f",
+ "scale": 1,
+ "generated": "2026-12-04T07:38:58.000Z",
+ "rows": [
+  {
+   "channel": "steady0",
+   "trials": 40,
+   "one": 0,
+   "two": 0
+  },
+  {
+   "channel": "steady1",
+   "trials": 40,
+   "one": 4,
+   "two": 1
+  },
+  {
+   "channel": "steady2",
+   "trials": 40,
+   "one": 15,
+   "two": 22
+  },
+  {
+   "channel": "steady3",
+   "trials": 40,
+   "one": 34,
+   "two": 38
+  },
+  {
+   "channel": "steady4",
+   "trials": 40,
+   "one": 40,
+   "two": 40
+  },
+  {
+   "channel": "fade3",
+   "trials": 40,
+   "one": 25,
+   "two": 32
+  },
+  {
+   "channel": "fade5",
+   "trials": 40,
+   "one": 35,
+   "two": 37
+  }
+ ],
+ "cpuMinutes": 0.24535
+}

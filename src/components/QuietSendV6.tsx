@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AcousticPlayer, type PlaybackProgress } from '../audio/player';
-import { MicReceiver } from '../audio/receiverSession';
+import { MicReceiver, type MicInfo } from '../audio/receiverSession';
 import { Q6_CONTROL_BAND } from '../modem/quiet6/control';
 import type { Q6Burst } from '../modem/quiet6/plan';
 import { decodeRepairMessage } from '../v71/repairMessages';
 import { RepairSender, type RepairSenderSnapshot } from '../v71/repairSender';
 import { describePlan } from '../v71/strategy';
+import { copyText, micLine, micProcessingOn, senderReport } from '../v71/report';
+import { noteFirstPass, recentObservation, speedShouldSuggestAutomatic, type ChannelObservation } from '../v71/channelMemory';
+import { APP_VERSION } from '../version';
 import { encodeWav } from '../audio/wav';
 import { analyzeWaveform, type WaveformAnalysis } from '../modem/quiet/spectrum';
 import { bandEdges, infoBitrate, rawBitrate } from '../modem/quiet6/params';
@@ -36,12 +39,16 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
   const [selection, setSelection] = useState('');
   const [repair, setRepair] = useState<RepairSenderSnapshot | null>(null);
   const [micNote, setMicNote] = useState<string | null>(null);
+  const [senderMic, setSenderMic] = useState<MicInfo | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
   const playerRef = useRef<AcousticPlayer | null>(null);
   const senderRef = useRef<RepairSender | null>(null);
   const micRef = useRef<MicReceiver | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const resolved = q71SendDecision(settings, file?.size);
+  // V7.2: evidence from the last transfer on this channel (memory only, this page session).
+  const [observation, setObservation] = useState<ChannelObservation | null>(() => recentObservation(performance.now()));
+  const resolved = q71SendDecision(settings, file?.size, 48000, observation);
   const decision = resolved.decision;
   const profile = resolved.ok ? decision.profile : null;
   const amplitude = quietAmplitude(settings);
@@ -94,7 +101,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
   };
 
   const prepare = (bursts: Q6Burst[]) => (sr: number) => {
-    const r = q71SendDecision(settings, plan!.info.originalSize, sr);
+    const r = q71SendDecision(settings, plan!.info.originalSize, sr, observation);
     if (!r.ok) throw new Error(`${r.errors.join('; ')}. Choose another V6 profile — Quiet Mode never switches band or to audible transmission on its own.`);
     return { units: renderQ6(plan!, bursts, sr, amplitude), duration: plan!.airtime(bursts), total: bursts.length };
   };
@@ -144,6 +151,11 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
         setRepair(snap);
         if (['confirmed', 'unconfirmed', 'failed', 'cancelled'].includes(snap.state)) {
           releaseMic();
+          if (snap.firstPassLoss !== null) {
+            const o = { t: performance.now(), modeId: plan.profile.mode.id, loss: snap.firstPassLoss };
+            noteFirstPass(o);
+            setObservation(o);
+          }
           if (snap.state !== 'cancelled') { setStatus('finished'); setPasses((n) => n + 1); }
         }
       },
@@ -158,15 +170,17 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
       onLogs: () => {},
       onFile: () => {},
       onError: (m) => setMicNote(`Microphone: ${m}`),
-      onQ6Control: (tid, payload) => {
+      onQ6Control: (tid, payload, seq) => {
         if (tid !== sender.transferId) return;
         const m = decodeRepairMessage(payload);
-        if (m) sender.handle(m);
+        if (m) sender.handle(m, seq);
       },
+      onQ6Undecoded: (stage) => sender.noteUndecoded(stage),
     });
     micRef.current = mic;
     mic
       .start({ profiles: [], maxFileSize: limit, detectionThreshold: settings.detectionThreshold, acceptData: false, quiet6: [Q6_CONTROL_BAND], q6Threshold: settings.v6.threshold })
+      .then((info) => setSenderMic(info))
       .catch((e) => setMicNote(`The microphone is not available (${(e as Error).message}): repair requests cannot be heard, but the recovery packets still work one-way.`));
     try {
       sender.start();
@@ -262,7 +276,56 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
           {repair.timing.firstPassMs !== null ? ` · first pass ${formatDuration(repair.timing.firstPassMs / 1000)}` : ''}
         </p>
       )}
+      {repair && plan && (
+        <details>
+          <summary>Recovery diagnostics (this device, sender)</summary>
+          <p className="small muted">
+            {micLine(senderMic)}
+            {micProcessingOn(senderMic) ? ' — the browser kept some audio processing on: it may weaken the receiver’s quiet answers.' : ''}
+          </p>
+          <p className="small muted">
+            Answers decoded {repair.answersHeard} · detected but unreadable {repair.undecodedAnswers} · polls this pass {repair.polls} · repair rounds {repair.repairPasses}
+            {repair.blindPasses ? ` (+${repair.blindPasses} without an answer)` : ''} · last repair modulation {repair.lastRepairMode ?? '—'} · listen window {(repair.listenMs / 1000).toFixed(1)} s
+          </p>
+          <div className="buttons">
+            <button
+              onClick={() =>
+                void copyText(
+                  senderReport({
+                    version: APP_VERSION,
+                    file: { name: plan.info.name, size: plan.info.originalSize, sha256: toHex(plan.info.sha256), packets: plan.packetCount, repairs: plan.repairCount, packetSize: plan.info.packetSize, groups: plan.layout?.G ?? 0 },
+                    profile: plan.profile.name,
+                    preference: settings.v3.preference,
+                    snapshot: repair,
+                    mic: senderMic,
+                    micNote,
+                  }),
+                ).then((ok) => setCopied(ok ? 'Sender report copied.' : 'Copying failed (clipboard not available).'))
+              }
+            >
+              Copy sender report
+            </button>
+            {copied && <span className="small muted">{copied}</span>}
+          </div>
+          <div className="table-wrap">
+            <table className="bench">
+              <thead><tr><th>Time (s)</th><th>Pass</th><th>Event</th><th>Detail</th></tr></thead>
+              <tbody>
+                {repair.events.slice(-40).map((e, i) => (
+                  <tr key={i}><td>{(e.t / 1000).toFixed(2)}</td><td>{e.pass}</td><td>{e.kind}</td><td>{e.detail ?? ''}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
       {micNote && <Notice kind="warn">{micNote}</Notice>}
+      {settings.v3.preference === 'speed' && speedShouldSuggestAutomatic(observation) && repair && repair.state !== 'sending' && repair.state !== 'listening' && (
+        <Notice kind="info">
+          Speed’s fast coding lost {Math.round((observation?.loss ?? 0) * 100)} % of its first pass on this channel. Automatic (or Reliability) is likely to
+          deliver sooner here.
+        </Notice>
+      )}
       {repair?.state === 'confirmed' && <Notice kind="ok">Delivered: the receiver verified the SHA-256 and confirmed it acoustically.</Notice>}
       {repair?.state === 'failed' && <Notice kind="error">{repair.status}. Move the devices closer, choose Reliability, or send again.</Notice>}
       {status === 'finished' && repair?.state !== 'confirmed' && (

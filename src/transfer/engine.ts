@@ -16,7 +16,7 @@ import { decodeQ6Frame, toV1Frames } from '../modem/quiet6/frames';
 import { FB as Q6_FB, Q6_PROFILES, rawBitrate as q6RawBitrate, validateBand, type Q6Band } from '../modem/quiet6/params';
 import { TransferReceiver, type ReceiverEvent, type TransferSnapshot } from './receiver';
 import { AudibleGate, type GateStats } from '../v7/audibleGate';
-import type { RepairRequestLog } from '../v71/repairRequester';
+import type { RepairRequestLog, TrailerLog } from '../v71/repairRequester';
 
 export interface EngineOptions {
   /**
@@ -176,6 +176,8 @@ export interface EngineSnapshot {
   input: { gaps: number; lostSamples: number };
   /** V7.1: replies sent to quiet senders (set by the decoder worker; null = not answering). */
   repairReplies?: RepairRequestLog[] | null;
+  /** V7.2: TRAILERs heard by the repair requester. */
+  repairTrailers?: TrailerLog[] | null;
 }
 
 /** Physical-layer context of a decoded frame (for V3 sessions: reply in kind, measure the link). */
@@ -204,7 +206,9 @@ export type EngineEvent =
   /** V7.1: a TRAILER ended a pass of a V6 transfer (the sender may now listen for a repair request). */
   | { kind: 'trailer'; transferId: number; listening: boolean; pass: number; listenMs: number; t: number }
   /** V7.1: any V6 burst finished (decoded or not) — lets a repair requester see that the channel is busy. */
-  | { kind: 'q6activity'; t: number };
+  | { kind: 'q6activity'; t: number }
+  /** V7.2: a V6 burst was acquired but not decoded (header CRC-8 or frame CRC-32 failed): lets a repair sender tell "an answer arrived but was unreadable" from silence. */
+  | { kind: 'q6undecoded'; t: number; stage: 'header-rejected' | 'crc-failed' };
 
 interface MfskChannel {
   profile: MfskLinkProfile;
@@ -295,6 +299,7 @@ export class ReceiverEngine {
             this.q6Stages.headerRejected++;
             this.journal({ t: (r.sample - 271) / Q6_FB, band: band.label, stage: 'header-rejected', score: r.score, reason: r.reason });
             this.onEvent({ kind: 'q6activity', t: r.sample / Q6_FB });
+            this.onEvent({ kind: 'q6undecoded', t: r.sample / Q6_FB, stage: 'header-rejected' });
           },
           superseded: (r) => {
             this.q6Stages.superseded++;
@@ -563,6 +568,7 @@ export class ReceiverEngine {
       this.receiver.noteCorrupt(undefined, r.reason, t1);
       this.q6Stages.crcFailed++;
       this.journal({ ...entry, stage: 'crc-failed', reason: r.reason });
+      this.onEvent({ kind: 'q6undecoded', t: t1, stage: 'crc-failed' });
       return;
     }
     this.q6Stages.decoded++;

@@ -412,8 +412,8 @@ describe('V7.1 hybrid recovery between two simulated devices (rendered audio bot
     expect(bytesEqual(p.verifiedFile()!, data)).toBe(true);
   }, 120000);
 
-  it('a repair pass is damaged too: a second round completes it', async () => {
-    const p = await repairPair({ bytes: data, protection: PROT, damage: (b, pass) => (pass === 1 && b.kind === 'data' && b.seq <= 2) || (pass === 2 && b.kind === 'repair') });
+  it('a repair pass is damaged too: a second round completes it (V7.1 escalation rule)', async () => {
+    const p = await repairPair({ bytes: data, protection: PROT, adaptive: false, damage: (b, pass) => (pass === 1 && b.kind === 'data' && b.seq <= 2) || (pass === 2 && b.kind === 'repair') });
     p.sender.start();
     await p.sim.run(p.finished, 150);
     expect(p.sender.state).toBe('confirmed');

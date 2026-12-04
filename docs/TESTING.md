@@ -491,3 +491,68 @@ The V6 golden waveforms (`tests/v7.test.ts`) still pass: an unprotected plan is 
 to V6 6.0.0.
 
 Physical procedure: [V7.1.md](V7.1.md) §9. Physical V7.1 results: **none yet**.
+
+# V7.2 testing
+
+```bash
+npm test                          # includes tests/v72.test.ts (28) — 405 tests in total
+npm run bench:v72                 # docs/benchmark-v72-results.md (simulation; several hours in one process)
+SECTION=d1 npm run bench:v72      # one section; sections: d1 b1 c d2-512 d2-1024 d2-1444 d2-2048 d2-5120 e f
+SECTION=merge npm run bench:v72   # assemble docs/bench-v72/*.md into the results document
+```
+
+`tests/v72.test.ts` covers:
+- **plan:**
+  - the repair ladders per profile;
+  - repair passes in an explicit mode, with META/TRAILER at least as robust and new repair
+    indices only;
+  - a data-mode round is identical to V7.1;
+  - bursts rendered in escalated modes are decoded by the unchanged receiver (the file is
+    rebuilt from 3 repairs alone).
+- **sender state machine** (deterministic clock, no audio):
+  - the computed listen window;
+  - one step up after a 75 % loss, and still one step (not two) after losing all 11 packets;
+  - a round without progress never repeats its mode;
+  - repair indices never repeat;
+  - the paired-copy guard: waits for the second copy, responds once, and responds anyway
+    when the second copy is lost;
+  - late duplicates are ignored and logged;
+  - an unreadable answer causes an early DBPSK poll, while its own echo right after playback
+    is ignored;
+  - silence leads to exactly one bounded blind pass in DBPSK with META, then "not confirmed"
+    (V7.1 mode: no blind pass);
+  - the bound on repair rounds;
+  - DONE confirms;
+  - sender and receiver reports.
+- **receiver requester:**
+  - NEED is sent as two copies, even then odd seq;
+  - its log records queued, playback started and playback completed;
+  - TRAILERs heard are logged.
+- **waveform level** (two simulated devices exchanging rendered audio):
+  - missing first packet, first two, a middle packet, the final packet;
+  - repairs lost in the data mode, then an escalated round completes;
+  - first NEED copy destroyed: no poll needed;
+  - whole reply lost: poll;
+  - a reply delayed by 700 ms still lands inside the listen window;
+  - dead reverse channel: the blind pass delivers the file and the sender honestly says
+    "not confirmed";
+  - insufficient information: no file;
+  - V7.1↔V7.2 compatibility both ways;
+  - a noisy reverse channel;
+  - the unchanged NEED format.
+- **channel memory:**
+  - Automatic starts in the Reliability profile after a heavy DQPSK loss (> 30 %) or a
+    near-total r¾ loss (> 90 %);
+  - Speed, Reliability and one-burst files are unaffected;
+  - expiry after 10 minutes;
+  - the sender reports the first-pass loss.
+
+`tests/v71.test.ts`: the test of V7.1's escalation rule now runs the sender with
+`adaptive: false` (V7.1 behaviour), which is still available and is what the V7.1 benchmark
+rows use.
+
+Not covered by automated tests: frequency offset and clock drift in the *two-way* simulator.
+Both are covered one-way by the V6 tests (`tests/v6.test.ts`). The repair bursts use the
+unchanged V6 demodulator.
+
+Physical procedure: [V7.2.md](V7.2.md) §8. Physical V7.2 results: **none yet**.

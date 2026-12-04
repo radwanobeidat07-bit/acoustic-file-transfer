@@ -1,22 +1,46 @@
 /**
- * V7.1 sender side of the hybrid recovery for direct quiet transfers.
+ * Sender side of the hybrid recovery for direct quiet transfers (V7.1, extended in V7.2).
  *
  *   pass 1: META · DATA (all) · REPAIR (proactive) · META · TRAILER(pass 1, listening)
  *   listen ── DONE ──▶ delivered (receiver-confirmed SHA-256)
  *          ── NEED ──▶ pass 2: [META] · NEW repair packets, per group: need + margin · META · TRAILER(2)
- *                      (round 1 in the data mode; rounds 2+ in the metadata mode, DBPSK r½)
  *          ── silence ▶ poll: TRAILER(pass) again (≤ maxPolls), then "not confirmed"
  *
- * Bounded: at most `maxRepairPasses` repair passes and `maxPolls` polls per pass.
- * Cancellable at any time. A sender that hears nothing never claims delivery: the receiver
- * may still have rebuilt the file from the proactive repair packets.
+ * V7.1 (`adaptive: false`): round 1 in the data mode, rounds 2+ in the metadata mode.
+ *
+ * V7.2 (`adaptive: true`, default):
+ *  - Repair mode chosen from the measured loss, on a ladder in the same band and at the
+ *    same amplitude (q6-fast: DQPSK r¾ → DQPSK r½ → DBPSK r½). The loss of the first pass
+ *    is (first-pass repairs + still needed) / packets sent; of a repair round, the share of
+ *    its packets that did not reduce the receiver's need. > 15 % lost → one step more
+ *    robust; a round that made no progress → at least one step.
+ *    META and TRAILER of a repair pass use the more robust of that mode and the profile's.
+ *  - Margin from the loss estimated at the chosen mode, instead of a fixed 25 %.
+ *  - TRAILERs (first pass and polls) in DBPSK r½: a receiver that cannot read the data
+ *    mode can still be asked to answer (≈ 0.1 s more air time per TRAILER in Speed).
+ *  - The listen window is computed from the reply air time (two copies) and processing
+ *    latency instead of a fixed 4 s; an answer that is detected but cannot be decoded
+ *    triggers an immediate poll instead of waiting for the window to expire.
+ *  - The receiver sends NEED twice (first copy even CONTROL seq, second odd): on the
+ *    first copy the sender waits for the second (it would otherwise talk over it).
+ *  - If no answer at all is heard after the polls, one bounded "blind" pass of repair
+ *    packets in the most robust mode is sent (forward-only recovery), then the polls again.
+ *  - A timestamped event log (sender clock) distinguishes queued, playback started and
+ *    completed, answer detected / decoded / accepted / ignored (and why), repair scheduled.
+ *
+ * Valid data is never retransmitted: every repair packet is a NEW equation of the same
+ * transfer id. Bounded: `maxRepairPasses` repair rounds (+ at most one blind pass) and
+ * `maxPolls` polls per pass. Cancellable at any time. A sender that hears nothing never
+ * claims delivery.
  *
  * The audio side is abstracted (`play`), so the same logic runs in the browser (speaker +
  * microphone worker) and in the bidirectional acoustic simulator.
  */
+import { q6ControlAirtimeMs } from '../modem/quiet6/control';
 import type { Q6Burst, Q6Plan } from '../modem/quiet6/plan';
+import { Q6_MODES } from '../modem/quiet6/params';
 import { groupSize, MAX_REPAIR } from './erasure';
-import type { RepairMessage } from './repairMessages';
+import { MAX_NEED_GROUPS, type RepairMessage } from './repairMessages';
 
 export type RepairSendState = 'sending' | 'listening' | 'confirmed' | 'unconfirmed' | 'failed' | 'cancelled';
 
@@ -31,11 +55,41 @@ export interface RepairSenderIO {
 export interface RepairSenderOptions {
   io: RepairSenderIO;
   plan: Q6Plan;
-  /** How long to listen for the receiver's answer after each pass (ms). */
+  /** How long to listen for the receiver's answer after each pass (ms). Default: computed (V7.2) or 4000 (V7.1). */
   listenMs?: number;
   maxPolls?: number;
   maxRepairPasses?: number;
+  /** V7.2 behaviour (default true); false reproduces V7.1 exactly. */
+  adaptive?: boolean;
+  /** V7.2: allow one blind robust repair pass when nothing at all is heard (default true when adaptive). */
+  blind?: boolean;
   onUpdate?(): void;
+}
+
+export type SenderEventKind =
+  | 'pass-queued'
+  | 'playback-started'
+  | 'playback-completed'
+  | 'listening'
+  | 'answer-detected-undecoded'
+  | 'answer-decoded'
+  | 'answer-ignored'
+  | 'waiting-second-copy'
+  | 'repair-scheduled'
+  | 'poll'
+  | 'blind-pass'
+  | 'listen-timeout'
+  | 'confirmed'
+  | 'unconfirmed'
+  | 'failed'
+  | 'cancelled';
+
+export interface SenderEvent {
+  /** ms since start, sender's monotonic clock. */
+  t: number;
+  kind: SenderEventKind;
+  pass: number;
+  detail?: string;
 }
 
 export interface RepairSenderSnapshot {
@@ -43,17 +97,42 @@ export interface RepairSenderSnapshot {
   pass: number;
   status: string;
   repairPasses: number;
-  /** Repair packets sent after the first pass (on request). */
+  /** Repair packets sent after the first pass (on request or blind). */
   extraRepairs: number;
-  /** Repair rounds sent in the metadata (most robust) mode. */
+  /** Repair rounds sent in a more robust mode than the data mode. */
   robustPasses: number;
+  blindPasses: number;
   polls: number;
   needsHeard: number;
+  answersHeard: number;
+  /** Answers detected (preamble found) but not decodable. */
+  undecodedAnswers: number;
   lastNeed: number | null;
-  timing: { firstPassMs: number | null; confirmedMs: number | null; airMs: number };
+  /** Mode of the last repair round (label). */
+  lastRepairMode: string | null;
+  /** Estimated loss of the last measured pass (0..1). */
+  lastLoss: number | null;
+  /** Packet loss of the first pass (from the first NEED; 0 if the first answer was DONE). */
+  firstPassLoss: number | null;
+  listenMs: number;
+  timing: { firstPassMs: number | null; confirmedMs: number | null; airMs: number; repairAirMs: number };
+  events: SenderEvent[];
 }
 
+/** V7.1 listen window. */
 export const DEFAULT_LISTEN_MS = 4000;
+/** V7.2: the receiver waits this long after the TRAILER before answering (repairRequester default). */
+export const REPLY_TURNAROUND_MS = 250;
+/** V7.2: processing latency budget at each end (capture block, demodulator, worker message). */
+const LATENCY_MS = 450;
+
+/** V7.2 listen window: turnaround, two copies of the largest reply, latency at both ends, output latency margin. */
+export function computedListenMs(groups: number): number {
+  const payload = 5 + 2 * Math.min(MAX_NEED_GROUPS, Math.max(1, groups));
+  return Math.round(REPLY_TURNAROUND_MS + 2 * q6ControlAirtimeMs(payload) + 2 * LATENCY_MS + 300);
+}
+
+const MAX_EVENTS = 200;
 
 export class RepairSender {
   state: RepairSendState = 'sending';
@@ -62,101 +141,257 @@ export class RepairSender {
   private repairPasses = 0;
   private extraRepairs = 0;
   private robustPasses = 0;
+  private blindPasses = 0;
   private needsHeard = 0;
+  private answersHeard = 0;
+  private undecoded = 0;
   private lastNeed: number | null = null;
+  private lastLoss: number | null = null;
+  private firstPassLoss: number | null = null;
+  private lastRepairMode: string | null = null;
+  /** Ladder index of the last repair round (−1: none yet). */
+  private level = -1;
+  /** Repair packets sent in the last round to the groups that asked. */
+  private lastSent = 0;
+  private heardThisPass = false;
+  private listenStart = 0;
   private timer: number | null = null;
+  private guard: { m: RepairMessage; timer: number } | null = null;
   private epoch = 0;
   private t0 = 0;
   private firstPassMs: number | null = null;
   private confirmedMs: number | null = null;
   private airMs = 0;
+  private repairAirMs = 0;
   private status = 'Sending…';
   private readonly next: number[];
+  private readonly adaptive: boolean;
+  readonly events: SenderEvent[] = [];
 
   constructor(private readonly o: RepairSenderOptions) {
     const l = o.plan.layout;
     this.next = l ? Array.from({ length: l.G }, (_, g) => o.plan.firstPassRepairs(g)) : [];
+    this.adaptive = o.adaptive ?? true;
   }
 
   get listenMs(): number {
-    return this.o.listenMs ?? DEFAULT_LISTEN_MS;
+    if (this.o.listenMs !== undefined) return this.o.listenMs;
+    return this.adaptive ? computedListenMs(this.o.plan.layout?.G ?? 1) : DEFAULT_LISTEN_MS;
   }
 
   get transferId(): number {
     return (0x51600000 | this.o.plan.info.tid) >>> 0;
   }
 
+  private get maxPolls(): number {
+    return this.o.maxPolls ?? 2;
+  }
+
   private get done(): boolean {
     return this.state === 'confirmed' || this.state === 'unconfirmed' || this.state === 'failed' || this.state === 'cancelled';
+  }
+
+  private ev(kind: SenderEventKind, detail?: string): void {
+    this.events.push({ t: Math.round(this.o.io.now() - this.t0), kind, pass: this.pass, detail });
+    if (this.events.length > MAX_EVENTS) this.events.shift();
   }
 
   start(): void {
     this.t0 = this.o.io.now();
     this.pass = 1;
-    const bursts = this.o.plan.bursts(undefined, { trailer: { pass: 1, listenMs: this.listenMs } });
-    void this.send(bursts, 'Sending (V7.1 quiet, with recovery packets)…');
+    let bursts = this.o.plan.bursts(undefined, { trailer: { pass: 1, listenMs: this.listenMs } });
+    // V7.2 unequal protection: the TRAILER (it asks the receiver to answer; losing it costs a
+    // whole listen + poll cycle) in DBPSK r½, ≈ 0.1 s more than DQPSK r½ for its ~20 bytes.
+    if (this.adaptive && this.o.plan.profile.metaMode.id !== 0) bursts = bursts.map((x) => (x.kind === 'trailer' ? { ...x, modeId: 0 } : x));
+    void this.send(bursts, 'Sending (quiet, with recovery packets)…', `first pass: ${bursts.length} bursts, data ${this.o.plan.profile.mode.label}`);
   }
 
-  private async send(bursts: Q6Burst[], status: string): Promise<void> {
+  private async send(bursts: Q6Burst[], status: string, what: string, repair = false): Promise<void> {
     const my = ++this.epoch;
     this.clearTimer();
     this.state = 'sending';
     this.status = status;
     this.polls = 0;
+    this.heardThisPass = false;
+    this.ev('pass-queued', what);
     this.o.onUpdate?.();
     const t = this.o.io.now();
+    this.ev('playback-started');
     await this.o.io.play(bursts);
-    this.airMs += this.o.io.now() - t;
+    const dt = this.o.io.now() - t;
+    this.airMs += dt;
+    if (repair) this.repairAirMs += dt;
     if (my !== this.epoch || this.done) return;
+    this.ev('playback-completed', `${(dt / 1000).toFixed(2)} s`);
     if (this.firstPassMs === null) this.firstPassMs = this.o.io.now() - this.t0;
     this.listen(my);
   }
 
   private listen(my: number): void {
     this.state = 'listening';
-    this.status = this.polls ? `Waiting for the receiver's answer (asked again, ${this.polls}/${this.o.maxPolls ?? 2})` : "Waiting for the receiver's answer";
+    this.listenStart = this.o.io.now();
+    this.status = this.polls ? `Listening for recovery requests (asked again, ${this.polls}/${this.maxPolls})` : 'Initial transmission complete — listening for recovery requests';
+    if (this.pass > 1 && !this.polls) this.status = 'Repair sent — listening for the receiver\'s answer';
+    this.ev('listening', `${this.listenMs} ms`);
     this.o.onUpdate?.();
     this.clearTimer();
     this.timer = this.o.io.setTimer(this.listenMs, () => {
       this.timer = null;
       if (my !== this.epoch || this.state !== 'listening') return;
-      if (this.polls >= (this.o.maxPolls ?? 2)) {
-        this.state = 'unconfirmed';
-        this.status = 'No answer from the receiver: delivery not confirmed (the receiver may still have rebuilt the file from the recovery packets)';
-        this.o.onUpdate?.();
-        return;
-      }
-      void this.poll();
+      this.ev('listen-timeout');
+      this.noAnswer();
     });
+  }
+
+  /** The listen window ended (or an unreadable answer arrived): poll, blind pass, or give up. */
+  private noAnswer(): void {
+    if (this.polls < this.maxPolls) return void this.poll();
+    if (this.adaptive && (this.o.blind ?? true) && !this.heardThisPass && this.blindPasses < 1 && this.blindPass()) return;
+    this.state = 'unconfirmed';
+    this.status = 'No answer from the receiver: delivery not confirmed (the receiver may still have rebuilt the file from the recovery packets)';
+    this.ev('unconfirmed');
+    this.o.onUpdate?.();
   }
 
   /** Re-send only the TRAILER of the current pass: asks the receiver to answer again. */
   private async poll(): Promise<void> {
     const my = ++this.epoch;
+    this.clearTimer();
     this.polls++;
     this.state = 'sending';
+    this.ev('poll', `${this.polls}/${this.maxPolls}`);
     this.o.onUpdate?.();
     const t = this.o.io.now();
-    await this.o.io.play([this.o.plan.trailerBurst({ pass: this.pass, listenMs: this.listenMs })]);
+    let tr = this.o.plan.trailerBurst({ pass: this.pass, listenMs: this.listenMs });
+    // V7.2: polls in the most robust mode (a few hundred ms more than DQPSK).
+    if (this.adaptive && this.o.plan.profile.metaMode.id !== 0) tr = { ...tr, modeId: 0 };
+    await this.o.io.play([tr]);
     this.airMs += this.o.io.now() - t;
     if (my !== this.epoch || this.done) return;
     this.listen(my);
   }
 
-  /** A decoded V7.1 repair message whose CONTROL transferId is this transfer's. */
-  handle(m: RepairMessage): void {
+  /**
+   * V7.2: nothing at all heard after the polls (reverse channel lost, or the receiver never
+   * heard a TRAILER). One pass of NEW repair packets for every group in the most robust
+   * mode, with META, bounded to about 1.5× the first pass's air time; then poll again.
+   */
+  private blindPass(): boolean {
+    const plan = this.o.plan, l = plan.layout;
+    if (!l) return false;
+    const ladder = plan.repairLadder;
+    const modeId = ladder[ladder.length - 1];
+    const mode = Q6_MODES[modeId];
+    const first = plan.airtime(plan.bursts());
+    const per = plan.airtime([plan.repairBurst(0, 0)].map((b) => ({ ...b, modeId }))) - 0.12;
+    let budget = Math.max(1, Math.floor((1.5 * first) / Math.max(0.1, per)));
+    const needs: Array<{ g: number; from: number; count: number }> = [];
+    for (let g = 0; g < l.G && budget > 0; g++) {
+      const K = groupSize(l, g);
+      const want = Math.min(budget, plan.firstPassRepairs(g) + Math.max(1, Math.ceil(K / 4)), MAX_REPAIR - this.next[g]);
+      if (want <= 0) continue;
+      needs.push({ g, from: this.next[g], count: want });
+      this.next[g] += want;
+      budget -= want;
+    }
+    if (!needs.length) return false;
+    const total = needs.reduce((a, n) => a + n.count, 0);
+    this.blindPasses++;
+    this.extraRepairs += total;
+    this.lastRepairMode = mode.label;
+    this.level = ladder.length - 1;
+    this.lastSent = total;
+    this.pass++;
+    this.ev('blind-pass', `${total} repair packet(s) in ${mode.label}, no answer heard`);
+    const bursts = plan.repairPass(needs, { meta: true, modeId, trailer: { pass: this.pass, listenMs: this.listenMs } });
+    void this.send(bursts, `No answer heard — sending ${total} extra recovery packet(s) in the most robust modulation`, `blind pass: ${bursts.length} bursts`, true);
+    return true;
+  }
+
+  /** V7.2: a burst was acquired while listening but could not be decoded (likely the answer). */
+  noteUndecoded(stage: string): void {
+    if (this.done || this.state !== 'listening') return;
+    // The tail of our own last burst (room echo, decode latency) cannot be the answer:
+    // the receiver waits REPLY_TURNAROUND_MS after decoding our TRAILER.
+    if (this.o.io.now() - this.listenStart < REPLY_TURNAROUND_MS + LATENCY_MS) return;
+    this.undecoded++;
+    this.heardThisPass = true;
+    this.ev('answer-detected-undecoded', stage);
+    if (!this.adaptive || this.guard) return;
+    // Ask again now instead of waiting for the window to expire. Allow the rest of a
+    // possible second copy to arrive first (one reply air time).
+    const my = this.epoch;
+    this.clearTimer();
+    this.timer = this.o.io.setTimer(q6ControlAirtimeMs(7) + 150, () => {
+      this.timer = null;
+      if (my !== this.epoch || this.state !== 'listening') return;
+      this.noAnswer();
+    });
+  }
+
+  /**
+   * A decoded repair message whose CONTROL transferId is this transfer's. `seq`: the
+   * CONTROL frame's sequence number (V7.2 receivers send an even first copy and an odd
+   * second copy).
+   */
+  handle(m: RepairMessage, seq?: number): void {
     if (this.done) return;
-    if ((m.pass & 0xff) !== (this.pass & 0xff)) return; // an answer to an earlier pass
-    if (this.state !== 'listening' && !(this.state === 'sending' && this.polls > 0)) return;
+    if ((m.pass & 0xff) !== (this.pass & 0xff)) {
+      this.ev('answer-ignored', `${m.type} for pass ${m.pass} (current ${this.pass})`);
+      return;
+    }
+    if (this.state !== 'listening' && !(this.state === 'sending' && this.polls > 0)) {
+      this.ev('answer-ignored', `${m.type} while ${this.state}`);
+      return;
+    }
+    this.answersHeard++;
+    this.heardThisPass = true;
     if (m.type === 'done') {
+      this.ev('answer-decoded', 'DONE');
+      if (this.pass === 1 && this.firstPassLoss === null) this.firstPassLoss = 0;
+      this.clearGuard();
       this.clearTimer();
       this.epoch++;
       this.state = 'confirmed';
       this.confirmedMs = this.o.io.now() - this.t0;
       this.status = `Delivered — the receiver verified the SHA-256 (${(this.confirmedMs / 1000).toFixed(2)} s)`;
+      this.ev('confirmed');
       this.o.onUpdate?.();
       return;
     }
+    const total = m.needs.reduce((a, n) => a + n.need, 0);
+    this.ev('answer-decoded', `NEED ${total}${m.noMeta ? ' + file description' : ''}${seq !== undefined ? ` (copy ${seq % 2 ? 2 : 1})` : ''}`);
+    if (this.adaptive && seq !== undefined && seq % 2 === 0 && !this.guard) {
+      // First copy: the second follows immediately; do not transmit over it.
+      const my = this.epoch;
+      this.clearTimer();
+      this.ev('waiting-second-copy');
+      this.guard = {
+        m,
+        timer: this.o.io.setTimer(q6ControlAirtimeMs(5 + 2 * m.needs.length) + 150, () => {
+          if (my !== this.epoch || !this.guard) return;
+          const g = this.guard.m;
+          this.guard = null;
+          this.respond(g);
+        }),
+      };
+      this.o.onUpdate?.();
+      return;
+    }
+    if (this.guard) {
+      // Second copy arrived: respond now.
+      this.clearGuard();
+    }
+    this.respond(m);
+  }
+
+  private clearGuard(): void {
+    if (this.guard) this.o.io.clearTimer(this.guard.timer);
+    this.guard = null;
+  }
+
+  private respond(m: RepairMessage): void {
+    if (m.type !== 'need' || this.done) return;
     this.needsHeard++;
     const plan = this.o.plan;
     const l = plan.layout;
@@ -164,44 +399,90 @@ export class RepairSender {
     if (this.repairPasses >= (this.o.maxRepairPasses ?? 4)) return this.fail(`Still incomplete after ${this.repairPasses} recovery rounds`);
     // Requested groups (or, without a list, every group: the receiver knows nothing yet).
     const list = m.needs.length ? m.needs.filter((n) => n.g < l.G && n.need > 0) : Array.from({ length: l.G }, (_, g) => ({ g, need: Math.max(1, plan.firstPassRepairs(g)) }));
+    const needTotal = list.reduce((a, n) => a + n.need, 0);
+    const ladder = plan.repairLadder;
+    let level = 0;
+    let pHat = 0.2;
+    if (this.adaptive) {
+      // Loss of the pass just answered.
+      // Smoothed estimate (lost + ½) / (sent + 1): a handful of packets is weak evidence.
+      let lost: number, sent: number;
+      if (this.repairPasses === 0 && this.blindPasses === 0) {
+        sent = l.n + plan.repairCount;
+        lost = m.needs.length ? Math.min(sent, plan.repairCount + needTotal) : sent;
+      } else {
+        sent = Math.max(1, this.lastSent);
+        lost = Math.min(sent, Math.max(0, sent - Math.max(0, (this.lastNeed ?? needTotal) - needTotal)));
+      }
+      const loss = (lost + 0.5) / (sent + 1);
+      this.lastLoss = lost / sent;
+      if (this.repairPasses === 0 && this.blindPasses === 0) this.firstPassLoss = this.lastLoss;
+      const base = Math.max(0, this.level);
+      // One step more robust per round after a clear loss, never two (V7.2 simulations:
+      // where DQPSK r¾ loses 55–90 % of its bursts, DQPSK r½ loses ≈ 10–55 % at half the air
+      // time of DBPSK r½; jumping straight to DBPSK after a near-total r¾ loss cost ≈ 10 s
+      // more repair air time at 1 KiB in reverberation). A failed round climbs again.
+      const step = loss > 0.15 ? 1 : 0;
+      level = Math.min(ladder.length - 1, base + step);
+      // A repair round that made no progress at all: never repeat the same mode.
+      if (this.level >= 0 && this.lastNeed !== null && needTotal >= this.lastNeed) level = Math.min(ladder.length - 1, Math.max(level, this.level + 1));
+      // Loss expected at the chosen mode: measured loss if unchanged, ÷3 per step more robust.
+      pHat = Math.min(0.5, Math.max(0.1, loss / 3 ** (level - base)));
+    }
     const needs: Array<{ g: number; from: number; count: number }> = [];
     let total = 0;
     for (const { g, need } of list) {
       const K = groupSize(l, g);
-      // Margin: the repair pass itself may lose a packet.
-      const count = Math.min(Math.min(need, K) + Math.max(1, Math.ceil(need / 4)), MAX_REPAIR - this.next[g]);
+      const n = Math.min(need, K);
+      // Margin: the repair pass itself may lose packets.
+      const margin = this.adaptive ? Math.max(1, Math.ceil((n * pHat) / (1 - pHat))) : Math.max(1, Math.ceil(need / 4));
+      const count = Math.min(n + margin, MAX_REPAIR - this.next[g]);
       if (count <= 0) return this.fail(`Recovery packets exhausted for group ${g}`);
       needs.push({ g, from: this.next[g], count });
       this.next[g] += count;
       total += count;
     }
-    this.lastNeed = list.reduce((a, n) => a + n.need, 0);
+    this.lastNeed = needTotal;
+    this.lastSent = total;
     this.repairPasses++;
-    // Escalation: the first requested round uses the data mode; if packets are still
-    // missing after it, later rounds use the metadata mode (DBPSK r½ in the profiles used
-    // here): slower per packet, ≈ 4–7 dB more margin, same band and amplitude.
-    const robust = this.repairPasses >= 2 && plan.profile.metaMode.id !== plan.profile.mode.id;
+    let modeId: number | undefined;
+    let robust = false;
+    if (this.adaptive) {
+      this.level = level;
+      modeId = ladder[level];
+      robust = level > 0;
+    } else {
+      // V7.1 escalation: the first requested round uses the data mode, later rounds the metadata mode.
+      robust = this.repairPasses >= 2 && plan.profile.metaMode.id !== plan.profile.mode.id;
+    }
     if (robust) this.robustPasses++;
+    const mode = modeId !== undefined ? Q6_MODES[modeId] : robust ? plan.profile.metaMode : plan.profile.mode;
+    this.lastRepairMode = mode.label;
     this.extraRepairs += total;
     this.pass++;
-    const bursts = plan.repairPass(needs, { meta: m.noMeta, robust, trailer: { pass: this.pass, listenMs: this.listenMs } });
-    void this.send(bursts, `The receiver needs ${this.lastNeed} more packet(s): sending ${total} recovery packet(s)${m.noMeta ? ' and the file description' : ''} (round ${this.repairPasses}${robust ? ', most robust modulation' : ''})`);
+    this.ev('repair-scheduled', `${total} new repair packet(s) for ${list.length} group(s) in ${mode.label}${this.lastLoss !== null ? `, measured loss ${Math.round(this.lastLoss * 100)} %` : ''}`);
+    const bursts = plan.repairPass(needs, { meta: m.noMeta, robust: modeId === undefined && robust, modeId, trailer: { pass: this.pass, listenMs: this.listenMs } });
+    void this.send(bursts, `Repair request decoded — sending missing data: ${total} recovery packet(s)${m.noMeta ? ' and the file description' : ''} (round ${this.repairPasses}, ${mode.label})`, `repair round ${this.repairPasses}: ${bursts.length} bursts`, true);
   }
 
   cancel(): void {
     if (this.done) return;
     this.epoch++;
     this.clearTimer();
+    this.clearGuard();
     this.state = 'cancelled';
     this.status = 'Cancelled';
+    this.ev('cancelled');
     this.o.onUpdate?.();
   }
 
   private fail(why: string): void {
     this.epoch++;
     this.clearTimer();
+    this.clearGuard();
     this.state = 'failed';
     this.status = why;
+    this.ev('failed', why);
     this.o.onUpdate?.();
   }
 
@@ -218,10 +499,18 @@ export class RepairSender {
       repairPasses: this.repairPasses,
       extraRepairs: this.extraRepairs,
       robustPasses: this.robustPasses,
+      blindPasses: this.blindPasses,
       polls: this.polls,
       needsHeard: this.needsHeard,
+      answersHeard: this.answersHeard,
+      undecodedAnswers: this.undecoded,
       lastNeed: this.lastNeed,
-      timing: { firstPassMs: this.firstPassMs, confirmedMs: this.confirmedMs, airMs: this.airMs },
+      lastRepairMode: this.lastRepairMode,
+      lastLoss: this.lastLoss,
+      firstPassLoss: this.firstPassLoss,
+      listenMs: this.listenMs,
+      timing: { firstPassMs: this.firstPassMs, confirmedMs: this.confirmedMs, airMs: this.airMs, repairAirMs: this.repairAirMs },
+      events: this.events.slice(),
     };
   }
 }

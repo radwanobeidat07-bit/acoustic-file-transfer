@@ -164,7 +164,10 @@ export function App() {
           transfer path with the Speed–Automatic–Reliability slider choosing its profile, an automatic receiver (quiet and audible signals without
           choosing a mode) and optional quiet Nearby devices sessions (quiet discovery, connections, offers and delivery confirmation),{' '}
           <strong>V7.1</strong> = V7 with recovery packets for quiet files of several packets (any K of K + R rebuild the file) and automatic
-          repair on request (the receiver answers quietly what is still missing; small files keep the unchanged V6 path).
+          repair on request (the receiver answers quietly what is still missing; small files keep the unchanged V6 path),{' '}
+          <strong>V7.2</strong> = V7.1 with adaptive repair (recovery packets switch to a more robust modulation when many are lost, never
+          louder), a sturdier quiet answer channel (each answer sent twice; the sender asks again at once if an answer arrives unreadable, and sends
+          one extra robust repair pass if it hears nothing) and copyable diagnostic reports on both devices.
         </p>
         SHA-256 and CRC-32 verify integrity only: transmissions are not encrypted or authenticated, and anyone within earshot can
         receive them. Received files are offered for download only and are never opened automatically.

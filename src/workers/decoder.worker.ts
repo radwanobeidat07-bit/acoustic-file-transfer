@@ -183,7 +183,7 @@ function flushUi(): void {
     post({ type: 'logs', entries: pendingLogs });
     pendingLogs = [];
   }
-  post({ type: 'snapshot', snapshot: { ...engine.snapshot(), repairReplies: requester ? [...requester.log] : null } });
+  post({ type: 'snapshot', snapshot: { ...engine.snapshot(), repairReplies: requester ? requester.log.map((r) => ({ ...r })) : null, repairTrailers: requester ? [...requester.trailers] : null } });
   if (link) {
     post({ type: 'link', link: link.snapshot(), error: linkError });
     linkError = undefined;
@@ -229,7 +229,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
             // V7.1 repair feedback (NEED / DONE) goes to the main thread (direct quiet sender).
             if (e.origin.kind === 'q6' && isRepairPayload(e.frame.payload)) {
               const payload = e.frame.payload.slice();
-              post({ type: 'q6control', transferId: e.frame.transferId, payload }, [payload.buffer]);
+              post({ type: 'q6control', transferId: e.frame.transferId, payload, seq: e.frame.seq, t: e.origin.t }, [payload.buffer]);
             }
             sender?.handleControl(e.frame, e.origin);
             rxSession?.handleControl(e.frame, e.origin);
@@ -242,6 +242,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
           }
           if (e.kind === 'trailer') requester?.trailer(e.transferId, e.listening, e.pass);
           else if (e.kind === 'q6activity') requester?.activity();
+          else if (e.kind === 'q6undecoded') post({ type: 'q6undecoded', stage: e.stage, t: e.t });
           if (e.kind === 'log') {
             pendingLogs.push(e.entry);
             if (pendingLogs.length > 500) pendingLogs.splice(0, pendingLogs.length - 500);

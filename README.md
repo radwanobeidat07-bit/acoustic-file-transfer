@@ -1,6 +1,28 @@
-# Acoustic File Transfer — V7.1
+# Acoustic File Transfer — V7.2
 
-> **V7.1** makes quiet transfers of several packets reliable. V7 needed every data packet to
+> **V7.2** makes Speed-mode repair converge instead of stalling. The physical V7.1 report
+> (laptop → phone, ≈ 1.41 KiB, Speed) ended with five "need 2" requests and no progress. The
+> reason: V7.1 sent Speed's repair packets in the same fast coding that had just failed, and
+> never in the most robust one.
+> - **Adaptive repair:** each recovery round climbs a modulation ladder chosen from the
+>   measured loss (Speed: DQPSK r¾ → DQPSK r½ → DBPSK r½), same band, never louder. It
+>   only ever sends new recovery equations.
+> - **Sturdier answers:** the receiver's request is sent twice; the sender waits for the
+>   second copy, re-asks at once if an answer arrives unreadable, sends one robust repair pass
+>   if it hears nothing, and uses a computed listen window.
+> - **Automatic adapts** after a heavy loss on the same channel; Speed suggests Automatic.
+> - **Copyable diagnostic reports** on both devices: timestamped protocol events, playback
+>   start/end of every reply, applied microphone settings. No audio is recorded.
+>
+> Simulated (two simulated devices exchanging rendered audio, 912 transfers from 512 B to
+> 5 KiB): every transfer delivered, 0 wrong files. Speed's median time is shorter than
+> V7.1's wherever repair is needed, e.g. 1.41 KiB in reverberation 30.2 s vs 33.8 s, 2 KiB
+> 34.8 s vs 49.2 s. On a channel where Speed's fast coding fails, Automatic is still 2–3 ×
+> faster. The 50-byte path is unchanged (bit-identical, ≈ 2 s). **No physical V7.2 test has
+> been made.** Details and the engineering report: [docs/V7.2.md](docs/V7.2.md).
+
+
+> **V7.1** made quiet transfers of several packets reliable. V7 needed every data packet to
 > arrive, and multi-packet data used modes with 4–7 dB less margin than the 50-byte burst. One
 > lost packet, typically detected but damaged, lost the file.
 > - **Recovery packets:** any K of the K + R packets of a group rebuild it (Reed–Solomon).
@@ -230,6 +252,7 @@ transfers. Compression gains are reported separately and never counted as modem 
 
 ## Documentation
 
+- [docs/V7.2.md](docs/V7.2.md) — V7.2 diagnosis of Speed-mode failures, adaptive repair, answer channel, diagnostics, results, engineering report, physical procedure ([benchmark](docs/benchmark-v72-results.md))
 - [docs/V7.1.md](docs/V7.1.md) — V7.1 diagnosis of multi-packet failures, recovery packets, repair on request, preferences, results, limitations, physical procedure ([diagnosis](docs/v71-diagnosis.md), [benchmark](docs/benchmark-v71-results.md))
 - [docs/V7.md](docs/V7.md) — V7 integration: protected V6 direct path, strategy controller, automatic receiver, quiet Nearby sessions, results, limitations, physical procedure
 - [docs/V6.md](docs/V6.md) — V6 quiet modem: diagnosis of V5 failures, design, interference rejection, results, where it is worse, physical procedure

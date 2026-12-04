@@ -1,0 +1,359 @@
+{
+ "section": "d1",
+ "scale": 1,
+ "generated": "2026-12-04T07:40:51.401Z",
+ "rows": [
+  {
+   "channel": "fading around 8 dB",
+   "config": "q6-fast",
+   "trials": 16,
+   "verified": 2,
+   "lostByPacket": [
+    9,
+    13,
+    11
+   ],
+   "burstLoss": 0.6041666666666667,
+   "metaLost": 5
+  },
+  {
+   "channel": "fading around 8 dB",
+   "config": "q6-auto",
+   "trials": 16,
+   "verified": 12,
+   "lostByPacket": [
+    4,
+    4,
+    7
+   ],
+   "burstLoss": 0.2857142857142857,
+   "metaLost": 0
+  },
+  {
+   "channel": "fading around 8 dB",
+   "config": "q6-robust",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    1,
+    0
+   ],
+   "burstLoss": 0.02777777777777779,
+   "metaLost": 0
+  },
+  {
+   "channel": "fading around 10 dB",
+   "config": "q6-fast",
+   "trials": 16,
+   "verified": 8,
+   "lostByPacket": [
+    5,
+    7,
+    6
+   ],
+   "burstLoss": 0.35416666666666663,
+   "metaLost": 2
+  },
+  {
+   "channel": "fading around 10 dB",
+   "config": "q6-auto",
+   "trials": 16,
+   "verified": 15,
+   "lostByPacket": [
+    3,
+    1,
+    2
+   ],
+   "burstLoss": 0.1160714285714286,
+   "metaLost": 0
+  },
+  {
+   "channel": "fading around 10 dB",
+   "config": "q6-robust",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "fading around 12 dB",
+   "config": "q6-fast",
+   "trials": 16,
+   "verified": 14,
+   "lostByPacket": [
+    4,
+    1,
+    3
+   ],
+   "burstLoss": 0.14583333333333337,
+   "metaLost": 0
+  },
+  {
+   "channel": "fading around 12 dB",
+   "config": "q6-auto",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    1
+   ],
+   "burstLoss": 0.017857142857142905,
+   "metaLost": 0
+  },
+  {
+   "channel": "fading around 12 dB",
+   "config": "q6-robust",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "reverberation RT60 0.3 s (wet 0.3), 30 dB",
+   "config": "q6-fast",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "reverberation RT60 0.3 s (wet 0.3), 30 dB",
+   "config": "q6-auto",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "reverberation RT60 0.3 s (wet 0.3), 30 dB",
+   "config": "q6-robust",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "reverberation RT60 0.5 s (wet 0.5), 30 dB",
+   "config": "q6-fast",
+   "trials": 16,
+   "verified": 3,
+   "lostByPacket": [
+    11,
+    12,
+    13
+   ],
+   "burstLoss": 0.5625,
+   "metaLost": 3
+  },
+  {
+   "channel": "reverberation RT60 0.5 s (wet 0.5), 30 dB",
+   "config": "q6-auto",
+   "trials": 16,
+   "verified": 14,
+   "lostByPacket": [
+    1,
+    2,
+    2
+   ],
+   "burstLoss": 0.0982142857142857,
+   "metaLost": 0
+  },
+  {
+   "channel": "reverberation RT60 0.5 s (wet 0.5), 30 dB",
+   "config": "q6-robust",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "reverberation RT60 0.8 s (wet 0.6), 30 dB",
+   "config": "q6-fast",
+   "trials": 16,
+   "verified": 0,
+   "lostByPacket": [
+    16,
+    16,
+    16
+   ],
+   "burstLoss": 0.8958333333333334,
+   "metaLost": 10
+  },
+  {
+   "channel": "reverberation RT60 0.8 s (wet 0.6), 30 dB",
+   "config": "q6-auto",
+   "trials": 16,
+   "verified": 4,
+   "lostByPacket": [
+    11,
+    12,
+    12
+   ],
+   "burstLoss": 0.5357142857142857,
+   "metaLost": 0
+  },
+  {
+   "channel": "reverberation RT60 0.8 s (wet 0.6), 30 dB",
+   "config": "q6-robust",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0.00694444444444442,
+   "metaLost": 0
+  },
+  {
+   "channel": "receive gain ramp −20 → 0 dB over the first 1.5 s, 30 dB",
+   "config": "q6-fast",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "receive gain ramp −20 → 0 dB over the first 1.5 s, 30 dB",
+   "config": "q6-auto",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "receive gain ramp −20 → 0 dB over the first 1.5 s, 30 dB",
+   "config": "q6-robust",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "receive gain ramp −20 → 0 dB over the first 3 s, 30 dB",
+   "config": "q6-fast",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "receive gain ramp −20 → 0 dB over the first 3 s, 30 dB",
+   "config": "q6-auto",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "receive gain ramp −20 → 0 dB over the first 3 s, 30 dB",
+   "config": "q6-robust",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "microphone clipping (tanh, drive 6), 30 dB",
+   "config": "q6-fast",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "microphone clipping (tanh, drive 6), 30 dB",
+   "config": "q6-auto",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  },
+  {
+   "channel": "microphone clipping (tanh, drive 6), 30 dB",
+   "config": "q6-robust",
+   "trials": 16,
+   "verified": 16,
+   "lostByPacket": [
+    0,
+    0,
+    0
+   ],
+   "burstLoss": 0,
+   "metaLost": 0
+  }
+ ],
+ "cpuMinutes": 1.82245
+}

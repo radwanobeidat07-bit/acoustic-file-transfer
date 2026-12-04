@@ -19,7 +19,7 @@ import { chooseCompression, Compression } from '../../utils/compression';
 import { sha256 } from '../../utils/hash';
 import { encodeQ6Frame, type Q6FileInfo, type Q6Frame } from './frames';
 import { Q6Modulator } from './modulator';
-import { burstSeconds, type Q6Profile } from './params';
+import { burstSeconds, Q6_MODES, type Q6Mode, type Q6Profile } from './params';
 import { encodeRepair, groupSize, layoutFor, member, MAX_REPAIR, type GroupLayout } from '../../v71/erasure';
 
 export const META_INTERVAL = 16;
@@ -39,6 +39,13 @@ export interface Q6Burst {
   group?: number;
   /** V7.1: transmit in the profile's metadata mode (escalated repair rounds: DBPSK r½ in the same band, never louder). */
   robust?: boolean;
+  /**
+   * V7.2: explicit modulation/coding (a Q6_MODES id) for this burst, overriding the
+   * profile's choice: the repair escalation ladder (e.g. DQPSK r¾ → DQPSK r½ → DBPSK r½)
+   * in the same band, at the same amplitude. The receiver reads the mode from each
+   * burst header, so no announcement is needed.
+   */
+  modeId?: number;
 }
 
 /** V7.1 packet-level erasure protection of multi-packet files. */
@@ -103,8 +110,19 @@ export class Q6Plan {
   }
 
   /** Modulation/coding of a burst: FILE and META use the profile's metadata mode. */
-  modeOf(b: Q6Burst) {
+  modeOf(b: Q6Burst): Q6Mode {
+    if (b.modeId !== undefined) return Q6_MODES[b.modeId] ?? this.profile.metaMode;
     return (b.kind === 'data' || b.kind === 'repair') && !b.robust ? this.profile.mode : this.profile.metaMode;
+  }
+
+  /**
+   * V7.2 repair escalation ladder: the data mode first, then each more robust mode among
+   * DQPSK r½ and DBPSK r½ (ids in decreasing order; a lower id is more robust).
+   * q6-fast: [3, 1, 0]; q6-auto: [1, 0]; q6-robust: [0].
+   */
+  get repairLadder(): number[] {
+    const m = this.profile.mode.id;
+    return [m, ...[1, 0].filter((id) => id < m)];
   }
 
   /** V7.1: first-pass repair packets of group g. */
@@ -153,21 +171,26 @@ export class Q6Plan {
    * META again at the end, and an optional TRAILER. `robust`: repair bursts in the
    * metadata mode (the receiver reads the mode from each burst header).
    */
-  repairPass(needs: Array<{ g: number; from: number; count: number }>, o: { meta?: boolean; trailer?: Q6TrailerSpec | null; robust?: boolean } = {}): Q6Burst[] {
+  repairPass(needs: Array<{ g: number; from: number; count: number }>, o: { meta?: boolean; trailer?: Q6TrailerSpec | null; robust?: boolean; modeId?: number } = {}): Q6Burst[] {
     const out: Q6Burst[] = [];
-    if (o.meta) out.push(this.metaBurst(0));
+    // V7.2: with an explicit repair mode, META and TRAILER of the pass use the more robust
+    // of that mode and the profile's metadata mode (they must not be the weakest link).
+    const ctl = o.modeId !== undefined ? Math.min(o.modeId, this.profile.metaMode.id) : undefined;
+    const tag = (b: Q6Burst): Q6Burst => (ctl !== undefined && ctl !== this.profile.metaMode.id ? { ...b, modeId: ctl } : b);
+    if (o.meta) out.push(tag(this.metaBurst(0)));
     const queues = needs.map((n) => ({ ...n, sent: 0 }));
     for (let more = true; more; ) {
       more = false;
       for (const q of queues) {
         if (q.sent >= q.count || q.from + q.sent >= MAX_REPAIR) continue;
-        out.push(o.robust ? { ...this.repairBurst(q.g, q.from + q.sent), robust: true } : this.repairBurst(q.g, q.from + q.sent));
+        const b = this.repairBurst(q.g, q.from + q.sent);
+        out.push(o.modeId !== undefined ? (o.modeId === this.profile.mode.id ? b : { ...b, modeId: o.modeId }) : o.robust ? { ...b, robust: true } : b);
         q.sent++;
         more = true;
       }
     }
-    if (out.some((b) => b.kind === 'repair')) out.push(this.metaBurst(1));
-    if (o.trailer) out.push(this.trailerBurst(o.trailer));
+    if (out.some((b) => b.kind === 'repair')) out.push(tag(this.metaBurst(1)));
+    if (o.trailer) out.push(tag(this.trailerBurst(o.trailer)));
     return out;
   }
 

@@ -23,10 +23,17 @@
  * 5/8 vs 8/8). Speed is the fast choice for a good channel, not a free lunch.
  * Automatic keeps 25 % proactive recovery because the sender may be unable to listen
  * (microphone denied or feedback off): one-way, that margin is the only protection.
+ *
+ * V7.2 keeps these first-pass choices (Reliability exactly as in V7.1) and changes what
+ * happens after the first pass (src/v71/repairSender.ts): recovery rounds climb a
+ * modulation ladder chosen from the measured loss (Speed: r¾ → DQPSK r½ → DBPSK r½), so a
+ * Speed transfer on a channel where r¾ fails converges on what works instead of repeating
+ * it. See docs/V7.2.md.
  */
 import { getQ6Profile, type Q6Profile } from '../modem/quiet6/params';
 import type { Q6Protection } from '../modem/quiet6/plan';
 import { SINGLE_BURST_BYTES, type Preference } from '../v7/strategy';
+import { automaticShouldStartRobust, type ChannelObservation } from './channelMemory';
 
 export interface V71Decision {
   profile: Q6Profile;
@@ -49,6 +56,8 @@ export interface V71Input {
   protection: boolean;
   /** The sender may open its microphone to hear repair requests. */
   senderFeedback: boolean;
+  /** V7.2: recent first-pass loss on this channel (channelMemory), for Automatic. */
+  observation?: ChannelObservation | null;
 }
 
 const AUTO = getQ6Profile('q6-auto')!;
@@ -67,8 +76,12 @@ export function chooseV71(i: V71Input): V71Decision {
   // One-burst files: every preference sends the same V6 FILE burst (metadata mode,
   // DBPSK r½) with V6 Automatic — Robust's 160-byte packets would split a 161–240-byte
   // file into several packets, slower and (measured) no more reliable than that burst.
-  const profile = manual ?? (oneBurst ? AUTO : i.preference === 'reliability' ? ROBUST : i.preference === 'speed' ? FAST : AUTO);
-  const why = manual
+  // V7.2: Automatic adapts its starting configuration to evidence from the last transfer.
+  const adapt = !manual && !oneBurst && i.preference === 'auto' && automaticShouldStartRobust(i.observation ?? null);
+  const profile = manual ?? (oneBurst ? AUTO : i.preference === 'reliability' || adapt ? ROBUST : i.preference === 'speed' ? FAST : AUTO);
+  const why = adapt
+    ? `Automatic: V6 Robust (DBPSK r½) — the last transfer lost ${Math.round((i.observation?.loss ?? 0) * 100)} % of its first pass on this channel`
+    : manual
     ? 'manual V6 profile (advanced settings)'
     : i.preference === 'reliability'
       ? oneBurst ? 'Reliability: one-burst file (DBPSK r½), sent twice' : 'Reliability: V6 Robust (DBPSK r½)'

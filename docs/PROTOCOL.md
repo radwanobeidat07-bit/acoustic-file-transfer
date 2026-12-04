@@ -501,3 +501,85 @@ cannot trigger a pass. The receiver transmits only in answer to a TRAILER with b
 only if the user has not turned answering off. A plain V6/V7 transmission never gets a reply.
 DONE is sent twice because the sender is silent after it, so the copy cannot collide. NEED is
 sent once: the sender starts its repair pass as soon as it hears it.
+
+# Version 7.2 additions (adaptive repair, robust answers)
+
+No new frame type and no new message format. A V7.2 transfer is made of the same FILE, META,
+DATA, REPAIR, TRAILER and CONTROL bursts as V7.1. One-burst files are unchanged (bit-identical
+to V6 with Speed and Automatic). What changes is *which modulation* some bursts use, how many
+times an answer is sent, and the sender's timing. Every V6 burst header already carries its
+mode id, so a receiver needs no announcement to decode a burst in a different mode.
+
+## Repair modulation ladder
+
+Repair bursts may use any V6 mode in the same band, at the same amplitude:
+
+```
+q6-fast (Speed)       DQPSK r¾  →  DQPSK r½  →  DBPSK r½
+q6-auto (Automatic)   DQPSK r½  →  DBPSK r½
+q6-robust (Reliab.)   DBPSK r½
+```
+
+For each NEED the sender estimates the loss of the pass it answers:
+
+- first pass: `lost = first-pass repairs + Σ need`, `sent = n + first-pass repairs`;
+- repair round: `lost = sent − (previous Σ need − Σ need)` (packets of the round that did not
+  reduce the need);
+- smoothed `p = (lost + ½) / (sent + 1)`.
+
+The ladder level moves up one step if `p > 0.15` and stays the same otherwise (never two
+steps at once: where DQPSK r¾ loses most bursts, DQPSK r½ usually still works at half the air
+time of DBPSK r½). A round with no progress at all (Σ need not reduced) moves at least one step. The
+level never goes down within a transfer. Count per group: `min(need, K) + max(1, ⌈min(need, K) · p̂ / (1 − p̂)⌉)`,
+where `p̂` is the loss expected at the chosen level (`p`, divided by 3 per step up; kept within
+0.1–0.5). The new rows always continue from the last row index used (`from[g]`), so data that
+was valid is never retransmitted, and every row is a new equation of the same transfer id.
+
+In a repair pass with an explicit mode, META and TRAILER use the more robust of that mode and
+the profile's metadata mode.
+
+## TRAILER protection
+
+V7.2 senders send every TRAILER in DBPSK r½: the first pass, repair passes and polls. A
+TRAILER is about 20 bytes, so in Speed (whose metadata mode is DQPSK r½) this costs about
+0.1 s per TRAILER. A lost TRAILER costs a whole listen-and-poll cycle.
+
+## Answers: two copies, parity of the CONTROL sequence number
+
+The receiver sends **NEED twice, back to back** (as DONE already was), in one transmission.
+The first copy has an even CONTROL `seq`, the second an odd one; the payload is identical. A
+V7.2 sender:
+
+- on an odd `seq` (the last copy), responds at once;
+- on an even `seq`, waits up to one reply air time (≈ 0.6 s) + 150 ms for the second copy, so
+  it does not transmit over it. It responds as soon as the second copy arrives, or when the
+  guard expires.
+
+Duplicates are harmless: after the first response the pass number advances, and answers for
+another pass are ignored and logged. V7.1 senders ignore `seq` and respond to the first copy
+they decode. V7.1 receivers send one NEED copy with an arbitrary `seq`. Both mixed pairs
+interoperate (tested); a V7.2 sender facing a V7.1 receiver may wait up to one guard (≈ 0.75 s)
+needlessly.
+
+## Timing
+
+```
+listen window = 250 ms turnaround + 2 × NEED air time (largest NEED) + 2 × 450 ms latency + 300 ms
+              ≈ 2.65 s for one group (V7.1: fixed 4 s)
+```
+
+- A burst acquired but not decoded while the sender listens (header CRC-8 or frame CRC-32
+  failure, at least 700 ms after its own playback ended, so its own echo is excluded) is taken
+  as an unreadable answer. The sender polls once a possible second copy had time to arrive,
+  instead of waiting for the window to expire.
+- **Blind pass.** If a pass and all its polls get no answer at all (neither decoded nor
+  detected), the sender sends one repair pass without being asked:
+  - for every group, `first-pass repairs + max(1, ⌈K/4⌉)` NEW rows in the most robust mode of
+    the ladder, with META, bounded to 1.5 × the first pass's air time;
+  - then a TRAILER and polls as usual.
+
+  At most one blind pass per transfer. The sender still reports "not confirmed" unless it
+  hears DONE.
+
+Bounds are unchanged: at most 4 requested repair rounds (+ 1 blind pass), 2 polls per pass,
+128 rows per group.

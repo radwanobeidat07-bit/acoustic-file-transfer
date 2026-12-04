@@ -11,6 +11,13 @@
  * A lost NEED or DONE is recovered by the sender re-sending its TRAILER (a "poll"); a lost
  * repair pass by the next TRAILER. The receiver never transmits without a TRAILER: a plain
  * one-way V6/V7 transmission gets no reply, and nothing is sent while bursts arrive.
+ *
+ * V7.2: NEED is also sent twice back to back (`copies`, default 2), the first copy with an
+ * even CONTROL sequence number and the second with an odd one, so a V7.2 sender that
+ * decodes the first copy waits for the second instead of transmitting over it (a V7.1
+ * sender answers the first copy it decodes). Every reply is logged with the time it was
+ * queued, when playback started and when it completed (local monotonic clock), so a
+ * reply that was decided but never played can be told from one that was played.
  */
 import { renderQ6Control } from '../modem/quiet6/control';
 import type { SessionIO } from '../protocol/session/air';
@@ -23,6 +30,8 @@ export interface RepairRequesterOptions {
   amplitude: number;
   /** Wait after the TRAILER before replying (the sender's speaker and our input settle). */
   turnaroundMs?: number;
+  /** V7.2: copies of each reply, back to back (default 2; 1 = V7.1 NEED behaviour, DONE stays 2). */
+  needCopies?: number;
   onUpdate?(): void;
 }
 
@@ -33,16 +42,32 @@ export interface RepairRequestLog {
   message: 'need' | 'done';
   needed: number;
   noMeta: boolean;
+  /** V7.2: groups listed, copies sent, playback start / completion times (null until reached), reply air time (ms). */
+  groups?: number;
+  copies?: number;
+  playStartT?: number | null;
+  playEndT?: number | null;
+  airMs?: number;
+}
+
+/** V7.2: TRAILERs heard (to tell "no TRAILER heard" from "reply not heard by the sender"). */
+export interface TrailerLog {
+  t: number;
+  transferId: number;
+  pass: number;
+  listening: boolean;
 }
 
 export class RepairRequester {
-  private seq = 1;
+  /** CONTROL sequence numbers: even for a first copy, odd for the second (V7.2). */
+  private seq = 2;
   private busy = false;
   private pending: { transferId: number; pass: number } | null = null;
   private timer: number | null = null;
   private lastActivity = 0;
   /** Replies sent (diagnostics). */
   readonly log: RepairRequestLog[] = [];
+  readonly trailers: TrailerLog[] = [];
 
   constructor(private readonly o: RepairRequesterOptions) {}
 
@@ -53,6 +78,9 @@ export class RepairRequester {
 
   /** A TRAILER of a V6 transfer was decoded. */
   trailer(transferId: number, listening: boolean, pass: number): void {
+    this.trailers.push({ t: this.o.io.now(), transferId, pass, listening });
+    if (this.trailers.length > 32) this.trailers.shift();
+    this.o.onUpdate?.();
     if (!listening) return;
     this.pending = { transferId, pass };
     this.schedule(this.o.turnaroundMs ?? 250);
@@ -88,21 +116,30 @@ export class RepairRequester {
       msg = { type: 'need', pass: p.pass, noMeta, needs: list };
     }
     this.busy = true;
-    this.log.push({ t: this.o.io.now(), transferId: p.transferId, pass: p.pass, message: msg.type, needed, noMeta: msg.type === 'need' && msg.noMeta });
+    const copies = msg.type === 'done' ? 2 : Math.max(1, Math.min(3, this.o.needCopies ?? 2));
+    const entry: RepairRequestLog = {
+      t: this.o.io.now(), transferId: p.transferId, pass: p.pass, message: msg.type, needed, noMeta: msg.type === 'need' && msg.noMeta,
+      groups: msg.type === 'need' ? msg.needs.filter((n) => n.need > 0).length : 0, copies, playStartT: null, playEndT: null,
+    };
+    this.log.push(entry);
     if (this.log.length > 32) this.log.shift();
     this.o.onUpdate?.();
     try {
-      const one = renderQ6Control(p.transferId, this.seq++, encodeRepairMessage(msg), this.o.amplitude);
-      if (msg.type === 'done') {
-        // DONE is sent twice back to back: the sender stops transmitting once it hears
-        // it, so the copy cannot collide, and losing both costs the sender its polls and
-        // the delivery confirmation (a second chance instead of more amplitude).
-        const two = renderQ6Control(p.transferId, this.seq++, encodeRepairMessage(msg), this.o.amplitude);
-        const both = new Float32Array(one.length + two.length);
-        both.set(one);
-        both.set(two, one.length);
-        await this.o.io.transmit(both);
-      } else await this.o.io.transmit(one);
+      // Copies back to back (one transmission): the sender is silent while they play. The
+      // first copy has an even sequence number, the second an odd one.
+      if (this.seq % 2) this.seq++;
+      const parts: Float32Array[] = [];
+      const payload = encodeRepairMessage(msg);
+      for (let k = 0; k < copies; k++) parts.push(renderQ6Control(p.transferId, this.seq++, payload, this.o.amplitude));
+      if (this.seq % 2) this.seq++;
+      const all = new Float32Array(parts.reduce((a, x) => a + x.length, 0));
+      let off = 0;
+      for (const x of parts) { all.set(x, off); off += x.length; }
+      entry.airMs = Math.round((all.length / 48000) * 1000);
+      entry.playStartT = this.o.io.now();
+      this.o.onUpdate?.();
+      await this.o.io.transmit(all);
+      entry.playEndT = this.o.io.now();
     } finally {
       this.busy = false;
       this.o.onUpdate?.();

@@ -22,7 +22,9 @@ export interface SessionCallbacks {
   /** V5 quiet receive: input spectrum and test-tone reports. */
   onSpectrum?(m: Extract<FromWorker, { type: 'spectrum' }>): void;
   /** V7.1: a quiet repair-feedback message (NEED / DONE) was decoded. */
-  onQ6Control?(transferId: number, payload: Uint8Array): void;
+  onQ6Control?(transferId: number, payload: Uint8Array, seq: number): void;
+  /** V7.2: a quiet burst was acquired but not decoded. */
+  onQ6Undecoded?(stage: 'header-rejected' | 'crc-failed'): void;
 }
 
 export interface MicInfo {
@@ -65,7 +67,8 @@ function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Fl
     else if (m.type === 'session') cb.onSession?.(m);
     else if (m.type === 'link') cb.onLink?.(m);
     else if (m.type === 'spectrum') cb.onSpectrum?.(m);
-    else if (m.type === 'q6control') cb.onQ6Control?.(m.transferId, m.payload);
+    else if (m.type === 'q6control') cb.onQ6Control?.(m.transferId, m.payload, m.seq);
+    else if (m.type === 'q6undecoded') cb.onQ6Undecoded?.(m.stage);
     else if (m.type === 'snapshot') cb.onSnapshot(m.snapshot);
     else if (m.type === 'logs') cb.onLogs(m.entries);
     else if (m.type === 'file') cb.onFile(m);

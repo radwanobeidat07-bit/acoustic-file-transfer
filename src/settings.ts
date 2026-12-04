@@ -1,6 +1,7 @@
 import { DEFAULT_Q6_PROFILE, getQ6Profile, validateBand, type Q6Profile } from './modem/quiet6/params';
 import { chooseQuietProfile, type StrategyDecision } from './v7/strategy';
 import { chooseV71, type V71Decision } from './v71/strategy';
+import type { ChannelObservation } from './v71/channelMemory';
 import type { BitsPerCarrier } from './dsp/constellation';
 import type { CodeRate } from './dsp/convolutional';
 import {
@@ -456,8 +457,8 @@ export function q7SendDecision(s: AppSettings, size: number, sampleRate = 48000)
  * preference (or the manual profile), validated at the real sample rate. The band is
  * never substituted.
  */
-export function q71SendDecision(s: AppSettings, size?: number, sampleRate = 48000): { ok: true; decision: V71Decision } | { ok: false; errors: string[]; decision: V71Decision } {
-  const decision = chooseV71({ preference: s.v3.preference, size, manualProfile: s.v7.manualProfile ? s.v6.profile : null, protection: s.v7.recovery, senderFeedback: s.v7.senderFeedback });
+export function q71SendDecision(s: AppSettings, size?: number, sampleRate = 48000, observation: ChannelObservation | null = null): { ok: true; decision: V71Decision } | { ok: false; errors: string[]; decision: V71Decision } {
+  const decision = chooseV71({ preference: s.v3.preference, size, manualProfile: s.v7.manualProfile ? s.v6.profile : null, protection: s.v7.recovery, senderFeedback: s.v7.senderFeedback, observation });
   const errors = validateBand(decision.profile.band, sampleRate);
   return errors.length ? { ok: false, errors, decision } : { ok: true, decision };
 }

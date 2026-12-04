@@ -259,9 +259,13 @@ code.hash {
   position: absolute;
   inset: 0;
   font-size: 0.8rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
+  line-height: 20px;
+  padding: 0 6px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .notice {

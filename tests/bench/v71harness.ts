@@ -93,6 +93,8 @@ export interface Config {
   repeatSingle?: number;
   /** Override the profile's packet size (packet-size study). */
   packetSize?: number;
+  /** V7.2 sender/receiver repair behaviour (two-way runs); false/undefined = V7.1. */
+  adaptive?: boolean;
 }
 
 const P = (k: string) => getQ6Profile(k)!;
@@ -250,17 +252,35 @@ export interface TwoWayResult {
   extraRepairs: number;
   polls: number;
   firstPassSec: number | null;
+  /** V7.2 metrics (also measured for V7.1 runs). */
+  robustPasses?: number;
+  blindPasses?: number;
+  repairAirSec?: number;
+  airSec?: number;
+  answers?: number;
+  undecodedAnswers?: number;
+  /** Receiver replies played (each NEED/DONE transmission). */
+  replies?: number;
+}
+
+/** Two-way channel overrides (asymmetric links). */
+export interface TwoWayLinks {
+  forward?: (x: Float32Array, startSec: number) => Float32Array;
+  reverse?: (x: Float32Array, startSec: number) => Float32Array;
+  noiseReceiver?: number;
+  noiseSender?: number;
 }
 
 /** Hybrid recovery between two simulated devices; the same channel statistics in both directions. */
-export async function twoWay(data: Uint8Array, c: Config, ch: ChannelSpec, trial: number, maxSec = 600): Promise<TwoWayResult> {
+export async function twoWay(data: Uint8Array, c: Config, ch: ChannelSpec, trial: number, maxSec = 600, links: TwoWayLinks = {}): Promise<TwoWayResult> {
   await measureSignalPower();
   if (!c.protection) throw new Error('two-way needs a protected configuration');
   const noise = noiseRmsFor(ch.snrDb);
   const p = await repairPair({
     bytes: data, profile: c.profile, protection: c.protection, packetSize: c.packetSize,
-    forward: fader(ch, trial * 2 + 1), reverse: fader(ch, trial * 2 + 2),
-    noiseReceiver: noise, noiseSender: noise, seed: trial,
+    forward: links.forward ?? fader(ch, trial * 2 + 1), reverse: links.reverse ?? fader(ch, trial * 2 + 2),
+    noiseReceiver: links.noiseReceiver ?? noise, noiseSender: links.noiseSender ?? noise, seed: trial,
+    adaptive: !!c.adaptive,
   });
   let verifiedAt: number | null = null;
   p.sender.start();
@@ -276,5 +296,7 @@ export async function twoWay(data: Uint8Array, c: Config, ch: ChannelSpec, trial
     verifiedSec: verifiedAt, endSec: p.sim.t / SR,
     repairPasses: s.repairPasses, extraRepairs: s.extraRepairs, polls: s.polls,
     firstPassSec: s.timing.firstPassMs !== null ? s.timing.firstPassMs / 1000 : null,
+    robustPasses: s.robustPasses, blindPasses: s.blindPasses, repairAirSec: s.timing.repairAirMs / 1000, airSec: s.timing.airMs / 1000,
+    answers: s.answersHeard, undecodedAnswers: s.undecodedAnswers, replies: p.replyLog.length,
   };
 }

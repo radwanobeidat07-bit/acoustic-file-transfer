@@ -21,6 +21,16 @@ export interface RepairPairOptions extends SimOptions {
   feedback?: boolean;
   /** Override the profile's packet size. */
   packetSize?: number;
+  /** V7.2 sender behaviour (default true); false = V7.1 (and the receiver sends NEED once). */
+  adaptive?: boolean;
+  blind?: boolean;
+  maxPolls?: number;
+  /** Receiver NEED copies (default 2 when adaptive, else 1). */
+  needCopies?: number;
+  /** Damage the receiver's replies (call = reply number, from 1): silence all of it, or only the first copy. */
+  damageReply?: (call: number) => 'all' | 'first' | false;
+  /** Delay the receiver's replies by this many ms (on top of the turnaround). */
+  replyDelayMs?: number;
 }
 
 export async function repairPair(o: RepairPairOptions) {
@@ -30,15 +40,34 @@ export async function repairPair(o: RepairPairOptions) {
   const txEngine = new ReceiverEngine({ profiles: [], sampleRate: SR, maxFileSize: 1 << 21, acceptData: false, quiet6: [Q6_BANDS[0]] }, (e) => {
     if (e.kind === 'control' && e.origin.kind === 'q6' && e.frame.transferId === sender?.transferId) {
       const m = decodeRepairMessage(e.frame.payload);
-      if (m) sender.handle(m);
-    }
+      if (m) sender.handle(m, o.adaptive === false ? undefined : e.frame.seq);
+    } else if (e.kind === 'q6undecoded') sender?.noteUndecoded(e.stage);
   });
   const rxEngine = new ReceiverEngine({ profiles: [], sampleRate: SR, maxFileSize: 1 << 21, quiet6: [Q6_BANDS[0]] }, (e) => {
     if (e.kind === 'trailer') requester?.trailer(e.transferId, e.listening, e.pass);
     else if (e.kind === 'q6activity') requester?.activity();
   });
   const sim = new AcousticSim(txEngine, rxEngine, { selfEcho: 0.3, ...o });
-  if (o.feedback !== false) requester = new RepairRequester({ io: sim.io('b'), receiver: rxEngine.receiver, amplitude: 0.35 });
+  const rxIo = sim.io('b');
+  let replies = 0;
+  const replyLog: Array<{ call: number; damaged: 'all' | 'first' | false; samples: number }> = [];
+  const rr = mulberry32(9);
+  const replyIo = {
+    ...rxIo,
+    transmit: async (x: Float32Array) => {
+      replies++;
+      const d = o.damageReply?.(replies);
+      if (d) {
+        x = x.slice();
+        const end = d === 'all' ? x.length : Math.floor(x.length / 2);
+        for (let i = 0; i < end; i++) x[i] = 0;
+      }
+      replyLog.push({ call: replies, damaged: d || false, samples: x.length });
+      return rxIo.transmit(x);
+    },
+  };
+  if (o.feedback !== false) requester = new RepairRequester({ io: replyIo, receiver: rxEngine.receiver, amplitude: 0.35, needCopies: o.needCopies ?? (o.adaptive === false ? 1 : 2), turnaroundMs: 250 + (o.replyDelayMs ?? 0) });
+  void rr;
   const txIo = sim.io('a');
   let calls = 0;
   let pass = 0;
@@ -47,6 +76,9 @@ export async function repairPair(o: RepairPairOptions) {
     plan,
     listenMs: o.listenMs,
     maxRepairPasses: o.maxRepairPasses,
+    maxPolls: o.maxPolls,
+    adaptive: o.adaptive,
+    blind: o.blind,
     io: {
       now: txIo.now,
       setTimer: txIo.setTimer,
@@ -74,7 +106,7 @@ export async function repairPair(o: RepairPairOptions) {
   });
   const tid = (0x51600000 | plan.info.tid) >>> 0;
   return {
-    sim, plan, sender, requester, rxEngine, tid,
+    sim, plan, sender, requester, rxEngine, txEngine, tid, replyLog,
     verifiedFile: () => rxEngine.receiver.getFile(tid)?.file ?? null,
     finished: () => ['confirmed', 'unconfirmed', 'failed', 'cancelled'].includes(sender!.state),
   };

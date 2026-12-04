@@ -135,7 +135,9 @@ export type FromWorker =
   /** V3: play these 48 kHz samples through the speaker, then answer with 'tx-done'. */
   | { type: 'transmit'; id: number; samples: Float32Array }
   /** V7.1: a quiet repair-feedback message (NEED / DONE) was decoded. */
-  | { type: 'q6control'; transferId: number; payload: Uint8Array }
+  | { type: 'q6control'; transferId: number; payload: Uint8Array; seq: number; t: number }
+  /** V7.2: a quiet burst was acquired but could not be decoded (stream time t, seconds). */
+  | { type: 'q6undecoded'; stage: 'header-rejected' | 'crc-failed'; t: number }
   /** V4 link-layer state (discovery, connection, session, queue). */
   | { type: 'link'; link: LinkSnapshot; error?: string }
   | { type: 'session'; sender: SenderStats | null; receiver: ReceiverSessionSnapshot | null; planInfo: { originalSize: number; payloadSize: number; compression: number; name: string; sha256: string; prepMs: number } | null };
