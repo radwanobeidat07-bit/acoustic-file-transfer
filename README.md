@@ -1,4 +1,23 @@
-# Acoustic File Transfer — V7
+# Acoustic File Transfer — V7.1
+
+> **V7.1** makes quiet transfers of several packets reliable. V7 needed every data packet to
+> arrive, and multi-packet data used modes with 4–7 dB less margin than the 50-byte burst. One
+> lost packet, typically detected but damaged, lost the file.
+> - **Recovery packets:** any K of the K + R packets of a group rebuild it (Reed–Solomon).
+> - **Repair on request:** after each pass the receiver quietly answers "done" or how many
+>   packets it still needs, and only that many new recovery packets are sent. Later rounds use
+>   the most robust modulation, never more volume.
+> - **Meaningful preferences:** Speed (fast coding, light recovery), Automatic (default) and
+>   Reliability (most robust mode, more recovery; small files sent twice).
+> - **Receiver fix:** a false or interrupted header no longer deafens the receiver for up to 27 s.
+> - **Packet journal** in the receiver diagnostics: what happened to every burst.
+>
+> **The 50-byte path is unchanged** (bit-identical) with Speed and Automatic. Simulated (20
+> trials, fading channel around 9 dB, 1 KiB): Automatic completes the first attempt 18/20
+> (V7: 7/20). With repair on request, 4 KiB at 9 dB completes 12/12. A clean channel costs
+> ≈ 13–41 % more air time for files of 1 KiB or more. **No physical V7.1 test has been made.** Details:
+> [docs/V7.1.md](docs/V7.1.md).
+
 
 > **V7** keeps the V6 quiet transfer exactly as it was and adds convenience around it:
 > - **Direct Quiet** (default) is the unchanged V6 transmission: same code path, waveforms
@@ -211,6 +230,7 @@ transfers. Compression gains are reported separately and never counted as modem 
 
 ## Documentation
 
+- [docs/V7.1.md](docs/V7.1.md) — V7.1 diagnosis of multi-packet failures, recovery packets, repair on request, preferences, results, limitations, physical procedure ([diagnosis](docs/v71-diagnosis.md), [benchmark](docs/benchmark-v71-results.md))
 - [docs/V7.md](docs/V7.md) — V7 integration: protected V6 direct path, strategy controller, automatic receiver, quiet Nearby sessions, results, limitations, physical procedure
 - [docs/V6.md](docs/V6.md) — V6 quiet modem: diagnosis of V5 failures, design, interference rejection, results, where it is worse, physical procedure
 - [docs/V5.md](docs/V5.md) — V5 quiet transmission: modulation choice (measured), profiles, spectrum, safety, results, physical procedure, limitations

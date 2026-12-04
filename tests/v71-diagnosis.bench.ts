@@ -1,0 +1,379 @@
+/**
+ * V7.1 diagnosis of the multi-packet failures (simulation) → docs/v71-diagnosis.md / .json
+ *
+ *   npm run bench:v71-diagnosis      (≈ 10 min)
+ *
+ * D1 packet counts of a ~1.1 KB file per profile (why 3 and 4 packets)
+ * D2 per-burst failure threshold by mode and packet size (steady noise)
+ * D3 failure stage of every transmitted burst (missed / header / CRC / decoded), by position
+ * D4 positional pattern: random fading vs a level drop after 2 s (AGC/limiter hypothesis)
+ * D5 receiver state machine: a lost burst, and a header claiming a body that never comes
+ * D6 transmitter: every rendered burst of every profile decodes in loopback; render time
+ * D7 long transfers: sample-clock offset and failures vs time into the transfer
+ *
+ * Every number is a digital simulation of the real modem and receiver code.
+ */
+import { it } from 'vitest';
+import { writeFileSync } from 'node:fs';
+import { QuietFrontEnd } from '../src/modem/quiet6/dsp';
+import { Q6Demodulator } from '../src/modem/quiet6/demodulator';
+import { decodeQ6Frame, encodeQ6Frame } from '../src/modem/quiet6/frames';
+import { Q6Modulator } from '../src/modem/quiet6/modulator';
+import { burstSeconds, getQ6Profile, Q6_BANDS, Q6_MODES, Q6_PROFILES } from '../src/modem/quiet6/params';
+import { Q6Plan, renderQ6, type Q6Burst } from '../src/modem/quiet6/plan';
+import { ReceiverEngine } from '../src/transfer/engine';
+import { applyChannel, CONFIGS, measureSignalPower, noiseRmsFor, pct, SR, type ChannelSpec, type Config } from './bench/v71harness';
+import { addNoise, concatF32, randomBytes, resampleSinc, reverb, silence } from './helpers';
+
+const LIMIT = 1 << 21;
+const md: string[] = [];
+const json: Record<string, unknown> = {};
+const out = (s = '') => md.push(s);
+
+/** Text resembling an ordinary document, of a given size and roughly given compressibility. */
+function documentText(n: number, seed: number, vocab: number): Uint8Array {
+  const r = (() => { let s = seed; return () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff); })();
+  const words: string[] = [];
+  for (let i = 0; i < vocab; i++) {
+    let w = '';
+    const len = 2 + Math.floor(r() * 8);
+    for (let k = 0; k < len; k++) w += String.fromCharCode(97 + Math.floor(r() * 26));
+    words.push(w);
+  }
+  let s = '';
+  while (s.length < n) s += words[Math.floor(r() ** 1.5 * vocab)] + (r() < 0.08 ? '.\n' : r() < 0.1 ? ', ' : ' ');
+  return new TextEncoder().encode(s.slice(0, n));
+}
+
+/** Runs where decoded DATA packets were compared with packets held by the receiver. */
+const retention = { checked: 0, mismatch: 0 };
+
+type Fate = 'decoded' | 'crc-failed' | 'header-rejected' | 'missed';
+interface BurstFate { index: number; kind: Q6Burst['kind']; seq: number; t0: number; fate: Fate; snrDb?: number; levelDb?: number }
+
+/** Render a plan, pass it through `channel`, decode with the full engine, and classify every transmitted burst. */
+async function burstFates(plan: Q6Plan, channel: (x: Float32Array) => Float32Array, sr = SR, rxRate = SR): Promise<{ fates: BurstFate[]; completed: boolean }> {
+  const bursts = plan.bursts();
+  const pre = 0.4;
+  const parts: Float32Array[] = [silence(pre, sr)];
+  const fates: BurstFate[] = [];
+  let t = pre;
+  for (const c of renderQ6(plan, bursts, sr, 0.35)) {
+    if (c.burst) fates.push({ index: c.index, kind: c.burst.kind, seq: c.burst.seq, t0: t, fate: 'missed' });
+    parts.push(c.samples);
+    t += c.samples.length / sr;
+  }
+  parts.push(silence(0.6, sr));
+  const sig = channel(concatF32(parts));
+  const e = new ReceiverEngine({ profiles: [], sampleRate: rxRate, maxFileSize: LIMIT, quiet6: [Q6_BANDS[0]] });
+  for (let i = 0; i < sig.length; i += 4096) e.push(sig.subarray(i, i + 4096));
+  await e.idle();
+  const snap = e.snapshot();
+  const rank: Record<Fate, number> = { missed: 0, 'header-rejected': 1, 'crc-failed': 2, decoded: 3 };
+  for (const j of snap.quiet6!.journal) {
+    if (j.stage === 'superseded') continue;
+    let best: BurstFate | null = null, bd = 0.15;
+    for (const f of fates) { const d = Math.abs(f.t0 - j.t); if (d < bd) { bd = d; best = f; } } // j.t: receiver seconds
+    if (best && rank[j.stage] > rank[best.fate]) { best.fate = j.stage; best.snrDb = j.snrDb; best.levelDb = j.levelDb; }
+  }
+  const tid = (0x51600000 | plan.info.tid) >>> 0;
+  // Retention check: every distinct DATA packet decoded must be held by the reassembly.
+  const info = e.receiver.transferInfo(tid);
+  const decodedSeqs = new Set(fates.filter((f) => f.kind === 'data' && f.fate === 'decoded').map((f) => f.seq));
+  if (info && info.status !== 'verified') { retention.checked++; if (info.received !== decodedSeqs.size) retention.mismatch++; }
+  else if (info) retention.checked++;
+  return { fates, completed: !!e.receiver.getFile(tid) };
+}
+
+it('V7.1 diagnosis', async () => {
+  await measureSignalPower();
+  const started = Date.now();
+  out('# V7.1 diagnosis of multi-packet failures (simulation)');
+  out();
+  out('Generated by `npm run bench:v71-diagnosis`. Every figure is a **digital simulation**: real rendered V6 waveforms, channel models, and the real receiver code. No physical measurement is included. The physical observations being explained (user report, not controlled): laptop → phone, a file slightly larger than 1 KiB, Speed ≈ 5 s with 2 of 3 packets received, Reliability ≈ 10 s with 2 of 4 packets received.');
+  out();
+
+  // ------------------------------------------------------------------ D1
+  out('## D1 — Why 3 packets in one attempt and 4 in the other');
+  out();
+  out('Compression is on by default (`compression: auto`). The packet count shown by the receiver is the number of *source* packets, `⌈compressed payload / packet size⌉` (from META), not the number of bursts.');
+  out();
+  out('| File (text) | Compressed payload | V7 Speed → V6 Fast (240 B) | V7 Automatic → V6 Automatic (240 B) | V7 Reliability → V6 Robust (160 B) |');
+  out('|---|---|---|---|---|');
+  const d1: Array<{ label: string; payload: number; counts: number[]; air: number[] }> = [];
+  for (const [label, n, vocab] of [['1.1 KB, varied vocabulary', 1100, 2000], ['1.1 KB, ordinary prose', 1100, 400], ['1.1 KB, plainer prose', 1100, 150], ['1.1 KB, repetitive', 1100, 60], ['1.3 KB, plainer prose', 1300, 150]] as const) {
+    const bytes = documentText(n, 7, vocab);
+    const counts: number[] = [], air: number[] = [];
+    let payload = 0;
+    for (const k of ['q6-fast', 'q6-auto', 'q6-robust']) {
+      const p = await Q6Plan.create({ name: 'doc.txt', mime: 'text/plain', bytes }, { profile: getQ6Profile(k)!, maxFileSize: LIMIT, compression: 'auto' });
+      payload = p.payload.length;
+      counts.push(p.packetCount);
+      air.push(p.airtime(p.bursts()));
+    }
+    d1.push({ label, payload, counts, air });
+    out(`| ${label} | ${payload} B | ${counts.map((c, i) => `${c} packets, ${air[i].toFixed(1)} s`).join(' | ')} |`);
+  }
+  out();
+  const match = d1.filter((r) => r.counts[0] === 3 && r.counts[2] === 4);
+  out(`Packets = ⌈compressed payload ÷ packet size⌉. **Any compressed payload of 481–640 B gives 3 packets with 240-byte packets (V7 Speed and Automatic) and 4 with 160-byte packets (V7 Reliability).**${match.length ? ` In the table: ${match.map((r) => `${r.label} (${r.payload} B) → 3 packets in ${r.air[0].toFixed(1)} s with Speed, 4 in ${r.air[2].toFixed(1)} s with Reliability`).join('; ')}, close to the reported ≈ 5 s and ≈ 10 s.` : ''} Text a little less compressible gives 3 and 5. **Conclusion (verified in code, consistent with the report):** the different counts come from the profiles' different packet sizes, not from coding redundancy or metadata. Which attempt used which preference was not stated in the report, so this is the most consistent explanation, not a certainty.`);
+  out();
+  json.d1 = d1;
+
+  // ------------------------------------------------------------------ D2
+  out('## D2 — Per-burst failure threshold by mode and packet size (steady white noise)');
+  out();
+  out('16 bursts per cell; failure = frame not decoded (CRC-32). In-band SNR = signal power ÷ noise power within the 1.5 kHz band.');
+  out();
+  const band = Q6_BANDS[0];
+  const mod = new Q6Modulator(band, SR, 0.35);
+  const snrs = [0, 1.5, 3, 4.5, 6, 7.5, 9, 10.5, 12];
+  out(`| Mode | Payload | Burst (s) | ${snrs.map((s) => `${s} dB`).join(' | ')} |`);
+  out(`|---|---|---|${snrs.map(() => '---').join('|')}|`);
+  const d2: unknown[] = [];
+  const cases: Array<[number, number, string]> = [[0, 104, 'FILE burst of the 50-byte test (DBPSK r½)']];
+  for (const m of [0, 1, 3]) for (const size of [64, 160, 240, 480]) cases.push([m, size, '']);
+  for (const [m, size, note] of cases) {
+    const fails: number[] = [];
+    for (const snr of snrs) {
+      const N = 16;
+      const parts: Float32Array[] = [silence(0.3, SR)];
+      for (let i = 0; i < N; i++) { parts.push(mod.render(encodeQ6Frame({ type: 'data', tid: 9, seq: i, data: randomBytes(Math.max(1, size - 8), i * 7 + size) }), Q6_MODES[m])); parts.push(silence(0.025, SR)); }
+      parts.push(silence(0.3, SR));
+      const sig = addNoise(concatF32(parts), noiseRmsFor(snr), Math.round(snr * 10) + size + m);
+      const fe = new QuietFrontEnd({ sampleRate: SR, centerHz: band.centerHz });
+      let ok = 0;
+      const d = new Q6Demodulator(band, { burst: (b) => { if (decodeQ6Frame(b, LIMIT).ok) ok++; } });
+      for (let o = 0; o < sig.length; o += 2048) { const r = fe.push(sig.subarray(o, o + 2048)); d.push(r.re, r.im, r.count); }
+      fails.push((N - ok) / N);
+    }
+    d2.push({ mode: Q6_MODES[m].label, size, fails });
+    out(`| ${note || Q6_MODES[m].label} | ${size} B | ${burstSeconds(band, Q6_MODES[m], size).toFixed(2)} | ${fails.map((f) => (f === 0 ? '0' : f === 1 ? '**1**' : f.toFixed(2))).join(' | ')} |`);
+  }
+  out();
+  out('**Finding (verified in simulation):** the failure cliff is steep and almost independent of packet length; it depends on the mode. 50 % failure points: DBPSK r½ ≈ 2.5 dB, DQPSK r½ ≈ 6.5 dB, DQPSK r¾ ≈ 9.5 dB. The successful 50-byte physical test used a single DBPSK r½ burst. Multi-packet data travelled in DQPSK r¾ (V7 Speed) or DQPSK r½ (V7 Automatic): **≈ 7 dB and ≈ 4 dB less margin** than the burst that was physically shown to work. A small-file success therefore says little about whether multi-packet data will arrive.');
+  out();
+  json.d2 = d2;
+
+  // ------------------------------------------------------------------ D3
+  out('## D3 — Failure stage of every transmitted burst');
+  out();
+  out('A compressed payload of 640 B (the D1 range), V7 configurations (no recovery packets), 10 trials per channel. Each transmitted burst is classified: **missed** (no preamble detected), **header** (preamble found, header CRC-8 failed), **CRC** (header decoded, frame CRC-32 failed: data damaged), **decoded**.');
+  out();
+  const chans: ChannelSpec[] = [
+    { id: 'awgn6', label: 'steady noise, SNR 6 dB', snrDb: 6 },
+    { id: 'awgn9', label: 'steady noise, SNR 9 dB', snrDb: 9 },
+    { id: 'fade9', label: 'fading ±3 dB (τ 0.8 s) around 9 dB + impulses', snrDb: 9, fadeDb: 3, fadeTauSec: 0.8, impulsesPerSec: 0.3 },
+    { id: 'fade6', label: 'fading ±3 dB around 6 dB + impulses', snrDb: 6, fadeDb: 3, fadeTauSec: 0.8, impulsesPerSec: 0.3 },
+    { id: 'fade4', label: 'fading ±3 dB around 4 dB + impulses', snrDb: 4, fadeDb: 3, fadeTauSec: 0.8, impulsesPerSec: 0.3 },
+  ];
+  out('| Channel | Configuration | Files complete | Bursts missed / header / CRC / decoded | DATA bursts lost per packet 0, 1, 2, 3 (of 10; — = no such packet) |');
+  out('|---|---|---|---|---|');
+  const d3: unknown[] = [];
+  const T3 = 10;
+  for (const ch of chans) {
+    for (const id of ['v7-speed', 'v6-auto', 'v7-reliability']) {
+      const c: Config = CONFIGS[id];
+      const tally: Record<Fate, number> = { missed: 0, 'header-rejected': 0, 'crc-failed': 0, decoded: 0 };
+      const lostAt = [0, 0, 0, 0];
+      let complete = 0;
+      let packets = 0;
+      for (let t = 1; t <= T3; t++) {
+        const plan = await Q6Plan.create({ name: 'f', mime: '', bytes: randomBytes(640, t) }, { profile: c.profile, maxFileSize: LIMIT, tid: 0x300 + t });
+        const r = await burstFates(plan, (x) => applyChannel(x, ch, t * 31));
+        packets = plan.packetCount;
+        if (r.completed) complete++;
+        for (const f of r.fates) {
+          tally[f.fate]++;
+          if (f.kind === 'data' && f.fate !== 'decoded' && f.seq < 4) lostAt[f.seq]++;
+        }
+      }
+      d3.push({ channel: ch.id, config: id, complete, tally, lostAt });
+      out(`| ${ch.label} | ${c.label} | ${complete}/${T3} | ${tally.missed} / ${tally['header-rejected']} / ${tally['crc-failed']} / ${tally.decoded} | ${lostAt.map((n, i) => (i < packets ? n : '—')).join(', ')} |`);
+    }
+  }
+  out();
+  out('**Finding (verified in simulation):** lost bursts are almost always **detected and synchronised, with a correct header, but their data fails the CRC** (category 4 of the V7.1 brief: "decodes it but rejects it", because it is corrupt). Missed preambles and header failures are rare, even where most data bursts fail, because the preamble and the DBPSK header are far more robust than DQPSK data. Under a fluctuating channel, losses are partial (some packets arrive, others do not), as in the physical report. **Before V7.1 one lost data packet lost the file:** there was no packet-level redundancy, and repair needed the user to type packet numbers on the sender.');
+  out();
+  json.d3 = d3;
+
+  // ------------------------------------------------------------------ D4
+  out('## D4 — Random or positional? Fading vs a level drop after 2 s');
+  out();
+  out('V6 Robust (DBPSK, 4 data packets of 160 B, like the Reliability attempt), 12 trials. "Level drop": the received level falls by 8 dB from 2 s into the transmission and stays there. This models the hypothesis that something adapts during a sustained signal (laptop speaker protection or loudness processing, or phone microphone gain or noise suppression). **It is a hypothesis, not a measurement.**');
+  out();
+  out('| Channel | Files complete | DATA losses by packet (0, 1, 2, 3) | Mean SNR of decoded bursts by packet |');
+  out('|---|---|---|---|');
+  const d4: unknown[] = [];
+  for (const ch of [
+    { id: 'fade5', label: 'fading ±3 dB around 5 dB (random)', snrDb: 5, fadeDb: 3, fadeTauSec: 0.8 },
+    { id: 'drop', label: 'steady 9 dB, then −8 dB from 2 s (positional)', snrDb: 9, dropDb: 8, dropFromSec: 2.4 },
+  ] as ChannelSpec[]) {
+    const lost = [0, 0, 0, 0];
+    const snr: number[][] = [[], [], [], []];
+    let complete = 0;
+    for (let t = 1; t <= 12; t++) {
+      const plan = await Q6Plan.create({ name: 'f', mime: '', bytes: randomBytes(640, t + 100) }, { profile: getQ6Profile('q6-robust')!, maxFileSize: LIMIT, tid: 0x400 + t });
+      const r = await burstFates(plan, (x) => applyChannel(x, ch, t * 53));
+      if (r.completed) complete++;
+      for (const f of r.fates) if (f.kind === 'data' && f.seq < 4) { if (f.fate !== 'decoded') lost[f.seq]++; else if (f.snrDb !== undefined) snr[f.seq].push(f.snrDb); }
+    }
+    const mean = snr.map((a) => (a.length ? (a.reduce((x, y) => x + y, 0) / a.length).toFixed(1) : '—'));
+    d4.push({ channel: ch.id, complete, lost, mean });
+    out(`| ${ch.label} | ${complete}/12 | ${lost.join(', ')} | ${mean.join(', ')} dB |`);
+  }
+  out();
+  out('**Use for physical testing:** random fluctuation loses packets anywhere, while an adaptation process loses the *later* packets and shows a falling per-burst SNR and level. V7.1 records the level and SNR of every acquired burst in the receiver\'s packet journal (Receive → V6 receiver diagnostics), so a physical test can tell the two apart. Neither has been confirmed physically.');
+  out();
+  json.d4 = d4;
+
+  // ------------------------------------------------------------------ D5
+  out('## D5 — Receiver state machine');
+  out();
+  const dmod = new Q6Modulator(band, SR, 0.35);
+  const m0 = Q6_MODES[0];
+  const followRun = (claim: number, lookahead: boolean, gapAfterSec: number) => {
+    const longBody = encodeQ6Frame({ type: 'data', tid: 1, seq: 0, data: randomBytes(claim - 9, 2) });
+    const shortLen = dmod.render(encodeQ6Frame({ type: 'data', tid: 1, seq: 0, data: randomBytes(20, 1) }), m0).length;
+    const parts: Float32Array[] = [silence(0.3, SR), dmod.render(longBody, m0).subarray(0, shortLen), silence(gapAfterSec, SR)];
+    for (let i = 1; i <= 6; i++) { parts.push(dmod.render(encodeQ6Frame({ type: 'data', tid: 1, seq: i, data: randomBytes(100, 10 + i) }), m0)); parts.push(silence(0.025, SR)); }
+    parts.push(silence(0.5, SR));
+    const sig = addNoise(concatF32(parts), 0.0005, 9);
+    const fe = new QuietFrontEnd({ sampleRate: SR, centerHz: band.centerHz });
+    let ok = 0;
+    const d = new Q6Demodulator(band, { burst: (b) => { const r = decodeQ6Frame(b, LIMIT); if (r.ok && r.frame.type === 'data' && r.frame.seq > 0) ok++; } }, { lookahead });
+    for (let i = 0; i < sig.length; i += 2048) { const r = fe.push(sig.subarray(i, i + 2048)); d.push(r.re, r.im, r.count); }
+    return ok;
+  };
+  out('**(a) A burst whose header claims a body that never arrives.** This happens when the sender is stopped mid-burst and sends again (Stop → "Send again" / "Send selected packets"), or when a damaged header passes its CRC-8 by chance (1 in 256) with a wrong length. Six valid bursts follow.');
+  out();
+  out('| Claimed body | Following bursts decoded — V6 receiver | V7.1 receiver |');
+  out('|---|---|---|');
+  const d5: unknown[] = [];
+  for (const claim of [300, 800, 1500, 2000]) {
+    const a = followRun(claim, false, 0.03), b = followRun(claim, true, 0.03);
+    d5.push({ claim, v6: a, v71: b });
+    out(`| ${claim} B (${burstSeconds(band, m0, claim).toFixed(1)} s in DBPSK) | ${a}/6 | ${b}/6 |`);
+  }
+  out();
+  out('**Defect (verified, fixed in V7.1):** the V6 demodulator stopped acquiring while it waited for the claimed body, so it was deaf for up to ~27 s and lost every burst sent meanwhile. V7.1 keeps acquiring during a body; a confirmed preamble with a valid header inside a claimed body (which a genuine body never contains) abandons the pending body.');
+  out();
+  // (b) a lost burst does not affect the next ones
+  let followOk = 0, followTrials = 0;
+  for (let t = 1; t <= 6; t++) {
+    const plan = await Q6Plan.create({ name: 'f', mime: '', bytes: randomBytes(1100, t) }, { profile: getQ6Profile('q6-auto')!, maxFileSize: LIMIT, tid: 0x500 + t });
+    const bursts = plan.bursts();
+    const victim = 1 + (t % 3); // data packet 1..3
+    const r = await burstFates(plan, (x) => {
+      // zero the victim burst (whole burst: preamble included)
+      let off = Math.round(0.4 * SR) + Math.round(0.12 * SR);
+      const y = x.slice();
+      const mod2 = new Q6Modulator(plan.profile.band, SR, 0.35);
+      for (let i = 0; i < bursts.length; i++) {
+        const len = mod2.render(bursts[i].body, plan.modeOf(bursts[i])).length + Math.round(0.025 * SR);
+        if (bursts[i].kind === 'data' && bursts[i].seq === victim) y.fill(0, off, off + len - Math.round(0.025 * SR));
+        off += len;
+      }
+      return addNoise(y, 0.0005, t);
+    });
+    const after = r.fates.filter((f) => f.index > bursts.findIndex((b) => b.kind === 'data' && b.seq === victim));
+    followTrials += after.length;
+    followOk += after.filter((f) => f.fate === 'decoded').length;
+  }
+  out(`**(b) A completely missing burst** (silence where one DATA burst should be) does not disturb the following ones: ${followOk}/${followTrials} following bursts were decoded (6 trials). The V6 receiver needs no "inter-packet synchronisation": each burst carries its own preamble and header and is acquired independently. **Not a cause.**`);
+  out();
+  out('**(c) Other receiver-side candidates checked in code:**');
+  out('- *Samples lost while decoding:* the capture worklet posts every block to the worker, and messages queue rather than drop. There is no bounded queue that could overflow. V7.1 adds a frame-counter check in the worklet, so input gaps would now be reported (Receive → diagnostics: "Audio input gaps").');
+  out(`- *Packets decoded but not kept:* the reassembly keeps every valid packet across passes, tolerates duplicates and any order, and only discards everything after a SHA-256 mismatch. Measured over the ${retention.checked} simulated transfers of D3–D5: the number of distinct DATA packets decoded and the number held by the receiver ${retention.mismatch ? `differed in **${retention.mismatch}** runs — **to be investigated**` : 'were equal in every run'}. ${retention.mismatch ? '' : '**Not a cause.**'}`);
+  out('- *Packet-count display:* the receiver shows received / META packet count, which is source packets only (D1). **Correct**, but it did not explain the different counts, and V7.1 now distinguishes file packets from recovery packets.');
+  out();
+  json.d5 = { claims: d5, followOk, followTrials };
+
+  // ------------------------------------------------------------------ D6
+  out('## D6 — Are the missing packets transmitted correctly?');
+  out();
+  let txOk = 0, txTotal = 0;
+  const times: number[] = [];
+  for (const p of Q6_PROFILES) {
+    for (const rate of [44100, 48000]) {
+      const plan = await Q6Plan.create({ name: 'f', mime: '', bytes: randomBytes(1100, p.id) }, { profile: p, maxFileSize: LIMIT, tid: 0x600 + p.id });
+      if (rate / 2 - 1000 < p.band.centerHz + (p.band.hiK + 0.5) * 46.875) continue;
+      let t0 = performance.now();
+      for (const c of renderQ6(plan, plan.bursts(), rate, 0.35)) { times.push(performance.now() - t0); t0 = performance.now(); void c; }
+      const e = new ReceiverEngine({ profiles: [], sampleRate: rate, maxFileSize: LIMIT, quiet6: [p.band] });
+      const sig = concatF32([silence(0.2, rate), ...[...renderQ6(plan, plan.bursts(), rate, 0.35)].map((c) => c.samples), silence(0.5, rate)]);
+      for (let i = 0; i < sig.length; i += 4096) e.push(sig.subarray(i, i + 4096));
+      await e.idle();
+      const s = e.snapshot().quiet6!;
+      txTotal += plan.bursts().length;
+      txOk += s.stageCounts.decoded;
+    }
+  }
+  times.sort((a, b) => a - b);
+  out(`Every burst of a 1100-byte transfer, for every V6 profile, at 44.1 and 48 kHz, rendered and decoded in digital loopback: **${txOk}/${txTotal} decoded**. The generated waveforms are correct. Rendering one burst takes a median of ${times[times.length >> 1].toFixed(1)} ms and at most ${times[times.length - 1].toFixed(1)} ms (Node, desktop).`);
+  out();
+  out('**Sender scheduling (code inspection):** `AcousticPlayer.playStream` scheduled each burst at `t0 + Σ durations`. A burst whose `start()` came after its scheduled time would start immediately, with the next one still scheduled on the original timeline, so the two would overlap. With burst rendering in milliseconds and 150 ms of initial slack, this is **unlikely on a laptop and not shown to have happened**. V7.1 nevertheless shifts the timeline instead of overlapping, and counts such slips.');
+  out();
+  json.d6 = { txOk, txTotal, renderMsMedian: times[times.length >> 1], renderMsMax: times[times.length - 1] };
+
+  // ------------------------------------------------------------------ D7
+  out('## D7 — Long transfers: sample-clock offset and drift');
+  out();
+  out('6 KiB random (V6 Automatic: 26 packets; V6 Robust: 39 packets), steady SNR 12 dB, with the receiver\'s sample clock offset (band-limited resampling). Consumer clock offsets are typically tens of ppm, so ±300 and +1000 ppm are deliberately pessimistic. A 44.1 kHz receiver is covered natively in D6: modelling it by resampling here would mostly measure the test resampler\'s anti-alias filter, which attenuates the 19–20 kHz carriers. Losses by thirds of the transfer would reveal accumulated timing or phase error.');
+  out();
+  out('| Clock | Profile | Files complete (3 trials) | DATA bursts lost in 1st / 2nd / 3rd third (all trials) |');
+  out('|---|---|---|---|');
+  const d7: unknown[] = [];
+  for (const [label, ratio, rxRate] of [['+300 ppm', 1.0003, 48000], ['−300 ppm', 0.9997, 48000], ['+1000 ppm', 1.001, 48000]] as const) {
+    for (const k of ['q6-auto', 'q6-robust']) {
+      let complete = 0;
+      const thirds = [0, 0, 0];
+      for (let t = 1; t <= 3; t++) {
+        const plan = await Q6Plan.create({ name: 'f', mime: '', bytes: randomBytes(6144, t) }, { profile: getQ6Profile(k)!, maxFileSize: LIMIT, tid: 0x700 + t });
+        const n = plan.packetCount;
+        const r = await burstFates(plan, (x) => addNoise(resampleSinc(x, ratio), noiseRmsFor(12), t), SR, rxRate);
+        if (r.completed) complete++;
+        for (const f of r.fates) if (f.kind === 'data' && f.fate !== 'decoded') thirds[Math.min(2, Math.floor((3 * f.seq) / n))]++;
+      }
+      d7.push({ clock: label, profile: k, complete, thirds });
+      out(`| ${label} | ${getQ6Profile(k)!.name.split(' ·')[0]} | ${complete}/3 | ${thirds.join(' / ')} |`);
+    }
+  }
+  out();
+  out('**Finding (simulation):** no accumulation over the transfer. Each burst is acquired afresh with its own timing and frequency-offset estimate, and differential detection with common-phase tracking absorbs drift *within* a burst (≤ 2.5 s). No timing-recovery or resampling loop was added: there was no evidence of need. Real devices can still differ (thermal drift, a clock that changes speed); the per-burst CFO in the packet journal makes that visible.');
+  out();
+  json.d7 = d7;
+
+  // ------------------------------------------------------------------ reverb (supplementary)
+  out('## Supplementary — reverberation');
+  out();
+  out('| Room | V7 Speed | V6/V7 Automatic | V7 Reliability |');
+  out('|---|---|---|---|');
+  for (const [rt, wet] of [[0.3, 0.3], [0.5, 0.5]] as const) {
+    const cells: string[] = [];
+    for (const id of ['v7-speed', 'v6-auto', 'v7-reliability']) {
+      let ok = 0;
+      for (let t = 1; t <= 6; t++) {
+        const plan = await Q6Plan.create({ name: 'f', mime: '', bytes: randomBytes(640, t + 9) }, { profile: CONFIGS[id].profile, maxFileSize: LIMIT, tid: 0x800 + t });
+        const r = await burstFates(plan, (x) => addNoise(reverb(x, SR, rt, wet, t), noiseRmsFor(15), t));
+        if (r.completed) ok++;
+      }
+      cells.push(pct(ok, 6));
+    }
+    out(`| RT60 ${rt} s, wet ${wet}, SNR 15 dB | ${cells.join(' | ')} |`);
+  }
+  out();
+  out('## Conclusions');
+  out();
+  out('| Question | Answer | Status |');
+  out('|---|---|---|');
+  out('| Why did the transfers fail? | Each data burst must survive, and multi-packet data used DQPSK modes with 4–7 dB less margin than the 50-byte test burst. On a channel near those thresholds some bursts arrive and others fail their CRC; with no packet-level redundancy and only manual repair, one loss lost the file. | Mechanism verified in simulation; the physical SNR was not measured |');
+  out('| Missing, corrupted or discarded? | In simulation: detected, synchronised, header decoded, **data corrupted** (CRC-32 failure). Not discarded after decoding. | Verified in simulation; physical category unknown (V7.1 journal will show it) |');
+  out('| Why 3 and 4 packets? | Speed uses 240-byte packets, Reliability 160-byte packets, on a compressed payload of ≈ 481–640 B. | Verified in code; consistent with the report |');
+  out('| Receiver defects found | (1) Deaf while waiting for a claimed body that never arrives (up to ~27 s) — **fixed**. (2) No packet-level recovery — **added**. (3) Repair required typing packet numbers — **automated** (hybrid repair). | Verified and fixed |');
+  out('| The two physical attempts (2 of 3 and 2 of 4 packets) | Robust (DBPSK) loses packets when the mean SNR, with fading, falls to ≈ 4–6 dB (D3). On such a channel Fast (r¾) loses nearly every data packet (D3 at 6 dB: 27 of 30 lost), yet the report has 2 of 3 received in one attempt. **One steady channel cannot explain both attempts.** Either conditions differed between them (distance, orientation, noise), or something time-dependent affected the longer transmission (D4). | **Open**: the V7.1 packet journal (per-burst stage, level, SNR) on the real devices can decide |');
+  out();
+  out(`_Run time: ${((Date.now() - started) / 60000).toFixed(1)} min._`);
+  writeFileSync('docs/v71-diagnosis.md', md.join('\n') + '\n');
+  writeFileSync('docs/v71-diagnosis.json', JSON.stringify(json, null, 1));
+}, 3_600_000);

@@ -1,0 +1,656 @@
+{
+ "d1": [
+  {
+   "label": "1.1 KB, varied vocabulary",
+   "payload": 671,
+   "counts": [
+    3,
+    3,
+    5
+   ],
+   "air": [
+    5.15,
+    7.4433333333333325,
+    12.804666666666666
+   ]
+  },
+  {
+   "label": "1.1 KB, ordinary prose",
+   "payload": 645,
+   "counts": [
+    3,
+    3,
+    5
+   ],
+   "air": [
+    5.016666666666666,
+    7.283333333333333,
+    12.457999999999998
+   ]
+  },
+  {
+   "label": "1.1 KB, plainer prose",
+   "payload": 551,
+   "counts": [
+    3,
+    3,
+    4
+   ],
+   "air": [
+    4.616666666666667,
+    6.643333333333333,
+    10.844
+   ]
+  },
+  {
+   "label": "1.1 KB, repetitive",
+   "payload": 430,
+   "counts": [
+    2,
+    2,
+    3
+   ],
+   "air": [
+    3.2019999999999995,
+    4.561999999999999,
+    8.883333333333331
+   ]
+  },
+  {
+   "label": "1.3 KB, plainer prose",
+   "payload": 622,
+   "counts": [
+    3,
+    3,
+    4
+   ],
+   "air": [
+    4.936666666666666,
+    7.123333333333333,
+    11.803999999999998
+   ]
+  }
+ ],
+ "d2": [
+  {
+   "mode": "DBPSK, rate 1/2",
+   "size": 104,
+   "fails": [
+    1,
+    0.9375,
+    0.125,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "mode": "DBPSK, rate 1/2",
+   "size": 64,
+   "fails": [
+    1,
+    1,
+    0.1875,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "mode": "DBPSK, rate 1/2",
+   "size": 160,
+   "fails": [
+    1,
+    1,
+    0.125,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "mode": "DBPSK, rate 1/2",
+   "size": 240,
+   "fails": [
+    1,
+    1,
+    0.1875,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "mode": "DBPSK, rate 1/2",
+   "size": 480,
+   "fails": [
+    1,
+    1,
+    0.1875,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "mode": "DQPSK, rate 1/2",
+   "size": 64,
+   "fails": [
+    1,
+    1,
+    1,
+    1,
+    0.4375,
+    0.0625,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "mode": "DQPSK, rate 1/2",
+   "size": 160,
+   "fails": [
+    1,
+    1,
+    1,
+    1,
+    0.75,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "mode": "DQPSK, rate 1/2",
+   "size": 240,
+   "fails": [
+    1,
+    1,
+    1,
+    1,
+    0.6875,
+    0.0625,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "mode": "DQPSK, rate 1/2",
+   "size": 480,
+   "fails": [
+    1,
+    1,
+    1,
+    1,
+    0.8125,
+    0.0625,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "mode": "DQPSK, rate 3/4",
+   "size": 64,
+   "fails": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    0.9375,
+    0.625,
+    0,
+    0
+   ]
+  },
+  {
+   "mode": "DQPSK, rate 3/4",
+   "size": 160,
+   "fails": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0.3125,
+    0.0625,
+    0
+   ]
+  },
+  {
+   "mode": "DQPSK, rate 3/4",
+   "size": 240,
+   "fails": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0.25,
+    0,
+    0
+   ]
+  },
+  {
+   "mode": "DQPSK, rate 3/4",
+   "size": 480,
+   "fails": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0.375,
+    0,
+    0
+   ]
+  }
+ ],
+ "d3": [
+  {
+   "channel": "awgn6",
+   "config": "v7-speed",
+   "complete": 0,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 0,
+    "crc-failed": 48,
+    "decoded": 2
+   },
+   "lostAt": [
+    10,
+    10,
+    10,
+    0
+   ]
+  },
+  {
+   "channel": "awgn6",
+   "config": "v6-auto",
+   "complete": 0,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 0,
+    "crc-failed": 23,
+    "decoded": 27
+   },
+   "lostAt": [
+    6,
+    8,
+    9,
+    0
+   ]
+  },
+  {
+   "channel": "awgn6",
+   "config": "v7-reliability",
+   "complete": 10,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 0,
+    "crc-failed": 0,
+    "decoded": 60
+   },
+   "lostAt": [
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "channel": "awgn9",
+   "config": "v7-speed",
+   "complete": 6,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 0,
+    "crc-failed": 5,
+    "decoded": 45
+   },
+   "lostAt": [
+    1,
+    3,
+    1,
+    0
+   ]
+  },
+  {
+   "channel": "awgn9",
+   "config": "v6-auto",
+   "complete": 10,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 0,
+    "crc-failed": 0,
+    "decoded": 50
+   },
+   "lostAt": [
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "channel": "awgn9",
+   "config": "v7-reliability",
+   "complete": 10,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 0,
+    "crc-failed": 0,
+    "decoded": 60
+   },
+   "lostAt": [
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "channel": "fade9",
+   "config": "v7-speed",
+   "complete": 3,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 0,
+    "crc-failed": 13,
+    "decoded": 37
+   },
+   "lostAt": [
+    3,
+    5,
+    3,
+    0
+   ]
+  },
+  {
+   "channel": "fade9",
+   "config": "v6-auto",
+   "complete": 5,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 0,
+    "crc-failed": 7,
+    "decoded": 43
+   },
+   "lostAt": [
+    2,
+    4,
+    1,
+    0
+   ]
+  },
+  {
+   "channel": "fade9",
+   "config": "v7-reliability",
+   "complete": 10,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 0,
+    "crc-failed": 0,
+    "decoded": 60
+   },
+   "lostAt": [
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "channel": "fade6",
+   "config": "v7-speed",
+   "complete": 0,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 0,
+    "crc-failed": 39,
+    "decoded": 11
+   },
+   "lostAt": [
+    7,
+    10,
+    10,
+    0
+   ]
+  },
+  {
+   "channel": "fade6",
+   "config": "v6-auto",
+   "complete": 0,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 0,
+    "crc-failed": 19,
+    "decoded": 31
+   },
+   "lostAt": [
+    5,
+    9,
+    5,
+    0
+   ]
+  },
+  {
+   "channel": "fade6",
+   "config": "v7-reliability",
+   "complete": 7,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 0,
+    "crc-failed": 5,
+    "decoded": 55
+   },
+   "lostAt": [
+    2,
+    1,
+    0,
+    0
+   ]
+  },
+  {
+   "channel": "fade4",
+   "config": "v7-speed",
+   "complete": 0,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 2,
+    "crc-failed": 42,
+    "decoded": 6
+   },
+   "lostAt": [
+    10,
+    10,
+    10,
+    0
+   ]
+  },
+  {
+   "channel": "fade4",
+   "config": "v6-auto",
+   "complete": 0,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 1,
+    "crc-failed": 29,
+    "decoded": 20
+   },
+   "lostAt": [
+    9,
+    10,
+    8,
+    0
+   ]
+  },
+  {
+   "channel": "fade4",
+   "config": "v7-reliability",
+   "complete": 3,
+   "tally": {
+    "missed": 0,
+    "header-rejected": 0,
+    "crc-failed": 14,
+    "decoded": 46
+   },
+   "lostAt": [
+    2,
+    3,
+    1,
+    4
+   ]
+  }
+ ],
+ "d4": [
+  {
+   "channel": "fade5",
+   "complete": 3,
+   "lost": [
+    4,
+    2,
+    3,
+    4
+   ],
+   "mean": [
+    "5.1",
+    "3.1",
+    "6.8",
+    "4.9"
+   ]
+  },
+  {
+   "channel": "drop",
+   "complete": 0,
+   "lost": [
+    9,
+    12,
+    12,
+    12
+   ],
+   "mean": [
+    "9.3",
+    "—",
+    "—",
+    "—"
+   ]
+  }
+ ],
+ "d5": {
+  "claims": [
+   {
+    "claim": 300,
+    "v6": 3,
+    "v71": 6
+   },
+   {
+    "claim": 800,
+    "v6": 0,
+    "v71": 6
+   },
+   {
+    "claim": 1500,
+    "v6": 0,
+    "v71": 6
+   },
+   {
+    "claim": 2000,
+    "v6": 0,
+    "v71": 6
+   }
+  ],
+  "followOk": 18,
+  "followTrials": 18
+ },
+ "d6": {
+  "txOk": 106,
+  "txTotal": 106,
+  "renderMsMedian": 8.609299999996438,
+  "renderMsMax": 18.50680000000284
+ },
+ "d7": [
+  {
+   "clock": "+300 ppm",
+   "profile": "q6-auto",
+   "complete": 3,
+   "thirds": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "clock": "+300 ppm",
+   "profile": "q6-robust",
+   "complete": 3,
+   "thirds": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "clock": "−300 ppm",
+   "profile": "q6-auto",
+   "complete": 3,
+   "thirds": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "clock": "−300 ppm",
+   "profile": "q6-robust",
+   "complete": 3,
+   "thirds": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "clock": "+1000 ppm",
+   "profile": "q6-auto",
+   "complete": 3,
+   "thirds": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "clock": "+1000 ppm",
+   "profile": "q6-robust",
+   "complete": 3,
+   "thirds": [
+    0,
+    0,
+    0
+   ]
+  }
+ ]
+}

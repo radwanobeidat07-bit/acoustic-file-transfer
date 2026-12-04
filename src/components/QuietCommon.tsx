@@ -124,6 +124,27 @@ function Quiet6Settings({ settings, onSettings }: { settings: AppSettings; onSet
           </select>
         </label>
         <label>
+          Recovery packets for files of several packets (V7.1)
+          <select value={settings.v7.recovery ? 'on' : 'off'} disabled={v6.modem !== 'v6'} onChange={(ev) => onSettings({ ...settings, v7: { ...settings.v7, recovery: ev.target.value === 'on' } })}>
+            <option value="on">On: any K of the K + R packets rebuild the file (default)</option>
+            <option value="off">Off: the V7 transmission (every packet must arrive)</option>
+          </select>
+        </label>
+        <label>
+          Sender listens for repair requests (V7.1, uses the microphone)
+          <select value={settings.v7.senderFeedback ? 'on' : 'off'} disabled={v6.modem !== 'v6' || !settings.v7.recovery} onChange={(ev) => onSettings({ ...settings, v7: { ...settings.v7, senderFeedback: ev.target.value === 'on' } })}>
+            <option value="on">On: after each pass, send only what the receiver still needs (default)</option>
+            <option value="off">Off: one-way only</option>
+          </select>
+        </label>
+        <label>
+          Receiver answers quiet senders (V7.1, uses the speaker)
+          <select value={settings.v7.answerRepairs ? 'on' : 'off'} disabled={v6.modem !== 'v6'} onChange={(ev) => onSettings({ ...settings, v7: { ...settings.v7, answerRepairs: ev.target.value === 'on' } })}>
+            <option value="on">On: a short quiet reply (“done” or what is missing) when a sender asks (default)</option>
+            <option value="off">Off: never transmit (listen only)</option>
+          </select>
+        </label>
+        <label>
           Receiver (Quiet transmission on)
           <select value={settings.v7.receiver} disabled={v6.modem !== 'v6'} onChange={(ev) => onSettings({ ...settings, v7: { ...settings.v7, receiver: ev.target.value as 'auto' | 'v6' } })}>
             <option value="auto">V7 automatic: V6 + V5 quiet + V1/V2 audible (default)</option>

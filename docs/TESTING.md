@@ -457,3 +457,37 @@ npm run bench:v7     # docs/benchmark-v7-results.md (simulation)
 quiet sender, automatic receiver, quiet Nearby mode).
 
 Physical procedure: [V7.md](V7.md) §10. Physical V7 results: **none yet**.
+
+# V7.1 testing
+
+```bash
+npm test                     # includes tests/v71.test.ts (45)
+npm run bench:v71-diagnosis  # docs/v71-diagnosis.md — why multi-packet transfers failed (simulation, ≈ 7 min)
+npm run bench:v71            # docs/benchmark-v71-results.md — V7 vs V7.1, 50 B … 100 KiB (simulation)
+```
+
+`tests/v71.test.ts` covers:
+- **erasure code:** GF(2⁸) inverses and distributivity; every one of the 256 loss patterns of a K = 5, R = 3
+  group (exactly the 93 with ≥ 5 survivors rebuild); K = 64; layouts and their bounds;
+- **frames and plan:** REPAIR/TRAILER round trips and rejection of malformed fields; without
+  protection the plan is identical to V6; pass ordering; the single-burst repeat;
+- **reconstruction from decoded frames:** first / middle / last / two / consecutive packets
+  lost, both METAs lost, repairs before META, out of order, insufficient packets (reports the
+  exact shortfall), layout conflicts, memory bound before META, a lying REPAIR never verifies;
+- **waveform level** (rendered audio, real receiver): the V6 transmission loses the file where
+  V7.1 rebuilds it; noise bursts appear as CRC failures in the packet journal; an
+  unrecoverable case reports how many packets are needed; a lost burst does not affect the
+  next ones; a header claiming a long body no longer deafens the receiver (lookahead);
+- **repair messages and the hybrid loop** (two simulated devices exchanging rendered audio):
+  clean transfer confirmed with no repair round; losses beyond the proactive repair → one
+  NEED, one repair pass with need + margin; lost NEED → poll; damaged repair pass → second
+  round; lost DONE → poll; no feedback → the receiver still verifies, the sender reports "not
+  confirmed"; destroyed channel → failed, no file; cancel;
+- **strategy and settings:** what each preference sends for one-burst and multi-packet files,
+  recovery off = V7 behaviour, manual profile, stored V7 settings load with V7.1 defaults, the
+  band is validated at the real sample rate and never substituted.
+
+The V6 golden waveforms (`tests/v7.test.ts`) still pass: an unprotected plan is bit-identical
+to V6 6.0.0.
+
+Physical procedure: [V7.1.md](V7.1.md) §9. Physical V7.1 results: **none yet**.

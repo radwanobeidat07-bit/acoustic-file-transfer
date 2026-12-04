@@ -16,6 +16,7 @@ import { decodeQ6Frame, toV1Frames } from '../modem/quiet6/frames';
 import { FB as Q6_FB, Q6_PROFILES, rawBitrate as q6RawBitrate, validateBand, type Q6Band } from '../modem/quiet6/params';
 import { TransferReceiver, type ReceiverEvent, type TransferSnapshot } from './receiver';
 import { AudibleGate, type GateStats } from '../v7/audibleGate';
+import type { RepairRequestLog } from '../v71/repairRequester';
 
 export interface EngineOptions {
   /**
@@ -98,8 +99,38 @@ export interface Q6BandSnapshot extends Q6DemodStatus {
   bandRmsDb: number;
 }
 
+/**
+ * V7.1 per-burst journal entry: what happened to each V6 burst the receiver acquired.
+ * Bursts that were never acquired cannot appear here; they show as missing packets
+ * (inferred) in the transfer snapshot.
+ */
+export interface Q6JournalEntry {
+  /** Stream time of the burst start (s). */
+  t: number;
+  band: string;
+  /** header-rejected: preamble found, header CRC-8 failed. crc-failed: header OK, frame CRC-32 or parse failed.
+   *  decoded: valid frame. superseded: a pending body abandoned because a new burst started inside it. */
+  stage: 'header-rejected' | 'crc-failed' | 'decoded' | 'superseded';
+  score: number;
+  snrDb?: number;
+  levelDb?: number;
+  cfoHz?: number;
+  evmDb?: number;
+  correctedBits?: number;
+  impulseCells?: number;
+  /** Decoded frame, e.g. "DATA #3", "REPAIR 0/1", "META", "TRAILER". */
+  frame?: string;
+  /** For decoded frames of a file transfer: new, duplicate (already held) or rejected by the receiver. */
+  /** control = a protocol message (CONTROL / TRAILER), handled outside the file reassembly. */
+  outcome?: 'new' | 'duplicate' | 'rejected' | 'ignored' | 'control';
+  reason?: string;
+}
+
 export interface Q6Snapshot {
   bands: Q6BandSnapshot[];
+  /** V7.1: most recent acquired bursts (bounded) and stage counters since start. */
+  journal: Q6JournalEntry[];
+  stageCounts: { headerRejected: number; crcFailed: number; decoded: number; superseded: number };
   /** Full-band microphone level (dBFS) and clipping since the previous snapshot. */
   rawRmsDb: number;
   rawPeakDb: number;
@@ -141,6 +172,10 @@ export interface EngineSnapshot {
   quiet6: Q6Snapshot | null;
   /** V7 automatic receiver: activity gate of the audible decoders (null when not gated). */
   gate: GateStats | null;
+  /** V7.1: gaps detected in the captured audio (samples the browser dropped before the decoder). */
+  input: { gaps: number; lostSamples: number };
+  /** V7.1: replies sent to quiet senders (set by the decoder worker; null = not answering). */
+  repairReplies?: RepairRequestLog[] | null;
 }
 
 /** Physical-layer context of a decoded frame (for V3 sessions: reply in kind, measure the link). */
@@ -165,7 +200,11 @@ export type EngineEvent =
   /** A preamble was detected and the decoder is acquiring a frame/burst (something is arriving). */
   | { kind: 'sync'; link: 'ofdm' | 'mfsk' | 'q6' }
   /** An OFDM burst was demodulated (whatever its frames' fate) — link measurement. */
-  | { kind: 'burst'; info: OfdmBurstInfo; header: BurstHeader; framesOk: number; framesBad: number; transferIds: number[] };
+  | { kind: 'burst'; info: OfdmBurstInfo; header: BurstHeader; framesOk: number; framesBad: number; transferIds: number[] }
+  /** V7.1: a TRAILER ended a pass of a V6 transfer (the sender may now listen for a repair request). */
+  | { kind: 'trailer'; transferId: number; listening: boolean; pass: number; listenMs: number; t: number }
+  /** V7.1: any V6 burst finished (decoded or not) — lets a repair requester see that the channel is busy. */
+  | { kind: 'q6activity'; t: number };
 
 interface MfskChannel {
   profile: MfskLinkProfile;
@@ -207,6 +246,10 @@ export class ReceiverEngine {
   private readonly q6: Array<{ band: Q6Band; fe: QuietFrontEnd; demod: Q6Demodulator; bandE: number; bandN: number }> = [];
   private q6Rejections: Q6Snapshot['rejections'] = [];
   private q6Corrupt = 0;
+  private q6Journal: Q6JournalEntry[] = [];
+  private q6Stages = { headerRejected: 0, crcFailed: 0, decoded: 0, superseded: 0 };
+  private inputGaps = 0;
+  private inputLost = 0;
 
   constructor(
     readonly options: EngineOptions,
@@ -249,6 +292,14 @@ export class ReceiverEngine {
           rejected: (r) => {
             this.stats.abandoned++;
             this.noteQ6Rejection(band, r.sample / Q6_FB, r.score, `header: ${r.reason}`);
+            this.q6Stages.headerRejected++;
+            this.journal({ t: (r.sample - 271) / Q6_FB, band: band.label, stage: 'header-rejected', score: r.score, reason: r.reason });
+            this.onEvent({ kind: 'q6activity', t: r.sample / Q6_FB });
+          },
+          superseded: (r) => {
+            this.q6Stages.superseded++;
+            this.journal({ t: r.sample / Q6_FB, band: band.label, stage: 'superseded', score: r.score, reason: `header claimed ${r.bodyBytes} B; a new burst started at ${(r.bySample / Q6_FB).toFixed(2)} s` });
+            this.log('warn', `V6 (${band.label}): pending ${r.bodyBytes}-byte body abandoned — a new burst started inside it (bogus or interrupted burst)`, r.bySample / Q6_FB);
           },
         },
         { threshold: options.q6Threshold, ...options.q6Stages },
@@ -476,14 +527,31 @@ export class ReceiverEngine {
     if (this.q6Rejections.length > 12) this.q6Rejections.shift();
   }
 
+  /** V7.1: the capture path reported a discontinuity (browser dropped input frames). */
+  noteInputGap(lostSamples: number): void {
+    if (lostSamples <= 0) return;
+    this.inputGaps++;
+    this.inputLost += lostSamples;
+    this.log('warn', `Audio input gap: ${lostSamples} samples (${((lostSamples / this.options.sampleRate) * 1000).toFixed(0)} ms) were dropped before reaching the decoder`);
+  }
+
+  private journal(e: Q6JournalEntry): void {
+    this.q6Journal.push(e);
+    if (this.q6Journal.length > 64) this.q6Journal.shift();
+  }
+
   private onQ6Burst(band: Q6Band, body: Uint8Array, info: Q6BurstInfo): void {
     const t0 = info.startSample / Q6_FB;
     const t1 = info.endSample / Q6_FB;
+    this.onEvent({ kind: 'q6activity', t: t1 });
+    const entry: Q6JournalEntry = { t: t0, band: band.label, stage: 'decoded', score: info.score, snrDb: info.snrDb, levelDb: info.levelDb, cfoHz: info.cfoHz, evmDb: info.evmDb, correctedBits: info.correctedBits, impulseCells: info.impulseCells };
     const quality = `${info.mode.label}, SNR ${info.snrDb.toFixed(1)} dB, EVM ${info.evmDb.toFixed(1)} dB, offset ${info.cfoHz.toFixed(1)} Hz, sync ${info.score.toFixed(2)}, bits corrected ${info.correctedBits}${info.impulseCells ? `, impulse cells ${info.impulseCells}` : ''}${info.weakCarriers ? `, weak carriers ${info.weakCarriers}` : ''}`;
     const r = decodeQ6Frame(body, this.options.maxFileSize);
     if (r.ok && r.frame.type === 'control') {
       // V7 quiet control message (connected workflow): routed like any CONTROL frame.
       this.stats.valid++;
+      this.q6Stages.decoded++;
+      this.journal({ ...entry, frame: 'CONTROL', outcome: 'control' });
       this.onEvent({ kind: 'control', frame: toV1Frames(r.frame, 0)[0], origin: { kind: 'q6', t: t1, q6: { snrDb: info.snrDb, score: info.score } } });
       return;
     }
@@ -493,21 +561,41 @@ export class ReceiverEngine {
       this.noteQ6Rejection(band, t1, info.score, `frame: ${r.reason}`);
       this.log('warn', `V6 burst (${band.label}) rejected: ${r.reason} — ${quality}`, t1);
       this.receiver.noteCorrupt(undefined, r.reason, t1);
+      this.q6Stages.crcFailed++;
+      this.journal({ ...entry, stage: 'crc-failed', reason: r.reason });
       return;
     }
+    this.q6Stages.decoded++;
     // The burst header carries band-independent mode only; report the first profile of this band using it.
     const profile = Q6_PROFILES.find((p) => p.band.key === band.key && p.mode.id === info.mode.id) ?? Q6_PROFILES.find((p) => p.band.key === band.key)!;
     this.stats.valid++;
-    if (this.options.acceptData === false) return;
     const f = r.frame;
     if (f.type === 'control') return;
-    const tid = (f.type === 'data' ? f.tid : f.info.tid) | 0x51600000;
-    if (this.transferFilter && !this.transferFilter(tid >>> 0)) return;
+    const frameName = f.type === 'data' ? `DATA #${f.seq}` : f.type === 'repair' ? `REPAIR ${f.g}/${f.r}` : f.type === 'file' ? 'FILE' : f.type === 'trailer' ? `TRAILER (pass ${f.pass})` : 'META';
+    const tid = (f.type === 'file' || f.type === 'meta' ? f.info.tid : f.tid) | 0x51600000;
+    if (f.type === 'trailer') {
+      this.journal({ ...entry, frame: frameName, outcome: 'control' });
+      this.log('info', `V6 TRAILER (pass ${f.pass}${f.listening ? `, sender listening ${(f.listenMs / 1000).toFixed(1)} s` : ''}) — ${quality}`, t1);
+      if (f.G) this.receiver.noteLayout(tid >>> 0, f.G);
+      this.onEvent({ kind: 'trailer', transferId: tid >>> 0, listening: f.listening, pass: f.pass, listenMs: f.listenMs, t: t1 });
+      return;
+    }
+    if (this.options.acceptData === false || (this.transferFilter && !this.transferFilter(tid >>> 0))) {
+      this.journal({ ...entry, frame: frameName, outcome: 'ignored' });
+      return;
+    }
     this.detected = { kind: 'q6', generation: 'V6', profileName: profile.name, modulation: `V6 OFDM ${info.mode.label}`, t: t1 };
     this.lastQ6Bitrate = q6RawBitrate(band, info.mode);
-    const what = f.type === 'data' ? `DATA #${f.seq} (${f.data.length} B)` : f.type === 'file' ? `FILE (metadata + ${f.data.length} B)` : 'META';
+    const before = this.receiver.snapshots().find((x) => x.transferId === tid >>> 0);
+    const rejectedBefore = before?.rejected ?? 0;
+    const held = f.type === 'data' ? this.receiver.hasPacket(tid >>> 0, f.seq) : before?.status === 'verified';
+    const what = f.type === 'data' ? `DATA #${f.seq} (${f.data.length} B)` : f.type === 'file' ? `FILE (metadata + ${f.data.length} B)` : f.type === 'repair' ? `REPAIR group ${f.g} #${f.r} (${f.data.length} B)` : 'META';
     this.log('info', `V6 ${what} ok — ${quality}`, t1);
-    for (const v1 of toV1Frames(f, profile.id)) this.receiver.acceptFrame(v1, t0, t1);
+    if (f.type === 'repair') this.receiver.acceptRepair(tid >>> 0, { n: f.n, G: f.G, g: f.g, r: f.r, payload: f.data }, t0, t1);
+    else for (const v1 of toV1Frames(f, profile.id)) this.receiver.acceptFrame(v1, t0, t1);
+    const after = this.receiver.snapshots().find((x) => x.transferId === tid >>> 0);
+    const outcome = (after?.rejected ?? 0) > rejectedBefore ? 'rejected' : held ? 'duplicate' : 'new';
+    this.journal({ ...entry, frame: frameName, outcome });
   }
   private lastQ6Bitrate = 0;
 
@@ -568,6 +656,8 @@ export class ReceiverEngine {
         clippedSamples: raw.clipped,
         corruptBursts: this.q6Corrupt,
         rejections: [...this.q6Rejections],
+        journal: [...this.q6Journal],
+        stageCounts: { ...this.q6Stages },
         mfskPrefilterHz: this.options.mfskPrefilterHz ?? null,
         bursts: bands.reduce((a, b) => a + b.bursts, 0),
         blanked: this.q6.reduce((a, q) => a + q.demod.blanked, 0),
@@ -611,6 +701,7 @@ export class ReceiverEngine {
       transfers: this.receiver.snapshots(),
       quiet6: q6snap,
       gate: this.gate?.stats() ?? null,
+      input: { gaps: this.inputGaps, lostSamples: this.inputLost },
     };
     this.sumSq = 0;
     this.count = 0;

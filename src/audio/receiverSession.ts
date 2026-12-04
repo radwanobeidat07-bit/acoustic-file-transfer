@@ -1,7 +1,7 @@
 import type { LinkProfile } from '../modem/profiles';
 import type { Q6Band } from '../modem/quiet6/params';
 import type { EngineSnapshot, LogEntry } from '../transfer/engine';
-import type { FromWorker, LinkCommand, SessionInit, SpectrumRequest, ToWorker } from '../workers/messages';
+import type { FromWorker, LinkCommand, RepairAnswerConfig, SessionInit, SpectrumRequest, ToWorker } from '../workers/messages';
 import { WaveformPlayer } from './waveformPlayer';
 import { acquireWakeLock, createAudioContext, describeMediaError } from './environment';
 import { decodeWav } from './wav';
@@ -21,6 +21,8 @@ export interface SessionCallbacks {
   onLink?(m: Extract<FromWorker, { type: 'link' }>): void;
   /** V5 quiet receive: input spectrum and test-tone reports. */
   onSpectrum?(m: Extract<FromWorker, { type: 'spectrum' }>): void;
+  /** V7.1: a quiet repair-feedback message (NEED / DONE) was decoded. */
+  onQ6Control?(transferId: number, payload: Uint8Array): void;
 }
 
 export interface MicInfo {
@@ -48,6 +50,8 @@ export interface DecoderConfig {
   q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean };
   /** V7 automatic receiver: activity gate for the audible decoders. */
   audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number };
+  /** V7.1: answer quiet senders that listen for repair requests (needs the speaker). */
+  repairAnswers?: RepairAnswerConfig;
 }
 
 function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Float32Array) => void): Worker {
@@ -61,6 +65,7 @@ function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Fl
     else if (m.type === 'session') cb.onSession?.(m);
     else if (m.type === 'link') cb.onLink?.(m);
     else if (m.type === 'spectrum') cb.onSpectrum?.(m);
+    else if (m.type === 'q6control') cb.onQ6Control?.(m.transferId, m.payload);
     else if (m.type === 'snapshot') cb.onSnapshot(m.snapshot);
     else if (m.type === 'logs') cb.onLogs(m.entries);
     else if (m.type === 'file') cb.onFile(m);
@@ -101,7 +106,7 @@ export class MicReceiver {
    * device then plays the session's transmissions through its speaker as well.
    */
   async start(cfg: DecoderConfig, session?: SessionInit): Promise<MicInfo> {
-    if (session && !this.player) this.player = new WaveformPlayer(); // inside the user gesture
+    if ((session || cfg.repairAnswers) && !this.player) this.player = new WaveformPlayer(); // inside the user gesture
     if (this.ctx) throw new Error('already listening');
     let stream: MediaStream;
     try {

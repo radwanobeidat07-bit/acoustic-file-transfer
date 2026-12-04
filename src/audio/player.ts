@@ -55,6 +55,8 @@ export class AcousticPlayer {
   private timer: ReturnType<typeof setInterval> | null = null;
   private scheduled: Scheduled[] = [];
   private wakeLock: { release(): Promise<void> } | null = null;
+  /** V7.1: units that had to start later than scheduled (playStream; diagnostics). */
+  slips = 0;
 
   get playing(): boolean {
     return this.timer !== null;
@@ -154,11 +156,21 @@ export class AcousticPlayer {
     prepare: (sampleRate: number) => { units: Iterator<{ samples: Float32Array; index: number }>; duration: number; total: number };
     onProgress: (p: PlaybackProgress) => void;
     onEnded: (completed: boolean) => void;
+    /** V7.1: keep the AudioContext of a previous playStream (repair passes after the user's click). */
+    keepContext?: boolean;
   }): Promise<void> {
-    this.stop();
-    preferPlaybackSession();
-    const ctx = createAudioContext({ latencyHint: 'playback' });
-    this.ctx = ctx;
+    let ctx: AudioContext;
+    if (opts.keepContext && this.ctx && this.ctx.state !== 'closed') {
+      this.stopTimer();
+      for (const s of this.scheduled) { try { s.source.stop(); } catch { /* already stopped */ } }
+      this.scheduled = [];
+      ctx = this.ctx;
+    } else {
+      this.stop();
+      preferPlaybackSession();
+      ctx = createAudioContext({ latencyHint: 'playback' });
+      this.ctx = ctx;
+    }
     await ctx.resume();
     const sr = ctx.sampleRate;
     let prepared;
@@ -170,6 +182,7 @@ export class AcousticPlayer {
     }
     const { units, duration, total } = prepared;
     const t0 = ctx.currentTime + 0.15;
+    this.slips = 0;
     let next = t0;
     let exhausted = false;
     let peak = 0, rms = 0;
@@ -189,9 +202,13 @@ export class AcousticPlayer {
         const src = ctx.createBufferSource();
         src.buffer = buf;
         src.connect(ctx.destination);
-        src.start(next);
-        const end = next + samples.length / sr;
-        this.scheduled.push({ start: next, end, index: r.value.index, frame: null, source: src });
+        // V7.1: a unit scheduled in the past would start "now" and overlap the next unit
+        // (scheduled from the original timeline): shift the timeline instead.
+        const at = Math.max(next, ctx.currentTime + 0.01);
+        if (at > next + 1e-6) this.slips++;
+        src.start(at);
+        const end = at + samples.length / sr;
+        this.scheduled.push({ start: at, end, index: r.value.index, frame: null, source: src });
         next = end;
       }
       this.scheduled = this.scheduled.filter((x) => x.end > now - 1);

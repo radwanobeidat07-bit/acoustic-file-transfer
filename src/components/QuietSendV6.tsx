@@ -1,10 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AcousticPlayer, type PlaybackProgress } from '../audio/player';
+import { MicReceiver } from '../audio/receiverSession';
+import { Q6_CONTROL_BAND } from '../modem/quiet6/control';
+import type { Q6Burst } from '../modem/quiet6/plan';
+import { decodeRepairMessage } from '../v71/repairMessages';
+import { RepairSender, type RepairSenderSnapshot } from '../v71/repairSender';
+import { describePlan } from '../v71/strategy';
 import { encodeWav } from '../audio/wav';
 import { analyzeWaveform, type WaveformAnalysis } from '../modem/quiet/spectrum';
 import { bandEdges, infoBitrate, rawBitrate } from '../modem/quiet6/params';
 import { Q6Plan, renderQ6, renderQ6ToSamples } from '../modem/quiet6/plan';
-import { maxFileSize, q7SendDecision, quietAmplitude, QUIET_MAX_AMPLITUDE, type AppSettings } from '../settings';
+import { maxFileSize, q71SendDecision, quietAmplitude, QUIET_MAX_AMPLITUDE, type AppSettings } from '../settings';
 import { PreferenceSlider } from './PreferenceSlider';
 import { benchName, benchPayload } from '../utils/benchmark';
 import { formatBytes, formatDuration, parseRanges, toHex } from '../utils/bytes';
@@ -14,9 +20,11 @@ import { Notice, Progress, Stat } from './ui';
 type Status = 'idle' | 'playing' | 'finished' | 'stopped';
 
 /**
- * Direct quiet sender (V7 Workflow A): the unchanged V6 transmission. The V7 strategy
- * controller picks the V6 profile from the preference slider and the file size (a pure
- * function, no acoustic exchange); nothing is added before or after the V6 bursts.
+ * Direct quiet sender. V7.1: the preference chooses the V6 profile and, for files of
+ * several packets, recovery packets (any K of K + R rebuild a group) and — if the sender
+ * may use its microphone — the hybrid repair loop (the receiver answers each pass with
+ * DONE or with how many packets it still needs; only that many NEW recovery packets are
+ * sent). One-burst files keep the unchanged V6 transmission (Reliability sends it twice).
  */
 export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSettings; onSettings: (s: AppSettings) => void; onBusy: (b: boolean) => void }) {
   const [file, setFile] = useState<File | null>(null);
@@ -26,10 +34,14 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
   const [progress, setProgress] = useState<PlaybackProgress | null>(null);
   const [passes, setPasses] = useState(0);
   const [selection, setSelection] = useState('');
+  const [repair, setRepair] = useState<RepairSenderSnapshot | null>(null);
+  const [micNote, setMicNote] = useState<string | null>(null);
   const playerRef = useRef<AcousticPlayer | null>(null);
+  const senderRef = useRef<RepairSender | null>(null);
+  const micRef = useRef<MicReceiver | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const resolved = q7SendDecision(settings, file?.size ?? 0);
+  const resolved = q71SendDecision(settings, file?.size);
   const decision = resolved.decision;
   const profile = resolved.ok ? decision.profile : null;
   const amplitude = quietAmplitude(settings);
@@ -46,16 +58,20 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
       try {
         if (file.size > limit) throw new Error(`File is ${formatBytes(file.size)}; the limit is ${formatBytes(limit)}.`);
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const p = await Q6Plan.create({ name: file.name, mime: file.type, bytes }, { profile, maxFileSize: limit, compression: settings.compression });
+        const p = await Q6Plan.create({ name: file.name, mime: file.type, bytes }, { profile, maxFileSize: limit, compression: settings.compression, protection: decision.protection, repeatSingle: decision.repeatSingle });
         if (!cancelled) setPlan(p);
       } catch (e) {
         if (!cancelled) setError((e as Error).message);
       }
     })();
     return () => { cancelled = true; };
-  }, [file, profile?.key, limit, settings.compression]);
+  }, [file, profile?.key, limit, settings.compression, JSON.stringify(decision.protection), decision.repeatSingle]);
 
-  useEffect(() => () => playerRef.current?.stop(), []);
+  const releaseMic = () => {
+    micRef.current?.reset();
+    micRef.current = null;
+  };
+  useEffect(() => () => { senderRef.current?.cancel(); playerRef.current?.stop(); releaseMic(); }, []);
   useEffect(() => onBusy(busy), [busy, onBusy]);
 
   const full = useMemo(() => plan?.bursts() ?? [], [plan]);
@@ -77,18 +93,22 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     setProgress(null);
   };
 
+  const prepare = (bursts: Q6Burst[]) => (sr: number) => {
+    const r = q71SendDecision(settings, plan!.info.originalSize, sr);
+    if (!r.ok) throw new Error(`${r.errors.join('; ')}. Choose another V6 profile — Quiet Mode never switches band or to audible transmission on its own.`);
+    return { units: renderQ6(plan!, bursts, sr, amplitude), duration: plan!.airtime(bursts), total: bursts.length };
+  };
+
+  /** One-way pass (V6 path; with recovery packets when the plan is protected). */
   const play = async (packets?: number[]) => {
     if (!plan) return;
     setError(null);
+    setRepair(null);
     setStatus('playing');
     const bursts = plan.bursts(packets);
     try {
       await (playerRef.current ??= new AcousticPlayer()).playStream({
-        prepare: (sr) => {
-          const r = q7SendDecision(settings, plan.info.originalSize, sr);
-          if (!r.ok) throw new Error(`${r.errors.join('; ')}. Choose another V6 profile — Quiet Mode never switches band or to audible transmission on its own.`);
-          return { units: renderQ6(plan, bursts, sr, amplitude), duration: plan.airtime(bursts), total: bursts.length };
-        },
+        prepare: prepare(bursts),
         onProgress: setProgress,
         onEnded: () => { setStatus('finished'); setPasses((n) => n + 1); },
       });
@@ -97,7 +117,72 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
       setError((e as Error).message);
     }
   };
-  const stop = () => { playerRef.current?.stop(); setStatus('stopped'); };
+
+  /** V7.1 hybrid recovery: passes through the speaker, repair requests through the microphone. */
+  const playWithRepair = () => {
+    if (!plan) return;
+    setError(null);
+    setMicNote(null);
+    setStatus('playing');
+    const player = (playerRef.current ??= new AcousticPlayer());
+    let first = true;
+    const sender = new RepairSender({
+      plan,
+      io: {
+        now: () => performance.now(),
+        setTimer: (ms, cb) => window.setTimeout(cb, ms),
+        clearTimer: (id) => window.clearTimeout(id),
+        play: (bursts) =>
+          new Promise<void>((resolve, reject) => {
+            const keep = !first;
+            first = false;
+            player.playStream({ prepare: prepare(bursts), onProgress: setProgress, onEnded: () => resolve(), keepContext: keep }).catch(reject);
+          }),
+      },
+      onUpdate: () => {
+        const snap = sender.snapshot();
+        setRepair(snap);
+        if (['confirmed', 'unconfirmed', 'failed', 'cancelled'].includes(snap.state)) {
+          releaseMic();
+          if (snap.state !== 'cancelled') { setStatus('finished'); setPasses((n) => n + 1); }
+        }
+      },
+    });
+    senderRef.current?.cancel();
+    senderRef.current = sender;
+    setRepair(sender.snapshot());
+    // Listen for the receiver's answers on the quiet control band (own playback is ignored: acceptData false).
+    releaseMic();
+    const mic = new MicReceiver({
+      onSnapshot: () => {},
+      onLogs: () => {},
+      onFile: () => {},
+      onError: (m) => setMicNote(`Microphone: ${m}`),
+      onQ6Control: (tid, payload) => {
+        if (tid !== sender.transferId) return;
+        const m = decodeRepairMessage(payload);
+        if (m) sender.handle(m);
+      },
+    });
+    micRef.current = mic;
+    mic
+      .start({ profiles: [], maxFileSize: limit, detectionThreshold: settings.detectionThreshold, acceptData: false, quiet6: [Q6_CONTROL_BAND], q6Threshold: settings.v6.threshold })
+      .catch((e) => setMicNote(`The microphone is not available (${(e as Error).message}): repair requests cannot be heard, but the recovery packets still work one-way.`));
+    try {
+      sender.start();
+    } catch (e) {
+      setStatus('idle');
+      setError((e as Error).message);
+    }
+  };
+
+  const start = () => (plan && !plan.single && plan.layout && decision.feedback ? playWithRepair() : play());
+  const stop = () => {
+    senderRef.current?.cancel();
+    playerRef.current?.stop();
+    releaseMic();
+    setStatus('stopped');
+  };
   const playSelection = () => {
     if (!plan) return;
     const packets = parseRanges(selection, plan.packetCount);
@@ -142,7 +227,8 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
         <input ref={inputRef} type="file" hidden onChange={(ev) => pick(ev.target.files?.[0])} />
       </div>
       {file && <p>File: <strong>{file.name}</strong> ({formatBytes(file.size)})</p>}
-      {plan && <p className="small muted">SHA-256 <code className="hash">{toHex(plan.info.sha256)}</code> · {plan.single ? 'one burst (file description and data together)' : `${plan.packetCount} packets of ≤ ${plan.info.packetSize} B`}{plan.info.compressed ? ` · compressed to ${formatBytes(plan.info.payloadSize)}` : ''}</p>}
+      {plan && <p className="small muted">SHA-256 <code className="hash">{toHex(plan.info.sha256)}</code> · {describePlan(decision, plan)}{!plan.single ? ` (packets of ≤ ${plan.info.packetSize} B${plan.layout ? `; any ${plan.packetCount} of the ${plan.packetCount + plan.repairCount} rebuild the file${plan.layout.G > 1 ? ` — per group of ≤ ${Math.ceil(plan.packetCount / plan.layout.G)}` : ''}` : ''})` : ''}{plan.info.compressed ? ` · compressed to ${formatBytes(plan.info.payloadSize)}` : ''}</p>}
+      {plan && !plan.single && plan.layout && decision.feedback && <p className="small muted">After sending, this device listens briefly (microphone) for the receiver&apos;s quiet answer: “done”, or how many packets are still missing — then only those are sent.</p>}
 
       <label className="volume">
         Volume (digital level {amplitude.toFixed(2)} of max {QUIET_MAX_AMPLITUDE}; set your device volume to a normal level)
@@ -150,7 +236,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
       </label>
 
       <div className="buttons">
-        <button className="primary" disabled={!plan || busy || !resolved.ok} onClick={() => play()}>{passes ? 'Send again (whole file)' : 'Start quiet transmission'}</button>
+        <button className="primary" disabled={!plan || busy || !resolved.ok} onClick={start}>{passes ? 'Send again (whole file)' : 'Start quiet transmission'}</button>
         <button disabled={status !== 'playing'} onClick={stop}>Stop</button>
         <button disabled={!plan || busy} onClick={doExport}>Export WAV</button>
       </div>
@@ -169,7 +255,17 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
           <p className="small muted">Output {progress.sampleRate} Hz (synthesised directly at this rate) · measured peak {progress.peak.toFixed(3)} · RMS {progress.rms.toFixed(3)} (digital)</p>
         </>
       )}
-      {status === 'finished' && (
+      {repair && (
+        <p className={repair.state === 'confirmed' ? 'ok small' : 'small'}>
+          {repair.status}
+          {repair.repairPasses ? ` · recovery rounds ${repair.repairPasses}, extra recovery packets ${repair.extraRepairs}` : ''}
+          {repair.timing.firstPassMs !== null ? ` · first pass ${formatDuration(repair.timing.firstPassMs / 1000)}` : ''}
+        </p>
+      )}
+      {micNote && <Notice kind="warn">{micNote}</Notice>}
+      {repair?.state === 'confirmed' && <Notice kind="ok">Delivered: the receiver verified the SHA-256 and confirmed it acoustically.</Notice>}
+      {repair?.state === 'failed' && <Notice kind="error">{repair.status}. Move the devices closer, choose Reliability, or send again.</Notice>}
+      {status === 'finished' && repair?.state !== 'confirmed' && (
         <Notice kind="ok">
           Playback finished (this is <strong>not</strong> a delivery confirmation). If the receiver reports missing packets, enter them below and send
           only those; if it detected nothing, send again quietly, move the slider to Reliability (V6 Robust), try V6 Compatibility or the Original V5 modem

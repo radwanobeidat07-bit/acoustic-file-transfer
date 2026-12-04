@@ -6,6 +6,13 @@
  * META_INTERVAL packets so an interrupted reception can still be completed) and META
  * again at the end. No handshake, no acknowledgement: the V5 one-way workflow, with
  * "send only packets …" for repairs.
+ *
+ * V7.1 (opt-in, `protection`): after the data packets the pass carries REPAIR packets —
+ * Cauchy Reed–Solomon combinations over interleaved groups of source packets — so any
+ * K of a group's K + R packets rebuild it, then META, then optionally a TRAILER telling
+ * the receiver that the sender now listens for a repair request. Source packets are sent
+ * first and unchanged, so a clean channel verifies as early as without protection.
+ * Without `protection` (and `repeatSingle`, `trailer`) every burst is exactly V6's.
  */
 import { MIN_PACKET_SIZE, sanitizeFilename, sanitizeMime } from '../../protocol/metadata';
 import { chooseCompression, Compression } from '../../utils/compression';
@@ -13,6 +20,7 @@ import { sha256 } from '../../utils/hash';
 import { encodeQ6Frame, type Q6FileInfo, type Q6Frame } from './frames';
 import { Q6Modulator } from './modulator';
 import { burstSeconds, type Q6Profile } from './params';
+import { encodeRepair, groupSize, layoutFor, member, MAX_REPAIR, type GroupLayout } from '../../v71/erasure';
 
 export const META_INTERVAL = 16;
 
@@ -23,9 +31,29 @@ export interface Q6Source {
 }
 
 export interface Q6Burst {
-  kind: 'file' | 'meta' | 'data';
+  kind: 'file' | 'meta' | 'data' | 'repair' | 'trailer';
+  /** DATA: packet index; META: copy number; REPAIR: repair index r; TRAILER: pass number. */
   seq: number;
   body: Uint8Array;
+  /** REPAIR: group. */
+  group?: number;
+  /** V7.1: transmit in the profile's metadata mode (escalated repair rounds: DBPSK r½ in the same band, never louder). */
+  robust?: boolean;
+}
+
+/** V7.1 packet-level erasure protection of multi-packet files. */
+export interface Q6Protection {
+  /** First-pass repair packets per group: max(min, ⌈K_g · ratio⌉), at most MAX_REPAIR. */
+  ratio: number;
+  min: number;
+  /** Largest group of source packets (more packets → more interleaved groups). */
+  groupMax: number;
+}
+
+/** V7.1 TRAILER: the sender listens for a repair request for `listenMs` after the pass. */
+export interface Q6TrailerSpec {
+  pass: number;
+  listenMs: number;
 }
 
 export interface Q6RenderOptions {
@@ -43,9 +71,18 @@ export class Q6Plan {
     readonly info: Q6FileInfo,
     readonly payload: Uint8Array,
     readonly prepareMs: number,
-  ) {}
+    /** V7.1: erasure protection (null = V6 plan). */
+    readonly protection: Q6Protection | null = null,
+    /** V7.1: copies of a single FILE burst (1 = V6). */
+    readonly repeatSingle = 1,
+  ) {
+    this.layout = protection && !this.single && this.packetCount > 0 ? layoutFor(this.packetCount, protection.groupMax) : null;
+  }
 
-  static async create(file: Q6Source, o: { profile: Q6Profile; compression?: 'auto' | 'off'; maxFileSize: number; tid?: number }): Promise<Q6Plan> {
+  /** V7.1: interleaved group layout of the source packets (null without protection). */
+  readonly layout: GroupLayout | null;
+
+  static async create(file: Q6Source, o: { profile: Q6Profile; compression?: 'auto' | 'off'; maxFileSize: number; tid?: number; protection?: Q6Protection | null; repeatSingle?: number }): Promise<Q6Plan> {
     if (file.bytes.length > o.maxFileSize) throw new Error(`File is ${file.bytes.length} bytes; the configured limit is ${o.maxFileSize} bytes.`);
     const t0 = performance.now();
     const hash = await sha256(file.bytes);
@@ -62,12 +99,76 @@ export class Q6Plan {
       name: sanitizeFilename(file.name),
       mime: sanitizeMime(file.mime || 'application/octet-stream'),
     };
-    return new Q6Plan(o.profile, info, payload, performance.now() - t0);
+    return new Q6Plan(o.profile, info, payload, performance.now() - t0, o.protection ?? null, Math.max(1, Math.min(4, Math.floor(o.repeatSingle ?? 1))));
   }
 
   /** Modulation/coding of a burst: FILE and META use the profile's metadata mode. */
   modeOf(b: Q6Burst) {
-    return b.kind === 'data' ? this.profile.mode : this.profile.metaMode;
+    return (b.kind === 'data' || b.kind === 'repair') && !b.robust ? this.profile.mode : this.profile.metaMode;
+  }
+
+  /** V7.1: first-pass repair packets of group g. */
+  firstPassRepairs(g: number): number {
+    const p = this.protection, l = this.layout;
+    if (!p || !l) return 0;
+    const K = groupSize(l, g);
+    return Math.min(MAX_REPAIR, Math.max(p.min, Math.ceil(K * p.ratio)));
+  }
+
+  /** V7.1: total first-pass repair packets. */
+  get repairCount(): number {
+    let s = 0;
+    if (this.layout) for (let g = 0; g < this.layout.G; g++) s += this.firstPassRepairs(g);
+    return s;
+  }
+
+  /** V7.1: source payload of packet p (the last one may be shorter: zero padding in coding). */
+  source(p: number): Uint8Array {
+    const L = this.info.packetSize;
+    return this.payload.subarray(p * L, Math.min(this.payload.length, (p + 1) * L));
+  }
+
+  /** V7.1: REPAIR burst r of group g. */
+  repairBurst(g: number, r: number): Q6Burst {
+    const l = this.layout;
+    if (!l) throw new Error('plan has no erasure protection');
+    const K = groupSize(l, g);
+    if (!K || r < 0 || r >= MAX_REPAIR) throw new Error(`repair ${g}/${r} out of range`);
+    const sources = Array.from({ length: K }, (_, j) => this.source(member(l, g, j)));
+    const data = encodeRepair(sources, r, this.info.packetSize);
+    return { kind: 'repair', seq: r, group: g, body: encodeQ6Frame({ type: 'repair', tid: this.info.tid, n: l.n, G: l.G, g, r, data }) };
+  }
+
+  metaBurst(i: number): Q6Burst {
+    return { kind: 'meta', seq: i, body: encodeQ6Frame({ type: 'meta', info: this.info }) };
+  }
+
+  trailerBurst(t: Q6TrailerSpec): Q6Burst {
+    return { kind: 'trailer', seq: t.pass, body: encodeQ6Frame({ type: 'trailer', tid: this.info.tid, listening: true, pass: t.pass, listenMs: t.listenMs, G: this.layout?.G ?? 0 }) };
+  }
+
+  /**
+   * V7.1 repair pass: the requested numbers of NEW repair packets per group (repair
+   * indices from `from[g]` on), META first when the receiver has no file description,
+   * META again at the end, and an optional TRAILER. `robust`: repair bursts in the
+   * metadata mode (the receiver reads the mode from each burst header).
+   */
+  repairPass(needs: Array<{ g: number; from: number; count: number }>, o: { meta?: boolean; trailer?: Q6TrailerSpec | null; robust?: boolean } = {}): Q6Burst[] {
+    const out: Q6Burst[] = [];
+    if (o.meta) out.push(this.metaBurst(0));
+    const queues = needs.map((n) => ({ ...n, sent: 0 }));
+    for (let more = true; more; ) {
+      more = false;
+      for (const q of queues) {
+        if (q.sent >= q.count || q.from + q.sent >= MAX_REPAIR) continue;
+        out.push(o.robust ? { ...this.repairBurst(q.g, q.from + q.sent), robust: true } : this.repairBurst(q.g, q.from + q.sent));
+        q.sent++;
+        more = true;
+      }
+    }
+    if (out.some((b) => b.kind === 'repair')) out.push(this.metaBurst(1));
+    if (o.trailer) out.push(this.trailerBurst(o.trailer));
+    return out;
   }
 
   get single(): boolean {
@@ -78,10 +179,17 @@ export class Q6Plan {
     return this.single ? (this.payload.length ? 1 : 0) : Math.ceil(this.payload.length / this.info.packetSize);
   }
 
-  /** Burst order for a pass; `packets` restricts it to selected packet indices. */
-  bursts(packets?: number[]): Q6Burst[] {
-    if (this.single) return [{ kind: 'file', seq: 0, body: encodeQ6Frame({ type: 'file', info: this.info, data: this.payload }) }];
-    const meta = (i: number): Q6Burst => ({ kind: 'meta', seq: i, body: encodeQ6Frame({ type: 'meta', info: this.info }) });
+  /**
+   * Burst order for a pass; `packets` restricts it to selected packet indices. V7.1 (plans
+   * with protection, whole-file pass): repair packets follow the data, round-robin over
+   * groups; `trailer` appends a TRAILER.
+   */
+  bursts(packets?: number[], o: { trailer?: Q6TrailerSpec | null } = {}): Q6Burst[] {
+    if (this.single) {
+      const file: Q6Burst = { kind: 'file', seq: 0, body: encodeQ6Frame({ type: 'file', info: this.info, data: this.payload }) };
+      return Array.from({ length: this.repeatSingle }, () => file);
+    }
+    const meta = (i: number): Q6Burst => this.metaBurst(i);
     const list = packets ?? Array.from({ length: this.packetCount }, (_, i) => i);
     const out: Q6Burst[] = [meta(0)];
     let metas = 1;
@@ -92,7 +200,22 @@ export class Q6Plan {
       const f: Q6Frame = { type: 'data', tid: this.info.tid, seq: p, data: this.payload.subarray(s, Math.min(this.payload.length, s + this.info.packetSize)) };
       out.push({ kind: 'data', seq: p, body: encodeQ6Frame(f) });
     });
-    if (list.length > 2) out.push(meta(metas));
+    if (this.layout && !packets) {
+      const l = this.layout;
+      const R = Array.from({ length: l.G }, (_, g) => this.firstPassRepairs(g));
+      const maxR = Math.max(0, ...R);
+      let since = 0;
+      for (let r = 0; r < maxR; r++) {
+        for (let g = 0; g < l.G; g++) {
+          if (r >= R[g]) continue;
+          if (since && since % META_INTERVAL === 0) out.push(meta(metas++));
+          out.push(this.repairBurst(g, r));
+          since++;
+        }
+      }
+      out.push(meta(metas));
+    } else if (list.length > 2) out.push(meta(metas));
+    if (o.trailer) out.push(this.trailerBurst(o.trailer));
     return out;
   }
 

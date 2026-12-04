@@ -1,5 +1,7 @@
 // AudioWorklet processor: forwards raw microphone samples, unmodified, in blocks of
 // 2048 to a MessagePort connected directly to the decoder Web Worker.
+// V7.1: each block carries the audio frame index of its first sample, so the worker can
+// detect render quanta the browser skipped (input lost before the decoder).
 // Kept as plain JavaScript (not bundled) so it loads identically in dev and production.
 class AfxCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -7,6 +9,7 @@ class AfxCaptureProcessor extends AudioWorkletProcessor {
     this.target = null;
     this.block = new Float32Array(2048);
     this.fill = 0;
+    this.expected = -1;
     this.port.onmessage = (e) => {
       if (e.data && e.data.type === 'port') this.target = e.data.port;
     };
@@ -16,6 +19,10 @@ class AfxCaptureProcessor extends AudioWorkletProcessor {
     const input = inputs[0];
     const ch = input && input[0];
     if (ch && this.target) {
+      // currentFrame: index of this render quantum's first frame (AudioWorkletGlobalScope).
+      const gap = this.expected >= 0 && currentFrame > this.expected ? currentFrame - this.expected : 0;
+      this.expected = currentFrame + ch.length;
+      if (gap > 0) this.target.postMessage({ gap });
       let i = 0;
       while (i < ch.length) {
         const n = Math.min(ch.length - i, this.block.length - this.fill);

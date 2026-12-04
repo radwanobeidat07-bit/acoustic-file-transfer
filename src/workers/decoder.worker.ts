@@ -14,6 +14,8 @@ import { ReceiverEngine, type LogEntry } from '../transfer/engine';
 import { TransmissionPlan } from '../transfer/sender';
 import { toHex } from '../utils/bytes';
 import { compressionAvailable } from '../utils/compression';
+import { RepairRequester } from '../v71/repairRequester';
+import { isRepairPayload } from '../v71/repairMessages';
 import type { FromWorker, LinkCommand, SessionInit, SpectrumRequest, ToneReport, ToWorker } from './messages';
 
 interface WorkerScope {
@@ -31,6 +33,8 @@ let link: LinkNode | null = null;
 let linkError: string | undefined;
 let planInfo: Extract<FromWorker, { type: 'session' }>['planInfo'] = null;
 let txSeq = 0;
+/** V7.1: answers quiet senders that listen for repair requests (null unless enabled). */
+let requester: RepairRequester | null = null;
 const txPending = new Map<number, () => void>();
 
 /** Session I/O backed by the main thread's speaker and this worker's timers. */
@@ -179,7 +183,7 @@ function flushUi(): void {
     post({ type: 'logs', entries: pendingLogs });
     pendingLogs = [];
   }
-  post({ type: 'snapshot', snapshot: engine.snapshot() });
+  post({ type: 'snapshot', snapshot: { ...engine.snapshot(), repairReplies: requester ? [...requester.log] : null } });
   if (link) {
     post({ type: 'link', link: link.snapshot(), error: linkError });
     linkError = undefined;
@@ -222,6 +226,11 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
             else if (e.kind === 'burst') link.handleBurst(e.info, e.transferIds);
             else if (e.kind === 'receiver') link.handleReceiverEvent(e.event);
           } else if (e.kind === 'control') {
+            // V7.1 repair feedback (NEED / DONE) goes to the main thread (direct quiet sender).
+            if (e.origin.kind === 'q6' && isRepairPayload(e.frame.payload)) {
+              const payload = e.frame.payload.slice();
+              post({ type: 'q6control', transferId: e.frame.transferId, payload }, [payload.buffer]);
+            }
             sender?.handleControl(e.frame, e.origin);
             rxSession?.handleControl(e.frame, e.origin);
           } else if (e.kind === 'sync' && e.link !== 'q6') {
@@ -231,6 +240,8 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
           } else if (e.kind === 'receiver') {
             rxSession?.handleReceiverEvent(e.event);
           }
+          if (e.kind === 'trailer') requester?.trailer(e.transferId, e.listening, e.pass);
+          else if (e.kind === 'q6activity') requester?.activity();
           if (e.kind === 'log') {
             pendingLogs.push(e.entry);
             if (pendingLogs.length > 500) pendingLogs.splice(0, pendingLogs.length - 500);
@@ -259,6 +270,8 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
         },
       );
       engineRate = msg.sampleRate;
+      requester?.dispose();
+      requester = msg.repairAnswers ? new RepairRequester({ io, receiver: engine.receiver, amplitude: msg.repairAnswers.amplitude, turnaroundMs: msg.repairAnswers.turnaroundMs }) : null;
       spectrumReq = msg.spectrum ?? null;
       specRing = spectrumReq ? new Float32Array(1 << 15) : null;
       specPos = specFilled = specTick = 0;
@@ -268,7 +281,10 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
       break;
     }
     case 'port':
-      msg.port.onmessage = (e: MessageEvent<Float32Array>) => feed(e.data);
+      msg.port.onmessage = (e: MessageEvent<Float32Array | { gap: number }>) => {
+        if (e.data instanceof Float32Array) feed(e.data);
+        else if (e.data && typeof e.data.gap === 'number') engine?.noteInputGap(e.data.gap);
+      };
       msg.port.start();
       break;
     case 'samples':

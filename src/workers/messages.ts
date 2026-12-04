@@ -71,7 +71,7 @@ export type LinkCommand =
   | { cmd: 'announce' };
 
 export type ToWorker =
-  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean; spectrum?: SpectrumRequest; quiet6?: Q6Band[]; mfskPrefilterHz?: number | null; q6Threshold?: number; q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean }; audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number } }
+  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean; spectrum?: SpectrumRequest; quiet6?: Q6Band[]; mfskPrefilterHz?: number | null; q6Threshold?: number; q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean }; audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number }; repairAnswers?: RepairAnswerConfig }
   /** V5: clear the test-tone maxima collected so far. */
   | { type: 'spectrum-reset' }
   /** A MessagePort on which raw Float32Array sample blocks arrive (from the capture AudioWorklet). */
@@ -84,6 +84,12 @@ export type ToWorker =
   /** The main thread finished playing transmission `id`. */
   | { type: 'tx-done'; id: number }
   | { type: 'link-cmd'; command: LinkCommand };
+
+/** V7.1: answer quiet senders that listen for repair requests (this device then transmits short quiet replies). */
+export interface RepairAnswerConfig {
+  amplitude: number;
+  turnaroundMs: number;
+}
 
 /** V5 quiet receive: analyse the input spectrum (and optional test tones) about once a second. */
 export interface SpectrumRequest {
@@ -128,6 +134,8 @@ export type FromWorker =
   | { type: 'error'; message: string }
   /** V3: play these 48 kHz samples through the speaker, then answer with 'tx-done'. */
   | { type: 'transmit'; id: number; samples: Float32Array }
+  /** V7.1: a quiet repair-feedback message (NEED / DONE) was decoded. */
+  | { type: 'q6control'; transferId: number; payload: Uint8Array }
   /** V4 link-layer state (discovery, connection, session, queue). */
   | { type: 'link'; link: LinkSnapshot; error?: string }
   | { type: 'session'; sender: SenderStats | null; receiver: ReceiverSessionSnapshot | null; planInfo: { originalSize: number; payloadSize: number; compression: number; name: string; sha256: string; prepMs: number } | null };

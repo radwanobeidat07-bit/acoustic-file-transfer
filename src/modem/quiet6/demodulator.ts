@@ -20,6 +20,12 @@
  *      expected (a click, a clap, a burst of interference) gets its noise estimate raised
  *      by the excess, so it barely influences the decoder instead of corrupting it.
  *   5. Header (DBPSK, rate 1/2, CRC-8) gives mode and length; body → Viterbi → descramble.
+ *   6. (V7.1) Acquisition continues while a body is still arriving. A body never contains
+ *      a preamble, so a confirmed preamble with a valid header inside the claimed body
+ *      means that body was bogus (a CRC-8 false accept with a wrong length) or cut short
+ *      (the sender stopped): it is abandoned ('superseded') and the new burst is decoded.
+ *      Before V7.1 a header claiming up to 2047 bytes kept the receiver deaf for up to
+ *      ~27 s, losing every burst sent meanwhile.
  */
 import { codedLength, convEncode, viterbiDecode } from '../../dsp/convolutional';
 import { getFFT } from '../../dsp/fft';
@@ -48,12 +54,16 @@ export interface Q6BurstInfo {
   weakCarriers: number;
   /** Hard bit decisions that the Viterbi decoder corrected (re-encoded comparison). */
   correctedBits: number;
+  /** (V7.1) Received in-band signal level from the preamble (dBFS, passband RMS equivalent). */
+  levelDb: number;
 }
 
 export interface Q6Sink {
   burst(body: Uint8Array, info: Q6BurstInfo): void;
   locked?(info: { sample: number; score: number }): void;
   rejected?(info: { sample: number; score: number; reason: string }): void;
+  /** (V7.1) A pending body was abandoned because a new burst started inside it. */
+  superseded?(info: { sample: number; score: number; bodyBytes: number; bySample: number }): void;
 }
 
 export interface Q6DemodOptions {
@@ -64,6 +74,8 @@ export interface Q6DemodOptions {
   notch?: boolean;
   /** Second-pass body refinement: differential bias removal and decision-based noise weighting (default on). */
   refine?: boolean;
+  /** (V7.1) Keep acquiring while a body arrives; a new burst supersedes a bogus body (default on). */
+  lookahead?: boolean;
 }
 
 export interface Q6DemodStatus {
@@ -73,6 +85,8 @@ export interface Q6DemodStatus {
   detections: number;
   headerFailures: number;
   bursts: number;
+  /** (V7.1) Pending bodies abandoned because a new burst started inside them. */
+  superseded: number;
   /** In-band background noise (passband RMS equivalent, dBFS). */
   noiseFloorDb: number | null;
   /** Persistent in-band tones currently removed by adaptive notch filters (Hz). */
@@ -126,6 +140,12 @@ export class Q6Demodulator {
   readonly blanking: boolean;
   private readonly notchOn: boolean;
   private readonly refineOn: boolean;
+  private readonly lookOn: boolean;
+  // V7.1 lookahead acquisition during a body.
+  private look = 0;
+  private lookPhase: 'scan' | 'peak' = 'scan';
+  private lookCand = 0;
+  private supersededCount = 0;
   private readonly rho = new Float32Array(RING);
   private written = 0;
   private energy = 0;
@@ -172,6 +192,7 @@ export class Q6Demodulator {
     this.blanking = opts.blanking ?? true;
     this.notchOn = opts.notch ?? true;
     this.refineOn = opts.refine ?? true;
+    this.lookOn = opts.lookahead ?? true;
     this.binOf = new Int32Array(this.C);
     for (let c = 0; c < this.C; c++) this.binOf[c] = (band.loK + c + NFFT) % NFFT;
     const pre = preambleValues(band);
@@ -272,7 +293,7 @@ export class Q6Demodulator {
       for (let c = 0; c < this.C; c++) if (this.bgEst[c] > med * 8) tonal.push(this.band.centerHz + (this.band.loK + c) * CARRIER_HZ);
     }
     void tonal;
-    return { state: this.st, recentPeak: peak, detections: this.detections, headerFailures: this.headerFailures, bursts: this.bursts, noiseFloorDb: noise, tonalHz: this.notches.map((n) => Math.round(this.band.centerHz + n.hz)), lastBurst: this.lastBurst };
+    return { state: this.st, recentPeak: peak, detections: this.detections, headerFailures: this.headerFailures, bursts: this.bursts, superseded: this.supersededCount, noiseFloorDb: noise, tonalHz: this.notches.map((n) => Math.round(this.band.centerHz + n.hz)), lastBurst: this.lastBurst };
   }
 
   // ----------------------------------------------------------------- acquisition
@@ -339,24 +360,9 @@ export class Q6Demodulator {
       if (this.st === 'peak') {
         const end = this.cand + 200;
         if (avail <= end) return;
-        let best = 0, bt = this.cand;
-        for (let t = this.cand; t <= end; t++) {
-          const m = this.metric(t);
-          if (m > best) { best = m; bt = t; }
-        }
-        if (best > this.recentPeak) this.recentPeak = best;
-        this.tPeak = bt;
-        this.score = best;
-        // Frequency offset from the lag-NFFT autocorrelation over the last three blocks.
-        let ar = 0, ai = 0;
-        for (let n = bt - 3 * NFFT + 1; n <= bt; n++) {
-          const a = n & MASK, b = (n - NFFT) & MASK;
-          ar += this.re[a] * this.re[b] + this.im[a] * this.im[b];
-          ai += this.im[a] * this.re[b] - this.re[a] * this.im[b];
-        }
-        this.cfo = (Math.atan2(ai, ar) * FB) / (2 * Math.PI * NFFT);
+        this.acquirePeak(this.cand);
         this.detections++;
-        this.sink.locked?.({ sample: bt - (PRE_BLOCKS * NFFT + 15), score: best });
+        this.sink.locked?.({ sample: this.tPeak - (PRE_BLOCKS * NFFT + 15), score: this.score });
         this.st = 'header';
       }
       if (this.st === 'header') {
@@ -377,11 +383,85 @@ export class Q6Demodulator {
       if (this.st === 'body') {
         const S = bodySymbols(this.band, this.mode!, this.bodyLen);
         const end = this.tPeak + 1 + (this.H + S) * SYM;
-        if (avail <= end) return;
+        if (avail <= end) {
+          if (this.lookOn && this.lookahead(avail)) continue;
+          return;
+        }
         this.decodeBody(S);
         this.st = 'search';
-        this.cursor = end;
+        // A lookahead candidate that began inside this body is re-acquired by the search.
+        this.cursor = this.lookOn && this.lookPhase === 'peak' && this.lookCand < end ? this.lookCand : end;
+        this.lookPhase = 'scan';
       }
+    }
+  }
+
+  /** Fine timing (arg max of the metric within 200 samples) and frequency offset. */
+  private acquirePeak(cand: number): void {
+    const end = cand + 200;
+    let best = 0, bt = cand;
+    for (let t = cand; t <= end; t++) {
+      const m = this.metric(t);
+      if (m > best) { best = m; bt = t; }
+    }
+    if (best > this.recentPeak) this.recentPeak = best;
+    this.tPeak = bt;
+    this.score = best;
+    // Frequency offset from the lag-NFFT autocorrelation over the last three blocks.
+    let ar = 0, ai = 0;
+    for (let n = bt - 3 * NFFT + 1; n <= bt; n++) {
+      const a = n & MASK, b = (n - NFFT) & MASK;
+      ar += this.re[a] * this.re[b] + this.im[a] * this.im[b];
+      ai += this.im[a] * this.re[b] - this.re[a] * this.im[b];
+    }
+    this.cfo = (Math.atan2(ai, ar) * FB) / (2 * Math.PI * NFFT);
+  }
+
+  /**
+   * V7.1: scan the samples of a body that is still arriving for a new preamble. Returns
+   * true when the pending body was superseded by a new burst (state is then 'body' of the
+   * new burst). The pending burst's state is saved and restored if the candidate's header
+   * fails, so a false candidate never disturbs it. Background-noise and tone analysis are
+   * not run here (as before V7.1, they only see signal-free search samples).
+   */
+  private lookahead(avail: number): boolean {
+    const headerEnd = this.tPeak + 1 + this.H * SYM;
+    if (this.look < headerEnd) { this.look = headerEnd; this.lookPhase = 'scan'; }
+    const thr = Math.max(this.threshold, 0.3);
+    for (;;) {
+      if (this.lookPhase === 'scan') {
+        let found = false;
+        while (this.look < avail) {
+          const m = this.metric(this.look);
+          if (m > this.recentPeak) this.recentPeak = m;
+          if (m >= thr) { found = true; break; }
+          this.look++;
+        }
+        if (!found) return false;
+        this.lookCand = this.look;
+        this.lookPhase = 'peak';
+      }
+      // Peak search and header need samples beyond the candidate.
+      if (avail <= this.lookCand + 200 + 1 + this.H * SYM + 200) return false;
+      const saved = { tPeak: this.tPeak, score: this.score, cfo: this.cfo, mode: this.mode, bodyLen: this.bodyLen, sig2: this.sig2, h2: this.h2, theta: this.theta, prev: this.prevAfterHeader };
+      this.acquirePeak(this.lookCand);
+      const h = this.decodeHeader();
+      if (h.ok) {
+        this.detections++;
+        this.supersededCount++;
+        this.sink.superseded?.({ sample: saved.tPeak - (PRE_BLOCKS * NFFT + 15), score: saved.score, bodyBytes: saved.bodyLen, bySample: this.tPeak - (PRE_BLOCKS * NFFT + 15) });
+        this.sink.locked?.({ sample: this.tPeak - (PRE_BLOCKS * NFFT + 15), score: this.score });
+        this.mode = h.mode;
+        this.bodyLen = h.bodyLen;
+        this.lookPhase = 'scan';
+        this.look = 0;
+        return true;
+      }
+      // Not a burst: restore the pending one and keep scanning after the candidate.
+      const candPeak = this.tPeak;
+      Object.assign(this, { tPeak: saved.tPeak, score: saved.score, cfo: saved.cfo, mode: saved.mode, bodyLen: saved.bodyLen, sig2: saved.sig2, h2: saved.h2, theta: saved.theta, prevAfterHeader: saved.prev });
+      this.look = Math.max(this.lookCand, candPeak) + 1;
+      this.lookPhase = 'scan';
     }
   }
 
@@ -749,6 +829,7 @@ export class Q6Demodulator {
       impulseCells: this.impulseCells,
       weakCarriers: weak,
       correctedBits: corrected,
+      levelDb: 10 * Math.log10(this.h2.reduce((a, b) => a + b, 0) / 2048 + 1e-20),
     };
     this.bursts++;
     this.lastBurst = info;

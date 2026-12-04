@@ -1,5 +1,6 @@
 import { DEFAULT_Q6_PROFILE, getQ6Profile, validateBand, type Q6Profile } from './modem/quiet6/params';
 import { chooseQuietProfile, type StrategyDecision } from './v7/strategy';
+import { chooseV71, type V71Decision } from './v71/strategy';
 import type { BitsPerCarrier } from './dsp/constellation';
 import type { CodeRate } from './dsp/convolutional';
 import {
@@ -128,9 +129,15 @@ export interface V7Settings {
   receiver: 'auto' | 'v6';
   /** Direct quiet send: false = the Speed–Automatic–Reliability preference chooses the V6 profile; true = use `v6.profile`. */
   manualProfile: boolean;
+  /** V7.1: recovery packets for multi-packet quiet files (false = the V7 transmission). */
+  recovery: boolean;
+  /** V7.1: the quiet sender listens (microphone) for repair requests after multi-packet files. */
+  senderFeedback: boolean;
+  /** V7.1: the quiet receiver answers a sender that listens (a short quiet reply: done / what is missing). */
+  answerRepairs: boolean;
 }
 
-export const DEFAULT_V7: V7Settings = { receiver: 'auto', manualProfile: false };
+export const DEFAULT_V7: V7Settings = { receiver: 'auto', manualProfile: false, recovery: true, senderFeedback: true, answerRepairs: true };
 
 export const DEFAULT_V6: V6Settings = { modem: 'v6', profile: 'q6-auto', listenV5: true, v5Prefilter: true, threshold: 0.2, blanking: true, notch: true };
 
@@ -230,6 +237,9 @@ export function loadSettings(): AppSettings {
     };
     if (merged.v7.receiver !== 'v6') merged.v7.receiver = 'auto';
     merged.v7.manualProfile = merged.v7.manualProfile === true;
+    merged.v7.recovery = merged.v7.recovery !== false;
+    merged.v7.senderFeedback = merged.v7.senderFeedback !== false;
+    merged.v7.answerRepairs = merged.v7.answerRepairs !== false;
     if (!getQ6Profile(merged.v6.profile)) merged.v6.profile = DEFAULT_V6.profile;
     if (merged.v6.modem !== 'v5') merged.v6.modem = 'v6';
     merged.v6.threshold = Math.min(0.6, Math.max(0.1, Number(merged.v6.threshold) || DEFAULT_V6.threshold));
@@ -437,6 +447,17 @@ export function quietAmplitude(s: AppSettings): number {
  */
 export function q7SendDecision(s: AppSettings, size: number, sampleRate = 48000): { ok: true; decision: StrategyDecision } | { ok: false; errors: string[]; decision: StrategyDecision } {
   const decision = chooseQuietProfile({ size, preference: s.v3.preference, manualProfile: s.v7.manualProfile ? s.v6.profile : null });
+  const errors = validateBand(decision.profile.band, sampleRate);
+  return errors.length ? { ok: false, errors, decision } : { ok: true, decision };
+}
+
+/**
+ * V7.1 direct quiet send: V6 profile, recovery packets and repair feedback from the
+ * preference (or the manual profile), validated at the real sample rate. The band is
+ * never substituted.
+ */
+export function q71SendDecision(s: AppSettings, size?: number, sampleRate = 48000): { ok: true; decision: V71Decision } | { ok: false; errors: string[]; decision: V71Decision } {
+  const decision = chooseV71({ preference: s.v3.preference, size, manualProfile: s.v7.manualProfile ? s.v6.profile : null, protection: s.v7.recovery, senderFeedback: s.v7.senderFeedback });
   const errors = validateBand(decision.profile.band, sampleRate);
   return errors.length ? { ok: false, errors, decision } : { ok: true, decision };
 }

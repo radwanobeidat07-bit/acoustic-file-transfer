@@ -4,8 +4,9 @@ import { decodeRecording, MicReceiver, type DecoderConfig, type MicInfo, type Re
 import type { WaveformAnalysis } from '../modem/quiet/spectrum';
 import { QUIET_BANDS, validateQuietConfig, QUIET_PRESETS } from '../modem/quiet/profiles';
 import { PROFILES } from '../modem/profiles';
-import { maxFileSize, quietListenProfiles, quietSendProfile, type AppSettings } from '../settings';
+import { maxFileSize, quietAmplitude, quietListenProfiles, quietSendProfile, type AppSettings } from '../settings';
 import type { EngineSnapshot } from '../transfer/engine';
+import type { TransferSnapshot } from '../transfer/receiver';
 import type { ToneReport } from '../workers/messages';
 import { formatBytes } from '../utils/bytes';
 import { AnalysisStats, QUIET_DESCRIPTION, QuietSafetyNote, SpectrumChart, TEST_TONES } from './QuietCommon';
@@ -33,11 +34,53 @@ function Q6Diagnostics({ q }: { q: Q6Snapshot }) {
             <tr key={b.key}><th>{b.label}</th><td>{b.state} · peak correlation {(b.recentPeak * 100).toFixed(0)} % · noise floor {db(b.noiseFloorDb)}FS · detections {b.detections}{b.tonalHz.length ? ` · tones removed at ${b.tonalHz.map((h) => (h / 1000).toFixed(2)).join(', ')} kHz` : ''}</td></tr>
           ))}
           {q.rejections.length > 0 && <tr><th>Recent rejections</th><td>{q.rejections.slice(-5).map((r) => r.reason).join(' · ')}</td></tr>}
+          <tr><th>Acquired bursts by stage</th><td>decoded {q.stageCounts.decoded} · header rejected {q.stageCounts.headerRejected} · frame CRC failed {q.stageCounts.crcFailed} · abandoned (new burst inside a claimed body) {q.stageCounts.superseded}</td></tr>
         </tbody>
       </table>
       {live.length === 0 && <p className="small muted">No V6 preamble detected yet.</p>}
+      {q.journal.length > 0 && (
+        <>
+          <p className="small muted">
+            Packet journal (most recent acquired bursts). A burst that was never acquired cannot appear here: it shows only as a missing packet
+            (inferred). “CRC failed” bursts were detected and synchronised but their data was damaged.
+          </p>
+          <table className="queue small">
+            <thead><tr><th>t (s)</th><th>Stage</th><th>Frame</th><th>Result</th><th>Sync</th><th>Level</th><th>SNR</th><th>CFO</th><th>Bits corrected</th></tr></thead>
+            <tbody>
+              {q.journal.slice(-24).reverse().map((j, i) => (
+                <tr key={i}>
+                  <td>{j.t.toFixed(2)}</td>
+                  <td>{j.stage}</td>
+                  <td>{j.frame ?? '—'}</td>
+                  <td>{j.outcome ?? j.reason ?? '—'}</td>
+                  <td>{(j.score * 100).toFixed(0)} %</td>
+                  <td>{db(j.levelDb)}</td>
+                  <td>{db(j.snrDb)}</td>
+                  <td>{j.cfoHz != null ? `${j.cfoHz.toFixed(1)} Hz` : '—'}</td>
+                  <td>{j.correctedBits ?? '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
     </details>
   );
+}
+
+/** V7.1 user-facing state of a transfer (recovery-aware). */
+function transferStatus(t: TransferSnapshot, snap: EngineSnapshot, stalled: boolean): string {
+  if (t.status === 'verified') return 'Transfer complete';
+  if (t.status === 'verifying') return t.erasure?.reconstructed ? 'Recovering missing data — verifying file' : 'Verifying file';
+  if (t.status === 'failed') return 'Transfer incomplete: verification failed';
+  const last = snap.quiet6?.journal.at(-1);
+  const reply = snap.repairReplies?.filter((r) => r.transferId === t.transferId).at(-1);
+  const recentReply = reply && snap.repairReplies && reply === snap.repairReplies.at(-1) && last && last.frame?.startsWith('TRAILER');
+  if (t.packetCount == null) return 'Receiving file (waiting for the file description)';
+  if (recentReply && reply.message === 'need') return `Requesting missing packets (${reply.needed} more needed)`;
+  if (last?.frame?.startsWith('REPAIR')) return reply ? 'Receiving repair packets' : 'Receiving recovery packets';
+  if (stalled) return `Transfer incomplete: ${t.erasure ? t.erasure.neededTotal : (t.missing ?? 0)} more packet(s) needed`;
+  return 'Receiving file';
 }
 
 export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings; onBusy: (b: boolean) => void }) {
@@ -94,6 +137,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           spectrum: { ...bandShown, testTones: TEST_TONES, filteredHz: v6 ? 16000 : undefined },
           ...(v6 ? { quiet6: Q6_BANDS, mfskPrefilterHz: settings.v6.v5Prefilter ? 16000 : null, q6Threshold: settings.v6.threshold, q6Stages: { blanking: settings.v6.blanking, notch: settings.v6.notch } } : {}),
           ...(auto ? { profiles: [...PROFILES, ...listen.profiles], audibleGate: {} } : {}),
+          ...(v6 && settings.v7.answerRepairs ? { repairAnswers: { amplitude: quietAmplitude(settings), turnaroundMs: 250 } } : {}),
         }
       : null;
 
@@ -153,7 +197,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       <h2>{auto ? 'Receive (automatic: quiet and audible)' : 'Receive quietly'}</h2>
       <Notice kind="info">
         {auto
-          ? 'Automatic receiver: no mode to choose — quiet (V6, V5) and audible one-way (V1, V2) transmissions are recognised by their own signatures. This device only listens; it never transmits.'
+          ? `Automatic receiver: no mode to choose — quiet (V6, V5) and audible one-way (V1, V2) transmissions are recognised by their own signatures. ${settings.v7.answerRepairs ? 'This device only transmits a short quiet reply when a V7.1 quiet sender asks for one (“done” or what is missing); it never transmits otherwise.' : 'This device only listens; it never transmits.'}`
           : `${QUIET_DESCRIPTION} The sending device must also have Quiet transmission on.`}{' '}
         A file is offered only after its SHA-256 matches.
       </Notice>
@@ -186,6 +230,12 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           decoded passively: this receiver never transmits, so they cannot get a confirmation.
         </p>
       )}
+      {snap && (snap.input.gaps > 0 || (snap.repairReplies?.length ?? 0) > 0) && (
+        <p className="small muted">
+          {snap.input.gaps > 0 ? `Audio input gaps: ${snap.input.gaps} (${snap.input.lostSamples} samples lost before the decoder). ` : ''}
+          {snap.repairReplies?.length ? `Quiet replies sent to the sender: ${snap.repairReplies.map((r) => (r.message === 'done' ? 'done' : `need ${r.needed}${r.noMeta ? ' + description' : ''}`)).join(', ')}.` : ''}
+        </p>
+      )}
       {mic && (
         <p className="small muted">
           Microphone: {mic.label || 'default'} · echo cancellation {String(mic.applied.echoCancellation ?? 'unknown')} · noise suppression{' '}
@@ -196,10 +246,15 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       {unsupportedAtMic.length > 0 && <Notice kind="warn">At {mic?.sampleRate} Hz these profiles cannot be received: {unsupportedAtMic.join('; ')}.</Notice>}
       {listen.skipped.length > 0 && <p className="small muted">Not listened for (unsupported): {listen.skipped.join('; ')}</p>}
 
-      {t && t.status !== 'verified' && (
+      {t && t.status !== 'verified' && snap && (
         <>
-          <Progress value={t.packetCount ? received / t.packetCount : 0} label={`${t.name ?? 'Receiving'}: ${received} / ${t.packetCount ?? '?'} packets${t.fileSize != null ? ` (${formatBytes(t.fileSize)})` : ''}`} />
-          {t.packetCount != null && t.missing ? <p className="small">Missing packets: <code>{t.missingRanges}</code> — ask the sender to send these (Send → “Send only packets”).</p> : null}
+          <p><strong>{transferStatus(t, snap, stalled)}</strong></p>
+          <Progress
+            value={t.packetCount ? (t.erasure ? Math.min(1, (received + Math.min(t.erasure.repairsHeld, t.missing ?? 0)) / t.packetCount) : received / t.packetCount) : 0}
+            label={`${t.name ?? 'Receiving'}: ${received} of ${t.packetCount ?? '?'} file packets${t.erasure ? ` (${t.erasure.sourceReceived} received, ${t.erasure.reconstructed} rebuilt) · ${t.erasure.repairsHeld} recovery packet(s) held${t.packetCount != null ? ` · ${t.erasure.neededTotal ? `${t.erasure.neededTotal} more needed` : 'enough to rebuild'}` : ''}` : ''}${t.fileSize != null ? ` (${formatBytes(t.fileSize)})` : ''}`}
+          />
+          {t.packetCount != null && t.missing && !t.erasure ? <p className="small">Missing packets: <code>{t.missingRanges}</code> — ask the sender to send these (Send → “Send only packets”).</p> : null}
+          {t.packetCount != null && t.missing && t.erasure && t.erasure.neededTotal > 0 ? <p className="small">Missing file packets: <code>{t.missingRanges}</code>. Any {t.erasure.neededTotal} further packet(s) of this transfer complete it{settings.v7.answerRepairs ? ' — requested automatically from a sender that listens' : ''}.</p> : null}
           {t.status === 'failed' && <Notice kind="error">Verification failed: the reconstructed file does not match its SHA-256. Nothing was saved. Ask the sender to send again.</Notice>}
         </>
       )}

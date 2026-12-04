@@ -3,6 +3,7 @@ import { decodeEnd, decodeMeta, decodeMeta2, MIN_PACKET_SIZE, type FileMeta } fr
 import { compressionName, inflateRawBounded } from '../utils/compression';
 import { bytesEqual, formatRanges, toHex } from '../utils/bytes';
 import { sha256 } from '../utils/hash';
+import { groupNeed, groupSize, member, recoverGroup, validLayout, type GroupLayout } from '../v71/erasure';
 
 export interface ReceiverLimits {
   maxFileSize: number;
@@ -46,6 +47,33 @@ export interface TransferSnapshot {
   failure: string | null;
   /** Number of failed whole-file verifications (packets cleared each time). */
   verifyFailures: number;
+  /** V7.1 erasure protection (null for transfers without REPAIR packets). */
+  erasure: ErasureSnapshot | null;
+}
+
+export interface ErasureSnapshot {
+  groups: number;
+  /** Distinct REPAIR packets held (not yet used or used). */
+  repairsHeld: number;
+  /** REPAIR packets received in total (duplicates included). */
+  repairsReceived: number;
+  /** Source packets rebuilt from REPAIR packets. */
+  reconstructed: number;
+  /** Source packets received directly (not rebuilt). */
+  sourceReceived: number;
+  /** Additional packets (any mix of new source/repair) still needed per group; empty when complete. */
+  needed: number[];
+  /** Sum of `needed`: 0 means the file is complete or rebuildable now. */
+  neededTotal: number;
+}
+
+/** A V7.1 REPAIR packet as decoded from the air (already CRC-checked). */
+export interface RepairPacket {
+  n: number;
+  G: number;
+  g: number;
+  r: number;
+  payload: Uint8Array;
 }
 
 export type ReceiverEvent =
@@ -56,7 +84,11 @@ export type ReceiverEvent =
   | { kind: 'corrupt'; transferId: number | null; seq: number | null; reason: string }
   | { kind: 'verifying'; transferId: number }
   | { kind: 'verified'; transferId: number; meta: FileMeta; file: Uint8Array }
-  | { kind: 'failed'; transferId: number; reason: string };
+  | { kind: 'failed'; transferId: number; reason: string }
+  /** V7.1: a REPAIR packet was stored (or ignored as duplicate). */
+  | { kind: 'repair'; transferId: number; g: number; r: number; duplicate: boolean }
+  /** V7.1: source packets rebuilt from REPAIR packets. */
+  | { kind: 'reconstructed'; transferId: number; packets: number[] };
 
 class TransferState {
   meta: FileMeta | null = null;
@@ -72,6 +104,12 @@ class TransferState {
   failure: string | null = null;
   verifyFailures = 0;
   file: Uint8Array | null = null;
+  // V7.1 erasure protection.
+  layout: GroupLayout | null = null;
+  repairs = new Map<number, Map<number, Uint8Array>>();
+  repairBytes = 0;
+  repairsReceived = 0;
+  reconstructed = new Set<number>();
 
   constructor(
     readonly transferId: number,
@@ -156,6 +194,13 @@ export class TransferReceiver {
     }
     t.meta = r.meta;
     if (t.status === 'awaiting-meta') t.status = 'receiving';
+    // V7.1: REPAIR packets buffered before metadata must match its packet count and size.
+    if (t.layout && (t.layout.n !== r.meta.packetCount || [...t.repairs.values()].some((m) => [...m.values()].some((p) => p.length !== r.meta.packetSize)))) {
+      t.rejected += [...t.repairs.values()].reduce((a, m) => a + m.size, 0);
+      t.layout = null;
+      t.repairs.clear();
+      t.repairBytes = 0;
+    }
     // Re-validate packets buffered before metadata was known.
     for (const [seq, data] of [...t.packets]) {
       if (seq >= r.meta.packetCount || data.length !== TransferReceiver.packetLength(r.meta, seq)) {
@@ -222,8 +267,121 @@ export class TransferReceiver {
     this.emit({ kind: 'end', transferId: t.transferId, missing: t.meta ? t.meta.packetCount - t.packets.size : null });
   }
 
+  /**
+   * V7.1: a REPAIR packet passed its frame CRC. Stored per group and used as soon as the
+   * missing source packets of its group can be rebuilt (any K of K + R). Bounded like
+   * DATA buffered before metadata; inconsistent layouts or sizes are rejected.
+   */
+  acceptRepair(transferId: number, rep: RepairPacket, startTime: number, endTime: number): void {
+    const t = this.get(transferId, startTime);
+    if (t.status === 'verified' || t.status === 'verifying') {
+      t.duplicates++;
+      return;
+    }
+    const layout = { n: rep.n, G: rep.G };
+    const bad = (reason: string) => {
+      t.rejected++;
+      this.emit({ kind: 'rejected', transferId, reason });
+    };
+    if (!validLayout(layout) || rep.g >= rep.G) return bad('REPAIR layout out of range');
+    if (t.layout && (t.layout.n !== rep.n || t.layout.G !== rep.G)) return bad('REPAIR layout conflicts with earlier REPAIR packets');
+    const meta = t.meta;
+    if (meta) {
+      if (rep.n !== meta.packetCount) return bad('REPAIR packet count does not match META');
+      if (rep.payload.length !== meta.packetSize) return bad('REPAIR length does not match the packet size');
+    } else if (rep.n > Math.ceil(this.limits.maxFileSize / MIN_PACKET_SIZE) || t.bufferedBytes + t.repairBytes + rep.payload.length > this.limits.maxFileSize) {
+      t.rejected++;
+      return;
+    }
+    t.layout ??= layout;
+    t.lastTime = endTime;
+    t.repairsReceived++;
+    let group = t.repairs.get(rep.g);
+    if (!group) t.repairs.set(rep.g, (group = new Map()));
+    const existing = group.get(rep.r);
+    if (existing) {
+      t.duplicates++;
+      if (!bytesEqual(existing, rep.payload)) bad(`REPAIR ${rep.g}/${rep.r} conflicts with an earlier copy (kept the first)`);
+      this.emit({ kind: 'repair', transferId, g: rep.g, r: rep.r, duplicate: true });
+      return;
+    }
+    group.set(rep.r, rep.payload);
+    t.repairBytes += rep.payload.length;
+    this.emit({ kind: 'repair', transferId, g: rep.g, r: rep.r, duplicate: false });
+    this.checkComplete(t);
+  }
+
+  /**
+   * V7.1: the REPAIR layout announced by a TRAILER (G groups over META's packet count), so
+   * per-group needs are known even if every REPAIR packet was lost. Ignored when it
+   * conflicts with metadata or with REPAIR packets already held.
+   */
+  noteLayout(transferId: number, G: number): void {
+    const t = this.transfers.get(transferId);
+    if (!t || !t.meta || t.layout || G < 1) return;
+    const l = { n: t.meta.packetCount, G };
+    if (validLayout(l)) t.layout = l;
+  }
+
+  /** V7.1: rebuild whatever groups can be rebuilt from held REPAIR packets. */
+  private reconstruct(t: TransferState, meta: FileMeta): void {
+    const l = t.layout;
+    if (!l || l.n !== meta.packetCount) return;
+    const rebuilt: number[] = [];
+    for (let g = 0; g < l.G; g++) {
+      const K = groupSize(l, g);
+      const have = new Map<number, Uint8Array>();
+      for (let j = 0; j < K; j++) {
+        const p = t.packets.get(member(l, g, j));
+        if (p) have.set(j, p);
+      }
+      const reps = t.repairs.get(g);
+      if (have.size === K || !reps || have.size + reps.size < K) continue;
+      const out = recoverGroup(K, meta.packetSize, have, reps);
+      if (!out) continue;
+      for (const [j, data] of out) {
+        const p = member(l, g, j);
+        const len = TransferReceiver.packetLength(meta, p);
+        // The zero padding of a short last packet must rebuild as zeros: a cheap consistency check.
+        let pad = false;
+        for (let i = len; i < data.length; i++) if (data[i]) pad = true;
+        if (pad) {
+          t.rejected++;
+          this.emit({ kind: 'rejected', transferId: t.transferId, reason: `rebuilt packet ${p} has non-zero padding (inconsistent REPAIR data)` });
+          continue;
+        }
+        t.packets.set(p, data.slice(0, len));
+        t.payloadBytes += len;
+        t.reconstructed.add(p);
+        rebuilt.push(p);
+      }
+    }
+    if (rebuilt.length) this.emit({ kind: 'reconstructed', transferId: t.transferId, packets: rebuilt });
+  }
+
+  /** V7.1: additional packets each group still needs (null without layout or metadata). */
+  groupNeeds(transferId: number): number[] | null {
+    const t = this.transfers.get(transferId);
+    if (!t || !t.meta || !t.layout) return null;
+    return TransferReceiver.needs(t);
+  }
+
+  private static needs(t: TransferState): number[] {
+    const l = t.layout!;
+    if (t.status === 'verified' || t.status === 'verifying') return new Array<number>(l.G).fill(0);
+    const out: number[] = [];
+    for (let g = 0; g < l.G; g++) {
+      const K = groupSize(l, g);
+      let have = 0;
+      for (let j = 0; j < K; j++) if (t.packets.has(member(l, g, j))) have++;
+      out.push(groupNeed(K, have, have === K ? 0 : (t.repairs.get(g)?.size ?? 0)));
+    }
+    return out;
+  }
+
   private checkComplete(t: TransferState): void {
     const meta = t.meta;
+    if (meta && t.status === 'receiving' && t.packets.size < meta.packetCount && t.layout) this.reconstruct(t, meta);
     if (!meta || t.status !== 'receiving' || t.packets.size !== meta.packetCount) return;
     t.status = 'verifying';
     this.emit({ kind: 'verifying', transferId: t.transferId });
@@ -268,6 +426,9 @@ export class TransferReceiver {
       t.verifyFailures++;
       t.packets.clear();
       t.payloadBytes = 0;
+      t.repairs.clear();
+      t.repairBytes = 0;
+      t.reconstructed.clear();
       this.emit({ kind: 'failed', transferId: t.transferId, reason });
       return;
     }
@@ -275,6 +436,8 @@ export class TransferReceiver {
     t.failure = null;
     t.file = original;
     t.packets.clear();
+    t.repairs.clear();
+    t.repairBytes = 0;
     this.emit({ kind: 'verified', transferId: t.transferId, meta, file: original });
   }
 
@@ -344,8 +507,24 @@ export class TransferReceiver {
           etaSeconds: eta,
           failure: t.failure,
           verifyFailures: t.verifyFailures,
+          erasure: t.layout ? TransferReceiver.erasureSnapshot(t) : null,
         };
       });
+  }
+
+  private static erasureSnapshot(t: TransferState): ErasureSnapshot {
+    const needed = t.meta ? TransferReceiver.needs(t) : [];
+    const verified = t.status === 'verified';
+    const held = [...t.repairs.values()].reduce((a, m) => a + m.size, 0);
+    return {
+      groups: t.layout!.G,
+      repairsHeld: held,
+      repairsReceived: t.repairsReceived,
+      reconstructed: t.reconstructed.size,
+      sourceReceived: verified && t.meta ? t.meta.packetCount - t.reconstructed.size : t.packets.size - t.reconstructed.size,
+      needed: verified ? [] : needed,
+      neededTotal: verified ? 0 : t.meta ? needed.reduce((a, b) => a + b, 0) : t.layout!.n,
+    };
   }
 
   clear(): void {

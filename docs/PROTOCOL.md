@@ -408,3 +408,96 @@ receiver                       … SHA-256 verified → QUIET_ACK(round 0, verif
 sender    (no ACK within the confirm window) QUIET_POLL(r) → QUIET_ACK(r, missing ranges)
 sender    missing packets only → QUIET_POLL(r+1) …   (≤ 8 rounds, ≤ 3 POLLs per round)
 ```
+
+# Version 7.1 additions (packet-level recovery, repair on request)
+
+A V7.1 direct quiet transfer of **one burst** (FILE) is unchanged: bit-identical to V6/V7.
+Reliability sends the same FILE burst twice. A transfer of **several packets** keeps the V6 META
+and DATA frames unchanged and adds two frame types and two CONTROL payloads.
+
+## Erasure code
+
+Systematic Cauchy Reed–Solomon over GF(2⁸) (polynomial 0x11D). The source packets of a
+transfer (the DATA payloads, the last one zero-padded to `packetSize`) are split into `G`
+interleaved groups: packet `p` belongs to group `p mod G`, and group `g` holds packets
+`g, g+G, g+2G, …` (`K_g = ⌈(n − g) / G⌉` packets). Repair packet `r` of group `g` is
+
+```
+R[g][r] = Σ_j  C[r][j] · S[g][j]        C[r][j] = 1 / ((128 + r) ⊕ j)   in GF(2⁸)
+```
+
+where `j` is the packet's index inside the group (0 ≤ j < K_g ≤ 128) and 0 ≤ r < 128. Every square
+submatrix of a Cauchy matrix is invertible, so **any K_g of the K_g + R_g packets of a group
+rebuild the group** (MDS). The receiver solves by Gauss–Jordan elimination. The layout is
+`G = ⌈n / groupMax⌉` (groupMax = 32 by default, so K_g ≤ 32), valid if `G ≤ n`, `G ≤ 255` and every
+`K_g ≤ 128`. Interleaving spreads consecutive losses (a fade, an impulse burst) over several groups.
+A rebuilt last packet must have zero padding; otherwise the rebuild is rejected. As always,
+nothing is accepted before the whole file matches its SHA-256.
+
+## Frames
+
+```
+REPAIR  (type 5)  [0x51] tid u16 · n varint · G u8 · g u8 · r u8 · payload (packetSize bytes) · CRC-32
+TRAILER (type 6)  [0x61] tid u16 · flags u8 · pass u8 · listen u8 (×100 ms) · G u8 · CRC-32
+```
+
+- REPAIR is self-describing: `n` (source packets) and `G` let the receiver place it before META
+  has arrived. Repairs received before META are buffered with a memory bound. When META
+  arrives they are checked against it (`n` = META packet count, length = packetSize) and
+  dropped on any conflict. REPAIR bursts use the data mode of the profile.
+- TRAILER ends a pass (metadata mode). flags bit 0 = *the sender now listens* for a repair
+  request for `listen` × 100 ms. Other flag bits are reserved and must be 0. `G` repeats the
+  layout (0 = none). A TRAILER without bit 0 asks for nothing.
+- V6 and V7 receivers reject types 5 and 6 as unknown frame types, and still decode the
+  unchanged META and DATA bursts of a V7.1 transmission. This is by construction; it was not
+  run against the 7.0.0 build.
+
+## Pass structure
+
+```
+pass 1        META · DATA 0…n−1 · REPAIR (round-robin over groups; META every 16) · META · [TRAILER(1)]
+repair pass   [META if asked] · REPAIR (new rows only, round-robin) · META · TRAILER(k)
+poll          TRAILER(k) again
+```
+
+Each group gets `max(min, ⌈K_g · ratio⌉)` repair packets in pass 1 (at most 128). The ratio and
+minimum come from the preference (see docs/V7.1.md). Repair passes never repeat a repair row,
+so every new row is useful to a receiver missing any packets of that group.
+
+## Repair messages (CONTROL payloads, version byte 0x71)
+
+Carried in V7 quiet CONTROL frames (type 4, DBPSK r½, 80 ms pilot) whose transferId is the
+transfer's `0x5160xxxx` id:
+
+```
+NEED   [0x71][0x01] pass u8 · flags u8 (bit0 = no META yet) · count u8 (≤ 64) · count × (g u8, need u8)
+DONE   [0x71][0x02] pass u8
+```
+
+`need` is how many more packets group `g` needs. The receiver has already used every packet
+it holds, so this is exactly the shortfall. Groups needing nothing are omitted; at most 64
+groups per NEED (G > 64 only for transfers of more than 2048 packets, whose remaining groups
+are requested in the next round). A receiver holding enough packets but unverified asks for 1
+per group. Decoding is strict: unknown flag bits, a count over 64, or a wrong length → rejected.
+The version byte 0x71 cannot be confused with V3 CONTROL (3) or V4 link (4) payloads.
+
+## Exchange
+
+```
+sender    pass 1 … TRAILER(1, listening 4 s)
+receiver            (250 ms turnaround, after any pending SHA-256 check)
+                    DONE(1) ×2 back to back      — file verified
+                    NEED(1, per-group shortfall) — otherwise
+sender    DONE → "delivered" (receiver-confirmed)
+          NEED → repair pass 2 with Σ (need_g + max(1, ⌈need_g/4⌉)) NEW repair rows … TRAILER(2)
+          silence for the listen window → TRAILER(k) again (poll), ≤ 2 polls per pass
+```
+
+Bounds: at most 4 repair passes, 2 polls per pass, 128 repair rows per group. The sender
+reports **delivered** only on DONE. When it hears nothing it reports **not confirmed**, never
+delivered; the receiver may still have verified the file from the proactive repair packets.
+An answer whose `pass` differs from the current pass is ignored, so stale or duplicate answers
+cannot trigger a pass. The receiver transmits only in answer to a TRAILER with bit 0 set, and
+only if the user has not turned answering off. A plain V6/V7 transmission never gets a reply.
+DONE is sent twice because the sender is silent after it, so the copy cannot collide. NEED is
+sent once: the sender starts its repair pass as soon as it hears it.
