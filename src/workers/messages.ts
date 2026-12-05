@@ -84,7 +84,8 @@ export type ToWorker =
   | { type: 'session-init'; init: SessionInit }
   | { type: 'session-cmd'; cmd: 'pause' | 'resume' | 'cancel' }
   /** The main thread finished playing transmission `id`. */
-  | { type: 'tx-done'; id: number }
+  | { type: 'tx-done'; id: number; playback?: { start: number; end: number }; error?: string }
+  | { type: 'secure-verified'; transferId: number; envelopeHash: string }
   | { type: 'link-cmd'; command: LinkCommand };
 
 /** V7.1: answer quiet senders that listen for repair requests (this device then transmits short quiet replies). */
@@ -128,6 +129,8 @@ export type FromWorker =
       compression: number;
       /** Stream time from the first frame of the transfer to verification. */
       firstTime: number;
+      receptionMs?: number;
+      verificationAt?: number;
       lastTime: number;
       packetCount: number;
       profileId: number;
@@ -135,7 +138,7 @@ export type FromWorker =
   | { type: 'flushed' }
   | { type: 'error'; message: string }
   /** V3: play these 48 kHz samples through the speaker, then answer with 'tx-done'. */
-  | { type: 'transmit'; id: number; samples: Float32Array }
+  | { type: 'transmit'; id: number; samples: Float32Array; finishBy?: number }
   /** V7.1: a quiet repair-feedback message (NEED / DONE) was decoded. */
   | { type: 'q6control'; transferId: number; payload: Uint8Array; seq: number; t: number }
   /** V7.2: a quiet burst was acquired but could not be decoded (stream time t, seconds). */

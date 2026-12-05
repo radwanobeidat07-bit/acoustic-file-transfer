@@ -1,5 +1,11 @@
-# Acoustic File Transfer — V8.1
+# Acoustic File Transfer — V8.2
 
+> **V8.2** schedules scoped quiet feedback windows and limits a missing reply to a status poll.
+> Secure delivery confirmation follows authenticated file opening. The sender reports estimated
+> rendered airtime separately from session time, and the Speed preset uses smaller packets for
+> compact multi-packet payloads. Both devices need V8.2 for scoped feedback.
+> [Engineering report and physical test procedures](docs/V8.2.md).
+>
 > **V8.1** makes transfers end cleanly. It is based on the physical V8 report (Speed 1 KiB lost
 > packets and recovered for ~30 s without success; Reliability 1 KiB kept transmitting after
 > the receiver showed success).

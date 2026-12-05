@@ -5,6 +5,7 @@ import { RepairSender } from '../src/v71/repairSender';
 import { Q6Plan, renderQ6, type Q6Burst, type Q6Protection } from '../src/modem/quiet6/plan';
 import { getQ6Profile, Q6_BANDS, type Q6Profile } from '../src/modem/quiet6/params';
 import { ReceiverEngine } from '../src/transfer/engine';
+import { toHex } from '../src/utils/bytes';
 import { mulberry32 } from '../src/utils/hash';
 import { AcousticSim, type SimOptions } from './sim';
 
@@ -12,6 +13,8 @@ const SR = 48000;
 
 export interface RepairPairOptions extends SimOptions {
   bytes: Uint8Array;
+  compression?: 'auto' | 'off';
+  verifySecure?: (file: Uint8Array) => Promise<boolean>;
   profile?: Q6Profile;
   protection: Q6Protection;
   /** Damage a burst of a sender pass (pass 1 = first pass; polls count as passes of the same number). */
@@ -21,6 +24,7 @@ export interface RepairPairOptions extends SimOptions {
   feedback?: boolean;
   /** Override the profile's packet size. */
   packetSize?: number;
+  packetSizeForPayload?: (bytes: number) => number;
   /** V7.2 sender behaviour (default true); false = V7.1 (and the receiver sends NEED once). */
   adaptive?: boolean;
   blind?: boolean;
@@ -38,6 +42,7 @@ export interface RepairPairOptions extends SimOptions {
   controlKeys?: Record<string, Uint8Array>;
   /** V8.1 sender behaviour (default true); false = V7.2/V8. */
   v81?: boolean;
+  v82?: boolean;
   checkpointRatio?: number;
   /** V8.1: the sender's decoder combines failed reply copies (default true). */
   combine?: boolean;
@@ -48,7 +53,7 @@ export interface RepairPairOptions extends SimOptions {
 }
 
 export async function repairPair(o: RepairPairOptions) {
-  const plan = await Q6Plan.create({ name: o.name ?? 'r.bin', mime: o.mime ?? 'application/octet-stream', bytes: o.bytes }, { profile: o.packetSize ? { ...(o.profile ?? getQ6Profile('q6-auto')!), packetSize: o.packetSize } : o.profile ?? getQ6Profile('q6-auto')!, maxFileSize: 1 << 21, tid: 0x7101, protection: o.protection });
+  const plan = await Q6Plan.create({ name: o.name ?? 'r.bin', mime: o.mime ?? 'application/octet-stream', bytes: o.bytes }, { profile: o.packetSize ? { ...(o.profile ?? getQ6Profile('q6-auto')!), packetSize: o.packetSize } : o.profile ?? getQ6Profile('q6-auto')!, maxFileSize: 1 << 21, tid: 0x7101, protection: o.protection, compression: o.compression, packetSizeForPayload: o.packetSizeForPayload });
   let sender: RepairSender | null = null;
   let requester: RepairRequester | null = null;
   const txEngine = new ReceiverEngine({ profiles: [], sampleRate: SR, maxFileSize: 1 << 21, acceptData: false, quiet6: [Q6_BANDS[0]], combineCopies: o.combine ?? true }, (e) => {
@@ -61,8 +66,16 @@ export async function repairPair(o: RepairPairOptions) {
   let verifiedAt: number | null = null;
   let senderT0 = 0;
   const rxEngine = new ReceiverEngine({ profiles: [], sampleRate: SR, maxFileSize: 1 << 21, quiet6: [Q6_BANDS[0]] }, (e) => {
-    if (e.kind === 'receiver' && e.event.kind === 'verified' && verifiedAt === null) verifiedAt = sim.io('b').now();
-    if (e.kind === 'trailer') requester?.trailer(e.transferId, e.listening, e.pass);
+    if (e.kind === 'receiver' && e.event.kind === 'verified' && verifiedAt === null) {
+      const { file, transferId, meta } = e.event;
+      if (!o.verifySecure) verifiedAt = sim.io('b').now();
+      else void o.verifySecure(file).then((ok) => {
+        if (!ok) return;
+        requester?.markSecureVerified(transferId, toHex(meta.sha256));
+        verifiedAt = sim.io('b').now();
+      });
+    }
+    if (e.kind === 'trailer') requester?.trailer(e.transferId, e.listening, e.pass, o.v82 ? e.listenMs : undefined, e.scope);
     else if (e.kind === 'q6activity') requester?.activity();
   });
   const sim = new AcousticSim(txEngine, rxEngine, { selfEcho: 0.3, ...o });
@@ -81,13 +94,16 @@ export async function repairPair(o: RepairPairOptions) {
         for (let i = 0; i < end; i++) x[i] = 0;
       }
       replyLog.push({ call: replies, damaged: d || false, samples: x.length });
-      return rxIo.transmit(x);
+      const start = rxIo.now();
+      await rxIo.transmit(x);
+      return { start, end: rxIo.now() };
     },
   };
-  if (o.feedback !== false) requester = new RepairRequester({ io: replyIo, receiver: rxEngine.receiver, amplitude: 0.35, needCopies: o.needCopies ?? (o.adaptive === false ? 1 : 2), turnaroundMs: 250 + (o.replyDelayMs ?? 0), controlKeys: o.controlKeys ? () => o.controlKeys! : undefined });
+  if (o.feedback !== false) requester = new RepairRequester({ io: replyIo, receiver: rxEngine.receiver, amplitude: 0.35, requireSecureVerification: o.v82, needCopies: o.needCopies ?? (o.adaptive === false ? 1 : 2), turnaroundMs: 250 + (o.replyDelayMs ?? 0), controlKeys: o.controlKeys ? () => o.controlKeys! : undefined });
   void rr;
   const txIo = sim.io('a');
   let calls = 0;
+  let firstAudioEnd: number | null = null;
   let pass = 0;
   const rnd = mulberry32(5);
   sender = new RepairSender({
@@ -98,6 +114,9 @@ export async function repairPair(o: RepairPairOptions) {
     adaptive: o.adaptive,
     blind: o.blind,
     v81: o.v81,
+    v82: o.v82,
+    nonce: 0x82017101,
+    authenticated: !!o.controlKeys,
     checkpointRatio: o.checkpointRatio,
     io: {
       abort: o.abort === false ? undefined : () => sim.abort('a'),
@@ -122,7 +141,13 @@ export async function repairPair(o: RepairPairOptions) {
         const out = new Float32Array(n);
         let off = 0;
         for (const p of parts) { out.set(p, off); off += p.length; }
+        const start = txIo.now();
         await txIo.transmit(out);
+        if (calls === 1) firstAudioEnd = txIo.now();
+        if (!o.v82) return;
+        const airMs = txIo.now() - start;
+        const controlMs = bursts.every((b) => b.kind === 'trailer') ? airMs : parts.at(-1)!.length / 48;
+        return { startedAt: start, airMs, controlMs };
       },
     },
   });
@@ -136,6 +161,7 @@ export async function repairPair(o: RepairPairOptions) {
       const v = verifiedAt - senderT0;
       return sender!.snapshot().airLog.reduce((acc, x) => acc + Math.max(0, x.end - Math.max(v, x.start)), 0);
     },
+    firstAudioEnd: () => firstAudioEnd,
     sim, plan, sender, requester, rxEngine, txEngine, tid, replyLog,
     verifiedFile: () => rxEngine.receiver.getFile(tid)?.file ?? null,
     finished: () => ['confirmed', 'unconfirmed', 'failed', 'cancelled'].includes(sender!.state),

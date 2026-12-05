@@ -124,6 +124,8 @@ export interface OpenedFile {
   sha256: Uint8Array;
   sender: TrustedDevice;
   createdAt: number;
+  compressed: boolean;
+  payloadBytes: number;
   overheadBytes: number;
   ms: number;
 }
@@ -204,5 +206,5 @@ export async function openFile(me: DeviceIdentity, trusted: TrustedDevice[], env
   } else if (data.length > opts.maxSize) fail('too-large');
   if (!constantTimeEqual(await sha256(data), hash)) fail('hash-mismatch');
   await replay.add(replayKey, now);
-  return { bytes: data, name, mime, sha256: hash, sender: sender!, createdAt, overheadBytes: envelope.length - (inner.length - o), ms: performance.now() - t0 };
+  return { bytes: data, name, mime, sha256: hash, sender: sender!, createdAt, compressed: !!(flags & 1), payloadBytes: inner.length - o, overheadBytes: envelope.length - (inner.length - o), ms: performance.now() - t0 };
 }

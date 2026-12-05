@@ -19,6 +19,7 @@ export interface SecurityInfo {
   sender: string | null;
   /** Security bytes added to the acoustic payload. */
   overheadBytes?: number;
+  compressedPayloadBytes?: number;
 }
 
 export type ReceivedEntry = ReceivedFile & {
@@ -30,7 +31,7 @@ export type ReceivedEntry = ReceivedFile & {
 
 /** Receiver-side duration: first decoded packet to the last one (stream clock of this device). */
 export function receptionSeconds(f: ReceivedFile): number | null {
-  const d = f.lastTime - f.firstTime;
+  const d = f.receptionMs === undefined ? f.lastTime - f.firstTime : f.receptionMs / 1000;
   return Number.isFinite(d) && d > 0 ? d : null;
 }
 
@@ -70,6 +71,7 @@ function SaveButtons({ file, primary = true }: { file: ReceivedEntry; primary?: 
 
 export function SuccessCard({ file, onDismiss }: { file: ReceivedEntry; onDismiss: () => void }) {
   const secs = receptionSeconds(file);
+  const compressedBytes = file.security?.compressedPayloadBytes ?? (file.compression ? file.payloadSize : undefined);
   const [preview, setPreview] = useState(false);
   useEffect(() => {
     // Haptic tick where the browser allows it (not on iOS); never a sound.
@@ -92,7 +94,6 @@ export function SuccessCard({ file, onDismiss }: { file: ReceivedEntry; onDismis
         <dt>Size</dt>
         <dd>
           {formatBytes(file.bytes.length)}
-          {file.compression ? ` (sent compressed as ${formatBytes(file.payloadSize)})` : ''}
         </dd>
         <dt>Completion</dt>
         <dd>100 % — every byte reconstructed</dd>
@@ -100,10 +101,12 @@ export function SuccessCard({ file, onDismiss }: { file: ReceivedEntry; onDismis
         <dd>✓ SHA-256 verified</dd>
         {secs !== null && (
           <>
-            <dt>Reception time (this device)</dt>
-            <dd title="Measured on this device: from the first decoded burst of this file to the last one needed to rebuild it. It does not include the sender's confirmation, which happens afterwards on the sending device.">
-              {secs.toFixed(1)} s · ≈ {Math.round((file.bytes.length * 8) / secs)} bit/s
+            <dt>{file.receptionMs === undefined ? 'Recorded signal span' : 'Reception time (est.)'}</dt>
+            <dd title="Live reception estimates the time from the first accepted burst onset through final verification.">
+              {secs.toFixed(1)} s
             </dd>
+            <dt>Effective file throughput</dt>
+            <dd>{Math.round((file.bytes.length * 8) / secs)} bit/s</dd>
           </>
         )}
         <dt>Security</dt>
@@ -119,7 +122,12 @@ export function SuccessCard({ file, onDismiss }: { file: ReceivedEntry; onDismis
         <button onClick={onDismiss}>Receive another file</button>
       </div>
       <details className="small">
-        <summary>SHA-256</summary>
+        <summary>Verification and payload diagnostics</summary>
+        <p>Original {file.bytes.length} bytes | Transport payload {file.payloadSize} bytes
+          {file.compression && !file.security ? ' (compressed)' : ''}</p>
+        {secs !== null && compressedBytes !== undefined && (
+          <p>Compressed payload {compressedBytes} bytes | {Math.round(compressedBytes * 8 / secs)} bit/s over reception time</p>
+        )}
         <code className="hash">{file.sha256}</code>
       </details>
       {preview && <FilePreview bytes={file.bytes} name={file.name} />}

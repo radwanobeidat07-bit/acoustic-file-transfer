@@ -52,7 +52,8 @@ import { q6ControlAirtimeMs } from '../modem/quiet6/control';
 import type { Q6Burst, Q6Plan } from '../modem/quiet6/plan';
 import { Q6_MODES } from '../modem/quiet6/params';
 import { groupSize, MAX_REPAIR } from './erasure';
-import { MAX_NEED_GROUPS, type RepairMessage } from './repairMessages';
+import { TRAILER_HASH_BYTES, type Q6FeedbackScope } from '../modem/quiet6/frames';
+import { MAX_NEED_GROUPS, MAX_SCOPED_NEED_GROUPS, REPAIR_NONCE_BYTES, type RepairMessage } from './repairMessages';
 
 export type RepairSendState = 'sending' | 'listening' | 'confirmed' | 'unconfirmed' | 'failed' | 'cancelled';
 
@@ -61,12 +62,22 @@ export interface RepairSenderIO {
   setTimer(ms: number, cb: () => void): number;
   clearTimer(id: number): void;
   /** Play bursts (V6 rendering, wake-up pilot first); resolves when playback has ended. */
-  play(bursts: Q6Burst[]): Promise<void>;
+  play(bursts: Q6Burst[]): Promise<void | RepairPlayback>;
   /** V8.1: stop the playback in progress now (delivery confirmed); `play` must then resolve. */
   abort?(): void;
 }
 
+export interface RepairPlayback {
+  airMs: number;
+  controlMs: number;
+  startedAt: number | null;
+}
+
 export interface RepairSenderOptions {
+  v82?: boolean;
+  pressedAt?: number;
+  authenticated?: boolean;
+  nonce?: number;
   io: RepairSenderIO;
   plan: Q6Plan;
   /** How long to listen for the receiver's answer after each pass (ms). Default: computed (V7.2) or 4000 (V7.1). */
@@ -104,7 +115,8 @@ export type SenderEventKind =
   | 'checkpoint'
   | 'proactive'
   | 'listen-extended'
-  | 'playback-aborted';
+  | 'playback-aborted'
+  | 'microphone';
 
 /** V8.1: what the sender is doing, in the user's terms. */
 export type SenderPhase =
@@ -149,7 +161,7 @@ export interface RepairSenderSnapshot {
   /** Packet loss of the first pass (from the first NEED; 0 if the first answer was DONE). */
   firstPassLoss: number | null;
   listenMs: number;
-  timing: { firstPassMs: number | null; confirmedMs: number | null; airMs: number; repairAirMs: number };
+  timing: { firstPassMs: number | null; confirmedMs: number | null; airMs: number; repairAirMs: number; controlMs: number; preparationMs: number | null; waitingMs: number; sessionMs: number | null };
   events: SenderEvent[];
   /** V8.1 */
   phase: SenderPhase;
@@ -200,6 +212,13 @@ export class RepairSender {
   private guard: { m: RepairMessage; timer: number } | null = null;
   private epoch = 0;
   private t0 = 0;
+  private started = false;
+  private microphoneUnavailable = false;
+  private firstAudioAt: number | null = null;
+  private terminalAt: number | null = null;
+  private listeningAt: number | null = null;
+  private waitingMs = 0;
+  private controlMs = 0;
   private firstPassMs: number | null = null;
   private confirmedMs: number | null = null;
   private airMs = 0;
@@ -208,6 +227,7 @@ export class RepairSender {
   private readonly next: number[];
   private readonly adaptive: boolean;
   private readonly v81: boolean;
+  private readonly scope?: Q6FeedbackScope;
   /** V8.1: the first pass stopped at a checkpoint; its proactive recovery packets are not sent yet. */
   private atCheckpoint = false;
   private usedCheckpoint = false;
@@ -222,6 +242,7 @@ export class RepairSender {
     this.next = l ? Array.from({ length: l.G }, (_, g) => o.plan.firstPassRepairs(g)) : [];
     this.adaptive = o.adaptive ?? true;
     this.v81 = this.adaptive && (o.v81 ?? true);
+    if (o.v82) this.scope = { nonce: o.nonce ?? crypto.getRandomValues(new Uint32Array(1))[0], fileTag: o.plan.info.sha256.subarray(0, TRAILER_HASH_BYTES) };
   }
 
   /** V8.1: proactive recovery packets of the first pass (all groups), from repair index 0. */
@@ -233,11 +254,20 @@ export class RepairSender {
 
   /** V8.1: is a checkpoint before the proactive recovery packets worth a listen window? */
   private wantsCheckpoint(): boolean {
-    if (!this.v81 || !this.o.plan.layout || !this.o.plan.repairCount) return false;
-    const ratio = this.o.checkpointRatio ?? 2;
+    const plan = this.o.plan;
+    if (!this.v81 || !plan.layout || !plan.repairCount) return false;
+    const ratio = this.o.checkpointRatio ?? (this.o.v82 && this.o.plan.profile.mode.id === 0 ? 1 : 2);
     if (!isFinite(ratio)) return false;
-    const proactive = this.o.plan.airtime(this.o.plan.repairPass(this.proactiveNeeds(), {}));
+    // Every repair equation in a plan has the same encoded length. Estimate from
+    // one payload instead of generating all the parity that the checkpoint may skip.
+    const repair = plan.repairBurst(0, 0);
+    const perRepair = plan.airtime([repair, repair]) - plan.airtime([repair]);
+    const proactive = plan.airtime([repair, plan.metaBurst(1)]) + (plan.repairCount - 1) * perRepair;
     return proactive >= (ratio * this.listenMs) / 1000;
+  }
+
+  private get trailer() {
+    return { pass: this.pass, listenMs: this.listenMs, scope: this.scope };
   }
 
   private trailerMode(bursts: Q6Burst[]): Q6Burst[] {
@@ -247,6 +277,11 @@ export class RepairSender {
 
   get listenMs(): number {
     if (this.o.listenMs !== undefined) return this.o.listenMs;
+    if (this.o.v82) {
+      const pairs = Math.min(MAX_SCOPED_NEED_GROUPS, this.o.plan.layout?.G ?? 1);
+      const payload = 5 + 2 * pairs + REPAIR_NONCE_BYTES + (this.o.authenticated ? 16 : 0);
+      return Math.ceil((REPLY_TURNAROUND_MS + 2 * q6ControlAirtimeMs(payload) + 2 * LATENCY_MS + 350) / 100) * 100;
+    }
     return this.adaptive ? computedListenMs(this.o.plan.layout?.G ?? 1) : DEFAULT_LISTEN_MS;
   }
 
@@ -255,7 +290,7 @@ export class RepairSender {
   }
 
   private get maxPolls(): number {
-    return this.o.maxPolls ?? 2;
+    return this.o.maxPolls ?? (this.o.v82 ? 1 : 2);
   }
 
   private get done(): boolean {
@@ -268,9 +303,11 @@ export class RepairSender {
   }
 
   start(): void {
-    this.t0 = this.o.io.now();
+    if (this.started || this.done) return;
+    this.started = true;
+    this.t0 = this.o.pressedAt ?? this.o.io.now();
     this.pass = 1;
-    const trailer = { pass: 1, listenMs: this.listenMs };
+    const trailer = this.trailer;
     if (this.wantsCheckpoint()) {
       // V8.1: data first, then ask; the proactive recovery packets only if no DONE/NEED is heard.
       const l = this.o.plan.layout!;
@@ -290,12 +327,46 @@ export class RepairSender {
     this.atCheckpoint = false;
     const needs = this.proactiveNeeds();
     for (const n of needs) this.next[n.g] = Math.max(this.next[n.g], n.from + n.count);
-    const bursts = this.trailerMode(this.o.plan.repairPass(needs, { trailer: { pass: this.pass, listenMs: this.listenMs } }));
+    const bursts = this.trailerMode(this.o.plan.repairPass(needs, { trailer: this.trailer }));
     this.ev('proactive', `${needs.reduce((a, n) => a + n.count, 0)} recovery packet(s) in ${this.o.plan.profile.mode.label} (no answer at the checkpoint)`);
     void this.send(bursts, 'Sending recovery packets…', `first pass, recovery packets: ${bursts.length} bursts`);
   }
 
+  private finishWaiting(): void {
+    if (this.listeningAt === null) return;
+    this.waitingMs += this.o.io.now() - this.listeningAt;
+    this.listeningAt = null;
+  }
+
+  private async playback(bursts: Q6Burst[], what: string, kind: 'initial' | 'repair' | 'poll', epoch: number): Promise<number | null> {
+    if (this.done || this.epoch !== epoch) return null;
+    const queuedAt = this.o.io.now();
+    if (!this.o.v82) this.ev('playback-started');
+    try {
+      const result = await this.o.io.play(bursts);
+      const dt = result?.airMs ?? (this.o.io.now() - queuedAt);
+      const at = result ? result.startedAt : queuedAt;
+      if (at !== null) this.firstAudioAt ??= at;
+      const control = result?.controlMs ?? (kind === 'poll' ? dt : 0);
+      this.airMs += dt;
+      this.controlMs += control;
+      if (kind === 'repair') this.repairAirMs += dt - control;
+      if (kind === 'initial') this.firstPassMs = (this.firstPassMs ?? 0) + dt - control;
+      if (at !== null) {
+        this.airLog.push({ start: Math.round(at - this.t0), end: Math.round(at - this.t0 + dt), what });
+        if (this.airLog.length > MAX_EVENTS) this.airLog.shift();
+      }
+      if (this.done) this.o.onUpdate?.();
+      return dt;
+    } catch (e) {
+      if (!this.done && this.epoch === epoch) this.fail(`Playback failed: ${(e as Error).message}`);
+      return null;
+    }
+  }
+
   private async send(bursts: Q6Burst[], status: string, what: string, repair = false): Promise<void> {
+    if (this.done) return;
+    this.finishWaiting();
     const my = ++this.epoch;
     this.clearTimer();
     this.state = 'sending';
@@ -305,23 +376,17 @@ export class RepairSender {
     this.heardThisPass = false;
     this.ev('pass-queued', what);
     this.o.onUpdate?.();
-    const t = this.o.io.now();
-    this.ev('playback-started');
-    await this.o.io.play(bursts);
-    const dt = this.o.io.now() - t;
-    this.airMs += dt;
-    if (repair) this.repairAirMs += dt;
-    this.airLog.push({ start: Math.round(t - this.t0), end: Math.round(t + dt - this.t0), what });
-    if (this.airLog.length > MAX_EVENTS) this.airLog.shift();
-    if (my !== this.epoch || this.done) return;
+    const dt = await this.playback(bursts, what, repair ? 'repair' : 'initial', my);
+    if (dt === null || my !== this.epoch || this.done) return;
     this.ev('playback-completed', `${(dt / 1000).toFixed(2)} s`);
-    if (this.firstPassMs === null) this.firstPassMs = this.o.io.now() - this.t0;
     this.listen(my);
   }
 
   private listen(my: number): void {
+    if (this.done || my !== this.epoch) return;
     this.state = 'listening';
     this.listenStart = this.o.io.now();
+    this.listeningAt = this.listenStart;
     this.listenDeadline = this.listenStart + this.listenMs;
     this.extensions = 0;
     this.status = this.polls ? `Listening for recovery requests (asked again, ${this.polls}/${this.maxPolls})` : 'Initial transmission complete — listening for recovery requests';
@@ -329,7 +394,8 @@ export class RepairSender {
     this.ev('listening', `${this.listenMs} ms`);
     this.o.onUpdate?.();
     this.clearTimer();
-    this.armListenTimer(my, this.listenMs);
+    if (this.o.v82 && this.microphoneUnavailable) this.noAnswer();
+    else this.armListenTimer(my, this.listenMs);
   }
 
   private armListenTimer(my: number, ms: number): void {
@@ -362,13 +428,15 @@ export class RepairSender {
 
   /** The listen window ended (or an unreadable answer arrived): poll, blind pass, or give up. */
   private noAnswer(): void {
-    if (this.atCheckpoint) return this.sendProactive();
+    if (this.atCheckpoint && !this.o.v82) return this.sendProactive();
     // V8.1 bounded recovery: after the blind pass, with nothing at all heard from the receiver
     // during the whole transfer (no answer, not even an undecodable preamble), one poll is
     // enough to ask once more; further polls would only extend an unconfirmable transfer.
     const silent = this.v81 && this.blindPasses > 0 && this.answersHeard === 0 && this.undecoded === 0;
-    if (this.polls < (silent ? Math.min(1, this.maxPolls) : this.maxPolls)) return void this.poll();
-    if (this.adaptive && (this.o.blind ?? true) && !this.heardThisPass && this.blindPasses < 1 && this.blindPass()) return;
+    if (!(this.o.v82 && this.microphoneUnavailable) && this.polls < (silent ? Math.min(1, this.maxPolls) : this.maxPolls)) return void this.poll();
+    if (!this.o.v82 && this.adaptive && (this.o.blind ?? true) && !this.heardThisPass && this.blindPasses < 1 && this.blindPass()) return;
+    this.finishWaiting();
+    this.terminalAt = this.o.io.now();
     this.state = 'unconfirmed';
     this.status = 'No answer from the receiver: delivery not confirmed (the receiver may still have rebuilt the file from the recovery packets)';
     this.ev('unconfirmed');
@@ -377,6 +445,8 @@ export class RepairSender {
 
   /** Re-send only the TRAILER of the current pass: asks the receiver to answer again. */
   private async poll(): Promise<void> {
+    if (this.done) return;
+    this.finishWaiting();
     const my = ++this.epoch;
     this.clearTimer();
     this.polls++;
@@ -384,16 +454,8 @@ export class RepairSender {
     this.sendingKind = 'poll';
     this.ev('poll', `${this.polls}/${this.maxPolls}`);
     this.o.onUpdate?.();
-    const t = this.o.io.now();
-    let tr = this.o.plan.trailerBurst({ pass: this.pass, listenMs: this.listenMs });
-    // V7.2: polls in the most robust mode (a few hundred ms more than DQPSK).
-    if (this.adaptive && this.o.plan.profile.metaMode.id !== 0) tr = { ...tr, modeId: 0 };
-    await this.o.io.play([tr]);
-    const end = this.o.io.now();
-    this.airMs += end - t;
-    this.airLog.push({ start: Math.round(t - this.t0), end: Math.round(end - this.t0), what: `poll ${this.polls}` });
-    if (this.airLog.length > MAX_EVENTS) this.airLog.shift();
-    if (my !== this.epoch || this.done) return;
+    const tr = this.trailerMode([this.o.plan.trailerBurst(this.trailer)]);
+    if (await this.playback(tr, `poll ${this.polls}`, 'poll', my) === null || my !== this.epoch || this.done) return;
     this.listen(my);
   }
 
@@ -429,9 +491,24 @@ export class RepairSender {
     this.lastSent = total;
     this.pass++;
     this.ev('blind-pass', `${total} repair packet(s) in ${mode.label}, no answer heard`);
-    const bursts = plan.repairPass(needs, { meta: true, modeId, trailer: { pass: this.pass, listenMs: this.listenMs } });
+    const bursts = plan.repairPass(needs, { meta: true, modeId, trailer: this.trailer });
     void this.send(bursts, `No answer heard — sending ${total} extra recovery packet(s) in the most robust modulation`, `blind pass: ${bursts.length} bursts`, true);
     return true;
+  }
+
+  noteMicrophone(detail: string, unavailable = false): void {
+    if (this.done) return;
+    this.ev('microphone', detail);
+    if (!this.o.v82 || !unavailable) return;
+    this.microphoneUnavailable = true;
+    if (this.state === 'listening' && !this.guard) {
+      this.clearTimer();
+      this.noAnswer();
+    }
+  }
+
+  noteRejectedFeedback(detail: string): void {
+    if (!this.done) this.ev('answer-ignored', detail);
   }
 
   /** V7.2: a burst was acquired while listening but could not be decoded (likely the answer). */
@@ -443,7 +520,7 @@ export class RepairSender {
     this.undecoded++;
     this.heardThisPass = true;
     this.ev('answer-detected-undecoded', stage);
-    if (!this.adaptive || this.guard) return;
+    if (this.o.v82 || !this.adaptive || this.guard) return;
     // Ask again now instead of waiting for the window to expire. Allow the rest of a
     // possible second copy to arrive first (one reply air time).
     const my = this.epoch;
@@ -461,7 +538,11 @@ export class RepairSender {
    * second copy).
    */
   handle(m: RepairMessage, seq?: number): void {
-    if (this.done) return;
+    if (!this.started || this.done) return;
+    if (this.o.v82 && (m.nonce !== this.scope?.nonce || (m.pass & 0xff) !== (this.pass & 0xff) || this.state !== 'listening')) {
+      this.ev('answer-ignored', `${m.type} for pass ${m.pass} while ${this.state} (pass ${this.pass})`);
+      return;
+    }
     // V8.1: DONE is absorbing — whatever the pass (a late answer) or our state.
     if (this.v81 && m.type === 'done') {
       this.answersHeard++;
@@ -479,8 +560,14 @@ export class RepairSender {
     this.answersHeard++;
     this.heardThisPass = true;
     if (m.type === 'done') return this.confirm(m.pass);
+    if (this.o.v82 && ((!m.noMeta && !m.needs.length) || new Set(m.needs.map((n) => n.g)).size !== m.needs.length ||
+      m.needs.some((n) => n.g >= (this.o.plan.layout?.G ?? 0) || n.need < 1))) {
+      this.ev('answer-ignored', 'invalid reconstruction deficit');
+      return;
+    }
     const total = m.needs.reduce((a, n) => a + n.need, 0);
     this.ev('answer-decoded', `NEED ${total}${m.noMeta ? ' + file description' : ''}${seq !== undefined ? ` (copy ${seq % 2 ? 2 : 1})` : ''}`);
+    if (this.o.v82 && this.guard && seq !== undefined && seq % 2 === 0) return;
     if (this.adaptive && seq !== undefined && seq % 2 === 0 && !this.guard) {
       // First copy: the second follows immediately; do not transmit over it.
       const my = this.epoch;
@@ -488,7 +575,7 @@ export class RepairSender {
       this.ev('waiting-second-copy');
       this.guard = {
         m,
-        timer: this.o.io.setTimer(q6ControlAirtimeMs(5 + 2 * m.needs.length) + 150, () => {
+        timer: this.o.io.setTimer(q6ControlAirtimeMs(5 + 2 * m.needs.length + (this.scope ? REPAIR_NONCE_BYTES : 0) + (this.o.v82 && this.o.authenticated ? 16 : 0)) + 150, () => {
           if (my !== this.epoch || !this.guard) return;
           const g = this.guard.m;
           this.guard = null;
@@ -508,11 +595,13 @@ export class RepairSender {
   private confirm(pass: number): void {
     const wasSending = this.state === 'sending';
     this.ev('answer-decoded', `DONE${(pass & 0xff) !== (this.pass & 0xff) ? ` (for pass ${pass}, current ${this.pass})` : ''}`);
-    if (this.pass === 1 && this.firstPassLoss === null) this.firstPassLoss = 0;
+    if (!this.o.v82 && this.pass === 1 && this.firstPassLoss === null) this.firstPassLoss = 0;
     this.clearGuard();
     this.clearTimer();
     this.epoch++;
     this.atCheckpoint = false;
+    this.finishWaiting();
+    this.terminalAt = this.o.io.now();
     this.state = 'confirmed';
     this.confirmedMs = this.o.io.now() - this.t0;
     this.status = `Delivered — the receiver verified the SHA-256 (${(this.confirmedMs / 1000).toFixed(2)} s)`;
@@ -537,7 +626,7 @@ export class RepairSender {
     if (!l) return this.fail('The receiver asked for recovery data, but this transfer has no recovery layout');
     if (this.repairPasses >= (this.o.maxRepairPasses ?? 4)) return this.fail(`Still incomplete after ${this.repairPasses} recovery rounds`);
     // Requested groups (or, without a list, every group: the receiver knows nothing yet).
-    const list = m.needs.length ? m.needs.filter((n) => n.g < l.G && n.need > 0) : Array.from({ length: l.G }, (_, g) => ({ g, need: Math.max(1, plan.firstPassRepairs(g)) }));
+    const list = (m.needs.length || this.o.v82) ? m.needs.filter((n) => n.g < l.G && n.need > 0) : Array.from({ length: l.G }, (_, g) => ({ g, need: Math.max(1, plan.firstPassRepairs(g)) }));
     const needTotal = list.reduce((a, n) => a + n.need, 0);
     const ladder = plan.repairLadder;
     // V8.1: the round answering a NEED at the checkpoint replaces V8's proactive recovery
@@ -546,7 +635,7 @@ export class RepairSender {
     const cpRound = this.atCheckpoint && this.repairPasses === 0 && this.blindPasses === 0;
     let level = 0;
     let pHat = 0.2;
-    if (this.adaptive) {
+    if (this.adaptive && list.length > 0) {
       // Loss of the pass just answered.
       // Smoothed estimate (lost + ½) / (sent + 1): a handful of packets is weak evidence.
       let lost: number, sent: number;
@@ -569,7 +658,7 @@ export class RepairSender {
       // where DQPSK r¾ loses 55–90 % of its bursts, DQPSK r½ loses ≈ 10–55 % at half the air
       // time of DBPSK r½; jumping straight to DBPSK after a near-total r¾ loss cost ≈ 10 s
       // more repair air time at 1 KiB in reverberation). A failed round climbs again.
-      const step = loss > 0.15 && !cpRound ? 1 : 0;
+      const step = loss > 0.15 && (!cpRound || this.o.v82) ? 1 : 0;
       level = Math.min(ladder.length - 1, base + step);
       // A repair round that made no progress at all: never repeat the same mode.
       if (this.level >= 0 && this.lastNeed !== null && needTotal >= this.lastNeed) level = Math.min(ladder.length - 1, Math.max(level, this.level + 1));
@@ -609,7 +698,7 @@ export class RepairSender {
     this.extraRepairs += total;
     this.pass++;
     this.ev('repair-scheduled', `${total} new repair packet(s) for ${list.length} group(s) in ${mode.label}${this.lastLoss !== null ? `, measured loss ${Math.round(this.lastLoss * 100)} %` : ''}`);
-    const bursts = plan.repairPass(needs, { meta: m.noMeta, robust: modeId === undefined && robust, modeId, trailer: { pass: this.pass, listenMs: this.listenMs } });
+    const bursts = plan.repairPass(needs, { meta: m.noMeta, repeatMeta: !this.o.v82 || m.noMeta, robust: modeId === undefined && robust, modeId, trailer: this.trailer });
     void this.send(bursts, `Repair request decoded — sending missing data: ${total} recovery packet(s)${m.noMeta ? ' and the file description' : ''} (round ${this.repairPasses}, ${mode.label})`, `repair round ${this.repairPasses}: ${bursts.length} bursts`, true);
   }
 
@@ -618,7 +707,10 @@ export class RepairSender {
     this.epoch++;
     this.clearTimer();
     this.clearGuard();
+    this.finishWaiting();
+    this.terminalAt = this.o.io.now();
     this.state = 'cancelled';
+    this.o.io.abort?.();
     this.status = 'Cancelled';
     this.ev('cancelled');
     this.o.onUpdate?.();
@@ -628,6 +720,8 @@ export class RepairSender {
     this.epoch++;
     this.clearTimer();
     this.clearGuard();
+    this.finishWaiting();
+    this.terminalAt = this.o.io.now();
     this.state = 'failed';
     this.status = why;
     this.ev('failed', why);
@@ -673,7 +767,10 @@ export class RepairSender {
       lastLoss: this.lastLoss,
       firstPassLoss: this.firstPassLoss,
       listenMs: this.listenMs,
-      timing: { firstPassMs: this.firstPassMs, confirmedMs: this.confirmedMs, airMs: this.airMs, repairAirMs: this.repairAirMs },
+      timing: { firstPassMs: this.firstPassMs, confirmedMs: this.confirmedMs, airMs: this.airMs, repairAirMs: this.repairAirMs,
+        controlMs: this.controlMs, preparationMs: this.firstAudioAt === null ? null : this.firstAudioAt - this.t0,
+        waitingMs: this.waitingMs + (this.listeningAt === null ? 0 : this.o.io.now() - this.listeningAt),
+        sessionMs: this.terminalAt === null ? null : this.terminalAt - this.t0 },
       events: this.events.slice(),
     };
   }

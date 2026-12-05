@@ -14,7 +14,7 @@ import { ReceiverEngine, type LogEntry } from '../transfer/engine';
 import { TransmissionPlan } from '../transfer/sender';
 import { toHex } from '../utils/bytes';
 import { compressionAvailable } from '../utils/compression';
-import { RepairRequester } from '../v71/repairRequester';
+import { RepairRequester, type RepairRequesterOptions } from '../v71/repairRequester';
 import { isFeedbackPayload } from '../v71/repairMessages';
 import type { FromWorker, LinkCommand, SessionInit, SpectrumRequest, ToneReport, ToWorker } from './messages';
 
@@ -39,21 +39,26 @@ let requester: RepairRequester | null = null;
 let controlKeys: Record<string, Uint8Array> = {};
 /** V8.1: this worker serves a direct quiet sender's microphone (no file data accepted). */
 let senderMic = false;
-const txPending = new Map<number, () => void>();
+const txPending = new Map<number, (msg: Extract<ToWorker, { type: 'tx-done' }>) => void>();
 
 /** Session I/O backed by the main thread's speaker and this worker's timers. */
-const io: SessionIO = {
+const replyIO: RepairRequesterOptions['io'] = {
   now: () => performance.now(),
   setTimer: (ms, cb) => setTimeout(cb, ms) as unknown as number,
   clearTimer: (id) => clearTimeout(id),
-  transmit: (samples) =>
-    new Promise<void>((resolve) => {
+  transmit: (samples, finishBy) =>
+    new Promise((resolve, reject) => {
       const id = ++txSeq;
-      txPending.set(id, resolve);
+      txPending.set(id, (msg) => {
+        if (msg.error && finishBy !== undefined) reject(new Error(msg.error));
+        else resolve(msg.playback && { start: msg.playback.start - performance.timeOrigin, end: msg.playback.end - performance.timeOrigin });
+      });
       const copy = samples.slice();
-      post({ type: 'transmit', id, samples: copy }, [copy.buffer]);
+      post({ type: 'transmit', id, samples: copy, finishBy: Number.isFinite(finishBy) ? performance.timeOrigin + finishBy! : undefined }, [copy.buffer]);
     }),
 };
+
+const io: SessionIO = { ...replyIO, transmit: async (samples) => { await replyIO.transmit(samples); } };
 
 async function startSession(init: SessionInit): Promise<void> {
   const caps = localCapabilities(engineRate, init.maxFileSize, compressionAvailable());
@@ -248,7 +253,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
           } else if (e.kind === 'receiver') {
             rxSession?.handleReceiverEvent(e.event);
           }
-          if (e.kind === 'trailer') requester?.trailer(e.transferId, e.listening, e.pass);
+          if (e.kind === 'trailer') requester?.trailer(e.transferId, e.listening, e.pass, e.listenMs, e.scope);
           else if (e.kind === 'q6activity') requester?.activity();
           else if (e.kind === 'q6undecoded') post({ type: 'q6undecoded', stage: e.stage, t: e.t });
           if (e.kind === 'log') {
@@ -269,6 +274,8 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
                 payloadSize: meta.fileSize,
                 compression: meta.compression,
                 firstTime: snap?.firstTime ?? 0,
+                receptionMs: e.event.receptionMs,
+                verificationAt: performance.timeOrigin + performance.now(),
                 lastTime: snap?.lastTime ?? 0,
                 packetCount: meta.packetCount,
                 profileId: meta.profileId,
@@ -280,7 +287,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
       );
       engineRate = msg.sampleRate;
       requester?.dispose();
-      requester = msg.repairAnswers ? new RepairRequester({ io, receiver: engine.receiver, amplitude: msg.repairAnswers.amplitude, turnaroundMs: msg.repairAnswers.turnaroundMs, controlKeys: () => controlKeys }) : null;
+      requester = msg.repairAnswers ? new RepairRequester({ io: replyIO, receiver: engine.receiver, amplitude: msg.repairAnswers.amplitude, turnaroundMs: msg.repairAnswers.turnaroundMs, controlKeys: () => controlKeys, requireSecureVerification: true }) : null;
       spectrumReq = msg.spectrum ?? null;
       specRing = spectrumReq ? new Float32Array(1 << 15) : null;
       specPos = specFilled = specTick = 0;
@@ -316,10 +323,13 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
     case 'link-cmd':
       if (link) runLinkCommand(link, msg.command);
       break;
+    case 'secure-verified':
+      requester?.markSecureVerified(msg.transferId, msg.envelopeHash);
+      break;
     case 'tx-done': {
       const done = txPending.get(msg.id);
       txPending.delete(msg.id);
-      done?.();
+      done?.(msg);
       break;
     }
     case 'flush':

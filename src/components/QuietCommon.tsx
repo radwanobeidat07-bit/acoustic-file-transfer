@@ -138,9 +138,10 @@ function Quiet6Settings({ settings, onSettings }: { settings: AppSettings; onSet
           </select>
         </label>
         <label>
-          Transfer coordination (V8.1)
-          <select value={settings.v7.coordination} disabled={v6.modem !== 'v6'} onChange={(ev) => onSettings({ ...settings, v7: { ...settings.v7, coordination: ev.target.value as 'v81' | 'v8' } })}>
-            <option value="v81">V8.1: Speed data r⅔, checkpoint before long recovery packets, confirmation always final (default)</option>
+          Transfer coordination
+          <select value={settings.v7.coordination} disabled={v6.modem !== 'v6'} onChange={(ev) => onSettings({ ...settings, v7: { ...settings.v7, coordination: ev.target.value as 'v82' | 'v81' | 'v8' } })}>
+            <option value="v82">V8.2 (default): bounded status checks, repair on request</option>
+            <option value="v81">V8.1: Speed data r⅔, checkpoint before long recovery packets, confirmation always final</option>
             <option value="v8">V8: Speed data r¾, V7.2 sender (for comparison)</option>
           </select>
         </label>

@@ -207,7 +207,7 @@ export type EngineEvent =
   /** An OFDM burst was demodulated (whatever its frames' fate) — link measurement. */
   | { kind: 'burst'; info: OfdmBurstInfo; header: BurstHeader; framesOk: number; framesBad: number; transferIds: number[] }
   /** V7.1: a TRAILER ended a pass of a V6 transfer (the sender may now listen for a repair request). */
-  | { kind: 'trailer'; transferId: number; listening: boolean; pass: number; listenMs: number; t: number }
+  | { kind: 'trailer'; transferId: number; listening: boolean; pass: number; listenMs: number; scope?: import('../modem/quiet6/frames').Q6FeedbackScope; t: number }
   /** V7.1: any V6 burst finished (decoded or not) — lets a repair requester see that the channel is busy. */
   | { kind: 'q6activity'; t: number }
   /** V7.2: a V6 burst was acquired but not decoded (header CRC-8 or frame CRC-32 failed): lets a repair sender tell "an answer arrived but was unreadable" from silence. */
@@ -603,7 +603,7 @@ export class ReceiverEngine {
       this.journal({ ...entry, frame: frameName, outcome: 'control' });
       this.log('info', `V6 TRAILER (pass ${f.pass}${f.listening ? `, sender listening ${(f.listenMs / 1000).toFixed(1)} s` : ''}) — ${quality}`, t1);
       if (f.G) this.receiver.noteLayout(tid >>> 0, f.G);
-      this.onEvent({ kind: 'trailer', transferId: tid >>> 0, listening: f.listening, pass: f.pass, listenMs: f.listenMs, t: t1 });
+      this.onEvent({ kind: 'trailer', transferId: tid >>> 0, listening: f.listening, pass: f.pass, listenMs: f.listenMs, scope: f.scope, t: t1 });
       return;
     }
     if (this.options.acceptData === false || (this.transferFilter && !this.transferFilter(tid >>> 0))) {

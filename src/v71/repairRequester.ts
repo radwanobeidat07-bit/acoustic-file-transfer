@@ -1,3 +1,5 @@
+import { type Q6FeedbackScope } from '../modem/quiet6/frames';
+import { bytesEqual, toHex } from '../utils/bytes';
 /**
  * V7.1 receiver side of the hybrid recovery (runs in the decoder worker).
  *
@@ -20,14 +22,14 @@
  * reply that was decided but never played can be told from one that was played.
  */
 import { authenticateRepair } from '../security/controlAuth';
-import { senderIdFromMetaName } from '../security/names';
-import { renderQ6Control } from '../modem/quiet6/control';
+import { SEALED_MIME, senderIdFromMetaName } from '../security/names';
+import { q6ControlAirtimeMs, renderQ6Control } from '../modem/quiet6/control';
 import type { SessionIO } from '../protocol/session/air';
 import type { TransferReceiver } from '../transfer/receiver';
-import { encodeRepairMessage, type RepairMessage } from './repairMessages';
+import { encodeRepairMessage, MAX_SCOPED_NEED_GROUPS, type RepairMessage } from './repairMessages';
 
 export interface RepairRequesterOptions {
-  io: SessionIO;
+  io: Omit<SessionIO, 'transmit'> & { transmit(samples: Float32Array, finishBy?: number): Promise<void | { start: number; end: number }> };
   receiver: TransferReceiver;
   amplitude: number;
   /** Wait after the TRAILER before replying (the sender's speaker and our input settle). */
@@ -40,6 +42,7 @@ export interface RepairRequesterOptions {
    */
   controlKeys?: () => Record<string, Uint8Array>;
   onUpdate?(): void;
+  requireSecureVerification?: boolean;
 }
 
 export interface RepairRequestLog {
@@ -55,8 +58,10 @@ export interface RepairRequestLog {
   playStartT?: number | null;
   playEndT?: number | null;
   airMs?: number;
+  plannedAirMs?: number;
   /** V8: the reply carried an authentication tag (encrypted transfer from a paired device). */
   authenticated?: boolean;
+  error?: string;
 }
 
 /** V7.2: TRAILERs heard (to tell "no TRAILER heard" from "reply not heard by the sender"). */
@@ -71,7 +76,10 @@ export class RepairRequester {
   /** CONTROL sequence numbers: even for a first copy, odd for the second (V7.2). */
   private seq = 2;
   private busy = false;
-  private pending: { transferId: number; pass: number } | null = null;
+  private pending: { transferId: number; pass: number; deadline: number; scope?: Q6FeedbackScope; channelGeneration: number } | null = null;
+  private generation = 0;
+  private channelGeneration = 0;
+  private readonly secureVerified = new Map<number, string>();
   private timer: number | null = null;
   private lastActivity = 0;
   /** Replies sent (diagnostics). */
@@ -83,16 +91,23 @@ export class RepairRequester {
   /** A V6 burst was acquired (any outcome): the channel is in use. */
   activity(): void {
     this.lastActivity = this.o.io.now();
+    this.channelGeneration++;
   }
 
   /** A TRAILER of a V6 transfer was decoded. */
-  trailer(transferId: number, listening: boolean, pass: number): void {
+  trailer(transferId: number, listening: boolean, pass: number, listenMs?: number, scope?: Q6FeedbackScope): void {
     this.trailers.push({ t: this.o.io.now(), transferId, pass, listening });
     if (this.trailers.length > 32) this.trailers.shift();
     this.o.onUpdate?.();
     if (!listening) return;
-    this.pending = { transferId, pass };
+    this.generation++;
+    this.pending = { transferId, pass, scope, channelGeneration: this.channelGeneration, deadline: this.o.io.now() + (listenMs ?? Infinity) };
     this.schedule(this.o.turnaroundMs ?? 250);
+  }
+
+  markSecureVerified(transferId: number, envelopeHash: string): void {
+    this.secureVerified.set(transferId, envelopeHash);
+    if (this.secureVerified.size > 64) this.secureVerified.delete(this.secureVerified.keys().next().value!);
   }
 
   private schedule(ms: number): void {
@@ -106,26 +121,41 @@ export class RepairRequester {
   private async reply(): Promise<void> {
     const p = this.pending;
     if (!p) return;
+    if (this.o.io.now() >= p.deadline) { this.pending = null; return; }
     // Another burst started after the TRAILER (e.g. a repeated pass): answer the latest one later.
     if (this.busy) return this.schedule(200);
     this.pending = null;
+    const generation = this.generation;
     await this.o.receiver.idle();
+    if (generation !== this.generation || this.busy || (p.scope && p.channelGeneration !== this.channelGeneration)) return;
     const info = this.o.receiver.transferInfo(p.transferId);
+    if (p.scope && info?.meta && !bytesEqual(p.scope.fileTag, info.meta.sha256.subarray(0, p.scope.fileTag.length))) return;
     let msg: RepairMessage;
     let needed = 0;
-    if (info?.status === 'verified') msg = { type: 'done', pass: p.pass };
+    if (info?.status === 'verified') {
+      if (info.meta?.mime === SEALED_MIME && this.o.requireSecureVerification &&
+          this.secureVerified.get(p.transferId) !== toHex(info.meta.sha256)) return;
+      msg = { type: 'done', pass: p.pass };
+    }
     else {
       const needs = this.o.receiver.groupNeeds(p.transferId);
       const noMeta = !info?.meta;
-      const list = (needs ?? []).map((need, g) => ({ g, need }));
+      const deficits = (needs ?? []).map((need, g) => ({ g, need })).filter((n) => n.need > 0);
+      const list = p.scope ? deficits.slice(0, MAX_SCOPED_NEED_GROUPS) : deficits;
       needed = list.reduce((a, n) => a + n.need, 0);
-      // Held everything yet not verified (verification failed and cleared packets is
-      // reported as large needs by groupNeeds): ask for one packet per group as a nudge.
-      if (!noMeta && needs && needed === 0) list.forEach((n) => (n.need = 1));
+      if (!noMeta && needed === 0) return;
       msg = { type: 'need', pass: p.pass, noMeta, needs: list };
     }
-    this.busy = true;
+    if (p.scope) msg.nonce = p.scope.nonce;
     const copies = msg.type === 'done' ? 2 : Math.max(1, Math.min(3, this.o.needCopies ?? 2));
+    const sid = senderIdFromMetaName(info?.meta?.name);
+    const key = sid ? this.o.controlKeys?.()[sid] : undefined;
+    if (info?.meta?.mime === SEALED_MIME && this.o.requireSecureVerification && !key) return;
+    let payload = encodeRepairMessage(msg);
+    if (key && info?.meta) payload = authenticateRepair(payload, key, p.transferId, info.meta.sha256);
+    // Allow output startup and sender-side capture/decoding before its timer expires.
+    if (this.o.io.now() + copies * q6ControlAirtimeMs(payload.length) + 450 > p.deadline) return;
+    this.busy = true;
     const entry: RepairRequestLog = {
       t: this.o.io.now(), transferId: p.transferId, pass: p.pass, message: msg.type, needed, noMeta: msg.type === 'need' && msg.noMeta,
       groups: msg.type === 'need' ? msg.needs.filter((n) => n.need > 0).length : 0, copies, playStartT: null, playEndT: null,
@@ -138,23 +168,21 @@ export class RepairRequester {
       // first copy has an even sequence number, the second an odd one.
       if (this.seq % 2) this.seq++;
       const parts: Float32Array[] = [];
-      let payload = encodeRepairMessage(msg);
-      const sid = senderIdFromMetaName(info?.meta?.name);
-      const key = sid ? this.o.controlKeys?.()[sid] : undefined;
-      if (key && info?.meta) {
-        payload = authenticateRepair(payload, key, p.transferId, info.meta.sha256);
-        entry.authenticated = true;
-      }
+      entry.authenticated = !!key;
       for (let k = 0; k < copies; k++) parts.push(renderQ6Control(p.transferId, this.seq++, payload, this.o.amplitude));
       if (this.seq % 2) this.seq++;
       const all = new Float32Array(parts.reduce((a, x) => a + x.length, 0));
       let off = 0;
       for (const x of parts) { all.set(x, off); off += x.length; }
-      entry.airMs = Math.round((all.length / 48000) * 1000);
-      entry.playStartT = this.o.io.now();
-      this.o.onUpdate?.();
-      await this.o.io.transmit(all);
-      entry.playEndT = this.o.io.now();
+      entry.plannedAirMs = Math.round((all.length / 48000) * 1000);
+      const played = await this.o.io.transmit(all, p.deadline - 450);
+      if (played) {
+        entry.playStartT = played.start;
+        entry.playEndT = played.end;
+        entry.airMs = played.end - played.start;
+      }
+    } catch (e) {
+      entry.error = (e as Error).message;
     } finally {
       this.busy = false;
       this.o.onUpdate?.();
@@ -167,6 +195,7 @@ export class RepairRequester {
   }
 
   dispose(): void {
+    this.generation++;
     if (this.timer !== null) this.o.io.clearTimer(this.timer);
     this.timer = null;
     this.pending = null;

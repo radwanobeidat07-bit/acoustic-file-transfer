@@ -33,7 +33,7 @@
 import { getQ6Profile, type Q6Profile } from '../modem/quiet6/params';
 import type { Q6Protection } from '../modem/quiet6/plan';
 import { SINGLE_BURST_BYTES, type Preference } from '../v7/strategy';
-import { automaticShouldStartRobust, type ChannelObservation } from './channelMemory';
+import { automaticShouldStartRobust, OBSERVATION_MAX_AGE_MS, type ChannelObservation } from './channelMemory';
 
 export interface V71Decision {
   profile: Q6Profile;
@@ -44,6 +44,7 @@ export interface V71Decision {
   /** The sender listens for repair requests after each pass (multi-packet files only). */
   feedback: boolean;
   reason: string;
+  packetSizeForPayload?: (payloadBytes: number) => number;
 }
 
 export interface V71Input {
@@ -59,7 +60,7 @@ export interface V71Input {
   /** V7.2: recent first-pass loss on this channel (channelMemory), for Automatic. */
   observation?: ChannelObservation | null;
   /** V8.1 (default): Speed's multi-packet files use DQPSK r⅔ ('q6-speed'); 'v8' = DQPSK r¾ ('q6-fast'). */
-  generation?: 'v81' | 'v8';
+  generation?: 'v82' | 'v81' | 'v8';
 }
 
 const AUTO = getQ6Profile('q6-auto')!;
@@ -81,7 +82,10 @@ export function chooseV71(i: V71Input): V71Decision {
   // file into several packets, slower and (measured) no more reliable than that burst.
   // V7.2: Automatic adapts its starting configuration to evidence from the last transfer.
   const adapt = !manual && !oneBurst && i.preference === 'auto' && automaticShouldStartRobust(i.observation ?? null);
-  const speed = (i.generation ?? 'v81') === 'v8' ? FAST : SPEED81;
+  const last = i.observation;
+  const recentSpeedLoss = i.generation === 'v82' && last?.modeId === SPEED81.mode.id &&
+    last.loss > 0.15 && performance.now() - last.t <= OBSERVATION_MAX_AGE_MS;
+  const speed = i.generation === 'v8' ? FAST : recentSpeedLoss ? AUTO : SPEED81;
   const profile = manual ?? (oneBurst ? AUTO : i.preference === 'reliability' || adapt ? ROBUST : i.preference === 'speed' ? speed : AUTO);
   const why = adapt
     ? `Automatic: V6 Robust (DBPSK r½) — the last transfer lost ${Math.round((i.observation?.loss ?? 0) * 100)} % of its first pass on this channel`
@@ -90,13 +94,19 @@ export function chooseV71(i: V71Input): V71Decision {
     : i.preference === 'reliability'
       ? oneBurst ? 'Reliability: one-burst file (DBPSK r½), sent twice' : 'Reliability: V6 Robust (DBPSK r½)'
       : i.preference === 'speed'
-        ? oneBurst ? 'Speed: one-burst file — the proven V6 fast path' : `Speed: faster data coding (${speed === FAST ? 'r¾' : 'r⅔'}), light recovery`
+        ? recentSpeedLoss && !oneBurst ? 'Speed: rate 1/2 after measured loss in rate 2/3' : oneBurst ? 'Speed: one-burst file — the proven V6 fast path' : `Speed: faster data coding (${speed === FAST ? 'r¾' : 'r⅔'}), light recovery`
         : 'Automatic: V6 default configuration';
   if (!i.protection) return { profile, protection: null, repeatSingle: 1, feedback: false, reason: `${why}; recovery layer off (V7 behaviour)` };
   const protection = V71_PROTECTION[i.preference];
+  // Small multi-packet payloads use the 192-byte candidate. Keep the existing FILE
+  // cutoff and large-file setting, for which the screening did not favor 192 bytes.
+  const packetSizeForPayload = i.generation === 'v82' && !manual && profile === SPEED81
+    ? (bytes: number) => bytes > SPEED81.packetSize && bytes <= 1200 ? 192 : SPEED81.packetSize
+    : undefined;
   return {
     profile,
     protection,
+    packetSizeForPayload,
     repeatSingle: i.preference === 'reliability' ? 2 : 1,
     feedback: i.senderFeedback,
     reason: `${why}; files of several packets: recovery packets ≈ ${Math.round(protection.ratio * 100)} % (at least ${protection.min})${i.senderFeedback ? ', then repair on request' : ', one-way'}`,

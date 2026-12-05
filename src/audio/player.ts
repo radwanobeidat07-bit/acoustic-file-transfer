@@ -24,7 +24,19 @@ export interface PlaybackProgress {
   clipped: number | null;
 }
 
+export interface StreamPlayback {
+  startedAt: number | null;
+  airMs: number;
+  controlMs: number;
+}
+
+/** Rendered audio-graph duration, clipped at the graph clock. Units must be serial. */
+function renderedMs(start: number, end: number, clock: number): number {
+  return 1000 * Math.max(0, Math.min(end, clock) - start);
+}
+
 interface Scheduled {
+  control?: boolean;
   start: number;
   end: number;
   index: number;
@@ -52,6 +64,8 @@ function contextFor(tx: Transmitter): AudioContext {
  * AudioBufferSourceNode start times, keeping only a few seconds of audio in memory.
  */
 export class AcousticPlayer {
+  private streamGain: GainNode | null = null;
+  private finishStream: ((completed: boolean) => void) | null = null;
   private ctx: AudioContext | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private scheduled: Scheduled[] = [];
@@ -86,6 +100,7 @@ export class AcousticPlayer {
     const ctx = contextFor(tx);
     this.ctx = ctx;
     await ctx.resume();
+    if (this.ctx !== ctx) return;
     const sr = ctx.sampleRate;
     if (!tx.fixedRate) tx = createTransmitter(profile, sr, opts.amplitude);
     const resampler = tx.sampleRate !== sr ? new Resampler(tx.sampleRate, sr) : null;
@@ -96,7 +111,12 @@ export class AcousticPlayer {
     let exhausted = false;
     let peak = 0;
     let rms = 0;
-    this.wakeLock = await acquireWakeLock();
+    const wakeLock = await acquireWakeLock();
+    if (this.ctx !== ctx) {
+      void wakeLock?.release();
+      return;
+    }
+    this.wakeLock = wakeLock;
 
     const tick = () => {
       const now = ctx.currentTime;
@@ -163,10 +183,13 @@ export class AcousticPlayer {
     prepare: (sampleRate: number) => { units: Iterator<{ samples: Float32Array; index: number }>; duration: number; total: number };
     onProgress: (p: PlaybackProgress) => void;
     onEnded: (completed: boolean) => void;
+    onPlayback?: (result: StreamPlayback) => void;
+    isControl?: (index: number) => boolean;
     /** V7.1: keep the AudioContext of a previous playStream (repair passes after the user's click). */
     keepContext?: boolean;
   }): Promise<void> {
     let ctx: AudioContext;
+    if (this.finishStream) this.stop();
     if (opts.keepContext && this.ctx && this.ctx.state !== 'closed') {
       this.stopTimer();
       for (const s of this.scheduled) { try { s.source.stop(); } catch { /* already stopped */ } }
@@ -178,22 +201,56 @@ export class AcousticPlayer {
       ctx = createAudioContext({ latencyHint: 'playback' });
       this.ctx = ctx;
     }
-    await ctx.resume();
+    let airMs = 0, controlMs = 0;
+    let startedAt: number | null = null;
+    const tally = (s: Scheduled, now: number) => {
+      const ms = renderedMs(s.start, s.end, now);
+      airMs += ms;
+      if (s.control) controlMs += ms;
+    };
+    const finish = (completed: boolean) => {
+      if (this.finishStream !== finish) return;
+      this.finishStream = null;
+      const now = ctx.currentTime;
+      for (const s of this.scheduled) tally(s, now);
+      opts.onPlayback?.({ airMs, controlMs, startedAt: airMs > 0 ? startedAt : null });
+      opts.onEnded(completed);
+    };
+    this.finishStream = finish;
+    try {
+      await ctx.resume();
+    } catch (e) {
+      if (this.finishStream !== finish) return;
+      this.finishStream = null;
+      this.stop();
+      throw e;
+    }
+    if (this.finishStream !== finish) return;
     const sr = ctx.sampleRate;
     let prepared;
     try {
       prepared = opts.prepare(sr);
     } catch (e) {
+      this.finishStream = null;
       this.stop();
       throw e;
     }
+    this.streamGain?.disconnect();
+    const gain = ctx.createGain();
+    gain.connect(ctx.destination);
+    this.streamGain = gain;
     const { units, duration, total } = prepared;
     const t0 = ctx.currentTime + 0.15;
     this.slips = 0;
     let next = t0;
     let exhausted = false;
     let peak = 0, rms = 0;
-    this.wakeLock = await acquireWakeLock();
+    const wakeLock = await acquireWakeLock();
+    if (this.finishStream !== finish) {
+      void wakeLock?.release();
+      return;
+    }
+    this.wakeLock = wakeLock;
     const tick = () => {
       const now = ctx.currentTime;
       while (!exhausted && next - now < LOOKAHEAD) {
@@ -208,25 +265,31 @@ export class AcousticPlayer {
         buf.getChannelData(0).set(samples);
         const src = ctx.createBufferSource();
         src.buffer = buf;
-        src.connect(ctx.destination);
+        src.connect(gain);
         // V7.1: a unit scheduled in the past would start "now" and overlap the next unit
         // (scheduled from the original timeline): shift the timeline instead.
         const at = Math.max(next, ctx.currentTime + 0.01);
         if (at > next + 1e-6) this.slips++;
+        if (startedAt === null) {
+          const stamp = ctx.getOutputTimestamp?.();
+          startedAt = stamp?.performanceTime && stamp.contextTime !== undefined
+            ? Math.max(performance.now(), stamp.performanceTime + 1000 * (at - stamp.contextTime))
+            : performance.now() + 1000 * Math.max(0, at - ctx.currentTime);
+        }
         src.start(at);
         const end = at + samples.length / sr;
-        this.scheduled.push({ start: at, end, index: r.value.index, frame: null, source: src });
+        this.scheduled.push({ start: at, end, index: r.value.index, frame: null, source: src, control: opts.isControl?.(r.value.index) });
         next = end;
       }
-      this.scheduled = this.scheduled.filter((x) => x.end > now - 1);
+      while (this.scheduled.length && this.scheduled[0].end <= now) tally(this.scheduled.shift()!, now);
       const cur = this.scheduled.find((x) => x.start <= now && now < x.end);
       opts.onProgress({ index: cur ? cur.index : now < t0 ? -1 : total, total, frame: null, elapsed: Math.max(0, now - t0), duration, sampleRate: sr, signalRate: sr, peak, rms, clipped: null });
       if (exhausted && now >= next) {
         this.stopTimer();
-        opts.onEnded(true);
+        finish(true);
       }
     };
-    this.timer = setInterval(tick, 100);
+    this.timer = setInterval(tick, 50);
     tick();
   }
 
@@ -238,18 +301,29 @@ export class AcousticPlayer {
   }
 
   stop(): void {
+    this.finishStream?.(false);
     this.stopTimer();
+    const ctx = this.ctx;
+    const gain = this.streamGain;
+    this.ctx = null;
+    this.streamGain = null;
+    const now = ctx?.currentTime ?? 0;
+    const active = gain && ctx?.state === 'running' && this.scheduled.some((s) => s.start <= now && now < s.end);
+    if (active) {
+      gain.gain.setValueAtTime(gain.gain.value, now);
+      gain.gain.linearRampToValueAtTime(0, now + 0.008);
+    }
     for (const s of this.scheduled) {
       try {
-        s.source.stop();
+        s.source.stop(active && s.start <= now ? now + 0.008 : now);
       } catch {
         /* already stopped */
       }
     }
     this.scheduled = [];
-    if (this.ctx) {
-      void this.ctx.close();
-      this.ctx = null;
+    if (ctx) {
+      if (active) setTimeout(() => { void ctx.close(); }, 25);
+      else void ctx.close();
     }
     this.releaseSession?.();
     this.releaseSession = null;

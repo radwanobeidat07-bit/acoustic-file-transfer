@@ -400,3 +400,42 @@ describe('V8 encrypted transfer through the acoustic pipeline (simulated two-dev
     expect(p.sender.state).not.toBe('confirmed');
   }, 120000);
 });
+
+describe('V8.2 secure completion across the acoustic channel', () => {
+  for (const accept of [true, false]) {
+    it(`requires authenticated envelope opening before DONE (recipient accepts: ${accept})`, async () => {
+      const { a, b, ta, tb, controlKey } = await pairedDevices();
+      const bytes = randomData(800, 82);
+      const envelope = (await sealFile(a, tb, { bytes, name: 'v82.bin', mime: 'application/octet-stream' })).envelope;
+      let opened = false;
+      const pair = await repairPair({
+        bytes: envelope, name: sealedMetaName(a.id), mime: SEALED_MIME, v82: true,
+        profile: getQ6Profile('q6-speed')!,
+        protection: { ratio: 0.125, min: 1, groupMax: 32 },
+        controlKeys: { [a.id]: controlKey },
+        verifyControl: (payload, tid) => {
+          const v = verifyRepair(payload, controlKey, tid, pair.plan.info.sha256);
+          return v?.authenticated ? v.message : null;
+        },
+        verifySecure: async (received) => {
+          try {
+            const file = await openFile(b, accept ? [ta] : [], received, new ReplayGuard(new MemoryStore()), { maxSize: 1 << 20 });
+            expect(file.bytes).toEqual(bytes);
+            opened = true;
+            return true;
+          } catch (e) {
+            if (accept) throw e;
+            return false;
+          }
+        },
+      });
+      pair.sender.start();
+      await pair.sim.run(pair.finished, 80);
+      expect(pair.verifiedFile()).toEqual(envelope);
+      expect(opened).toBe(accept);
+      expect(pair.sender.state).toBe(accept ? 'confirmed' : 'unconfirmed');
+      expect(pair.requester!.log.some((q) => q.message === 'done' && q.authenticated)).toBe(accept);
+      if (accept) expect(pair.requester!.log[0].t).toBeGreaterThanOrEqual(pair.verifiedAt()!);
+    }, 60_000);
+  }
+});

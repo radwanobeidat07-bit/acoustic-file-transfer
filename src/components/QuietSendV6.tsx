@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AcousticPlayer, type PlaybackProgress } from '../audio/player';
+import { AcousticPlayer, type PlaybackProgress, type StreamPlayback } from '../audio/player';
 import { MicReceiver, type MicInfo } from '../audio/receiverSession';
 import { Q6_CONTROL_BAND } from '../modem/quiet6/control';
 import type { Q6Burst } from '../modem/quiet6/plan';
@@ -18,7 +18,7 @@ import { PreferenceSlider } from './PreferenceSlider';
 import { benchName, benchPayload } from '../utils/benchmark';
 import { formatBytes, formatDuration, parseRanges, toHex } from '../utils/bytes';
 import { AnalysisStats, QUIET_DESCRIPTION, QuietSafetyNote, SpectrumChart } from './QuietCommon';
-import { Notice, Progress, Stat } from './ui';
+import { Notice, Progress } from './ui';
 import { useSecurity } from '../security/useSecurity';
 import { sealFile, type SealResult } from '../security/envelope';
 import { SEALED_MIME, sealedMetaName } from '../security/names';
@@ -49,7 +49,7 @@ function senderState(status: string, repair: RepairSenderSnapshot | null, feedba
       case 'awaiting-confirmation':
         return { text: 'Awaiting confirmation', detail: 'playback finished; the receiver’s confirmation has not been heard yet', kind: 'busy' };
       case 'delivered':
-        return { text: 'Delivered successfully', detail: 'confirmed by the receiver', kind: 'ready' };
+        return { text: 'Delivered successfully', detail: 'quiet completion acknowledgement received', kind: 'ready' };
       case 'unconfirmed':
         return { text: 'Transmission finished — delivery unconfirmed', detail: 'no confirmation was heard; the receiving device shows whether it has the file', kind: 'idle' };
       case 'failed':
@@ -71,12 +71,14 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
   const [progress, setProgress] = useState<PlaybackProgress | null>(null);
   const [passes, setPasses] = useState(0);
   const [selection, setSelection] = useState('');
+  const [oneWayPlayback, setOneWayPlayback] = useState<StreamPlayback | null>(null);
   const [repair, setRepair] = useState<RepairSenderSnapshot | null>(null);
   const [micNote, setMicNote] = useState<string | null>(null);
   const [senderMic, setSenderMic] = useState<MicInfo | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const playerRef = useRef<AcousticPlayer | null>(null);
   const senderRef = useRef<RepairSender | null>(null);
+  const sentRef = useRef<{ plan: Q6Plan; originalBytes: number; preference: string; peerName?: string } | null>(null);
   const micRef = useRef<MicReceiver | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   // V8: optional encryption for a paired device ('' = not encrypted).
@@ -130,14 +132,14 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
         const content = peer
           ? { name: sealedMetaName(security.identity!.id), mime: SEALED_MIME, bytes: sealed!.envelope }
           : { name: file.name, mime: file.type, bytes: new Uint8Array(await file.arrayBuffer()) };
-        const p = await Q6Plan.create(content, { profile, maxFileSize: limit, compression: settings.compression, protection: decision.protection, repeatSingle: decision.repeatSingle });
+        const p = await Q6Plan.create(content, { profile, maxFileSize: limit, compression: settings.compression, protection: decision.protection, repeatSingle: decision.repeatSingle, packetSizeForPayload: decision.packetSizeForPayload });
         if (!cancelled) setPlan(p);
       } catch (e) {
         if (!cancelled) setError((e as Error).message);
       }
     })();
     return () => { cancelled = true; };
-  }, [file, profile?.key, limit, settings.compression, JSON.stringify(decision.protection), decision.repeatSingle, peer?.id, sealed, security.identity?.id]);
+  }, [file, profile?.key, limit, settings.compression, JSON.stringify(decision.protection), decision.repeatSingle, settings.v7.coordination, peer?.id, sealed, security.identity?.id]);
 
   const releaseMic = () => {
     micRef.current?.reset();
@@ -150,7 +152,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
   const estimate = useMemo(() => {
     if (!plan) return null;
     const seconds = plan.airtime(full);
-    return { seconds, bursts: full.length, payloadBps: (plan.info.originalSize * 8) / seconds };
+    return { seconds, bursts: full.length };
   }, [plan, full]);
   const analysis: WaveformAnalysis | null = useMemo(() => {
     if (!plan) return null;
@@ -163,6 +165,8 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     setFile(f);
     setStatus('idle');
     setProgress(null);
+    setRepair(null);
+    setOneWayPlayback(null);
   };
 
   const prepare = (bursts: Q6Burst[]) => (sr: number) => {
@@ -179,13 +183,16 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     if (downgrade()) return setError('Not sent: encryption is selected but the file is not encrypted yet. Wait for “Encrypted for …”, or choose “Not encrypted”.');
     setError(null);
     setRepair(null);
+    setOneWayPlayback(null);
+    setProgress(null);
     setStatus('playing');
     const bursts = plan.bursts(packets);
     try {
       await (playerRef.current ??= new AcousticPlayer()).playStream({
         prepare: prepare(bursts),
         onProgress: setProgress,
-        onEnded: () => { setStatus('finished'); setPasses((n) => n + 1); },
+        onPlayback: setOneWayPlayback,
+        onEnded: (completed) => { if (completed) { setStatus('finished'); setPasses((n) => n + 1); } },
       });
     } catch (e) {
       setStatus('idle');
@@ -197,38 +204,50 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
   const playWithRepair = () => {
     if (!plan) return;
     setError(null);
+    const pressedAt = performance.now();
     setMicNote(null);
-    setStatus('playing');
+    setSenderMic(null);
+    setOneWayPlayback(null);
+    setProgress(null);
     const player = (playerRef.current ??= new AcousticPlayer());
     const sealedPeer = peer && sealed?.to === peer.id && sealed.file === file ? peer : null;
     if (peer && !sealedPeer) return; // never transmit while the encryption target and the plan disagree
+    setStatus('playing');
     let first = true;
-    let endPlayback: (() => void) | null = null;
+    let terminalReported = false;
+    sentRef.current = { plan, originalBytes: file?.size ?? plan.info.originalSize, preference: settings.v3.preference, peerName: sealedPeer?.name };
     const sender = new RepairSender({
       plan,
+      pressedAt,
+      v82: settings.v7.coordination === 'v82',
+      authenticated: !!sealedPeer,
       v81: settings.v7.coordination !== 'v8',
       io: {
-        abort: () => {
-          // V8.1: delivery confirmed during playback: stop now (nothing more needs to be sent).
-          player.stop();
-          endPlayback?.();
-        },
+        abort: () => player.stop(),
         now: () => performance.now(),
         setTimer: (ms, cb) => window.setTimeout(cb, ms),
         clearTimer: (id) => window.clearTimeout(id),
         play: (bursts) =>
-          new Promise<void>((resolve, reject) => {
+          new Promise((resolve, reject) => {
             const keep = !first;
             first = false;
-            endPlayback = resolve;
-            player.playStream({ prepare: prepare(bursts), onProgress: setProgress, onEnded: () => resolve(), keepContext: keep }).catch(reject);
+            player.playStream({
+              prepare: prepare(bursts),
+              onProgress: setProgress,
+              onPlayback: resolve,
+              onEnded: () => {},
+              isControl: (index) => index < 0 ? bursts.every((b) => b.kind === 'trailer') : bursts[index]?.kind === 'trailer',
+              keepContext: keep,
+            }).catch(reject);
           }),
       },
       onUpdate: () => {
         const snap = sender.snapshot();
         setRepair(snap);
-        if (['confirmed', 'unconfirmed', 'failed', 'cancelled'].includes(snap.state)) {
+        if (!terminalReported && ['confirmed', 'unconfirmed', 'failed', 'cancelled'].includes(snap.state)) {
+          terminalReported = true;
           releaseMic();
+          player.stop();
           if (snap.firstPassLoss !== null) {
             const o = { t: performance.now(), modeId: plan.profile.mode.id, loss: snap.firstPassLoss };
             noteFirstPass(o);
@@ -247,18 +266,24 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
       onSnapshot: () => {},
       onLogs: () => {},
       onFile: () => {},
-      onError: (m) => setMicNote(`Microphone: ${m}`),
+      onError: (m) => { sender.noteMicrophone(m); setMicNote(`Microphone: ${m}`); },
+      onAudioState: (h) => sender.noteMicrophone(h.state),
       onQ6Control: (tid, payload, seq) => {
-        if (tid !== sender.transferId) return;
+        if (tid !== sender.transferId) { sender.noteRejectedFeedback('different transfer ID'); return; }
         if (sealedPeer) {
           // V8: encrypted transfer — only authenticated answers count (a plain "need … + description" excepted).
           const v = verifyRepair(payload, sealedPeer.controlKey, tid, plan.info.sha256);
-          if (acceptForSealed(v)) sender.handle(v!.message, seq);
-          else if (v) setMicNote(`Ignored an unauthenticated “${v.message.type}” answer (this transfer only accepts answers from ${sealedPeer.name}).`);
+          if (v && (settings.v7.coordination === 'v82' ? v.authenticated : acceptForSealed(v))) {
+            sender.handle(v.message, seq);
+            return;
+          }
+          sender.noteRejectedFeedback('secure feedback authentication rejected');
+          if (v && !v.authenticated) setMicNote(`Ignored an unauthenticated “${v.message.type}” answer (this transfer only accepts answers from ${sealedPeer.name}).`);
           return;
         }
         const m = decodeRepairMessage(payload);
         if (m) sender.handle(m, seq);
+        else sender.noteRejectedFeedback('unsupported feedback format');
       },
       onQ6Undecoded: (stage) => sender.noteUndecoded(stage),
       onQ6Sync: () => sender.noteActivity(),
@@ -266,8 +291,12 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     micRef.current = mic;
     mic
       .start({ profiles: [], maxFileSize: limit, detectionThreshold: settings.detectionThreshold, acceptData: false, quiet6: [Q6_CONTROL_BAND], q6Threshold: settings.v6.threshold })
-      .then((info) => setSenderMic(info))
-      .catch((e) => setMicNote(`The microphone is not available (${(e as Error).message}): repair requests cannot be heard, but the recovery packets still work one-way.`));
+      .then((info) => { if (micRef.current === mic) setSenderMic(info); })
+      .catch((e) => {
+        if (micRef.current !== mic) return;
+        sender.noteMicrophone(`unavailable: ${(e as Error).message}`, true);
+        setMicNote(`Microphone unavailable: ${(e as Error).message}. Delivery confirmation requires microphone audio.`);
+      });
     try {
       sender.start();
     } catch (e) {
@@ -299,6 +328,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   };
 
+  const sent = sentRef.current;
   const done = progress && status === 'playing' ? Math.min(1, progress.elapsed / Math.max(0.001, progress.duration)) : status === 'finished' ? 1 : 0;
   const e = profile ? bandEdges(profile.band) : null;
 
@@ -356,34 +386,25 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
         <button disabled={!plan || busy} onClick={doExport}>Export WAV</button>
       </div>
 
-      {estimate && (
-        <div className="stats">
-          <Stat label="Estimated duration">{formatDuration(estimate.seconds)}</Stat>
-          <Stat label="Bursts">{estimate.bursts}</Stat>
-          <Stat label="Payload rate (estimate)">{estimate.payloadBps.toFixed(0)} bit/s</Stat>
-          <Stat label="Modem">V6 (OFDM, {profile?.mode.label})</Stat>
-        </div>
-      )}
-      {(status === 'playing' || status === 'finished' || status === 'stopped') && progress && (
+      {estimate && <p className="small muted">Estimated one-way airtime {formatDuration(estimate.seconds)}</p>}
+      {(status === 'playing' || status === 'finished' || status === 'stopped') && repair?.state !== 'listening' && progress && (
         <>
-          <Progress value={done} label={status === 'playing' ? `Playing burst ${Math.max(0, progress.index) + 1} / ${progress.total} — ${formatDuration(progress.elapsed)} of ${formatDuration(progress.duration)}` : status === 'finished' ? 'Playback finished' : 'Stopped'} />
+          <Progress value={done} label={status === 'playing' ? `Playing burst ${Math.min(progress.total, Math.max(0, progress.index) + 1)} / ${progress.total} — ${formatDuration(progress.elapsed)} of ${formatDuration(progress.duration)}` : status === 'finished' ? 'Playback finished' : 'Stopped'} />
           <p className="small muted">Output {progress.sampleRate} Hz (synthesised directly at this rate) · measured peak {progress.peak.toFixed(3)} · RMS {progress.rms.toFixed(3)} (digital)</p>
         </>
       )}
       {(() => {
-        const st = senderState(status, repair, !!plan && !plan.single && !!plan.layout && decision.feedback);
-        return st ? <p className={`receiver-state ${st.kind}`} role="status">{st.text}{st.detail ? <span className="small muted"> — {st.detail}</span> : null}</p> : null;
+        const st = status === 'playing' && !progress && (!repair || repair.phase === 'transmitting')
+          ? { text: 'Preparing playback', detail: null, kind: 'busy' } : senderState(status, repair, !!plan && !plan.single && !!plan.layout && decision.feedback);
+        return st ? <p className={`receiver-state ${st.kind}`} role="status">{st.text}{repair?.phase === 'delivered' && <span className="small muted">{sent?.peerName ? ` | Verified by ${sent.peerName}` : ' | Unauthenticated acknowledgement'}</span>}{st.detail && repair?.phase !== 'delivered' ? <span className="small muted"> — {st.detail}</span> : null}</p> : null;
       })()}
-      {repair && (
-        <p className={repair.state === 'confirmed' ? 'ok small' : 'small'}>
-          {repair.status}
-          {repair.repairPasses ? ` · recovery rounds ${repair.repairPasses}, extra recovery packets ${repair.extraRepairs}` : ''}
-          {repair.timing.firstPassMs !== null ? ` · first transmission ${formatDuration(repair.timing.firstPassMs / 1000)}` : ''}
-          {repair.timing.confirmedMs !== null ? ` · confirmation heard after ${formatDuration(repair.timing.confirmedMs / 1000)} (sender clock, from the start)` : ''}
-          {` · total sound played ${formatDuration(repair.timing.airMs / 1000)}`}
+      {(repair?.timing.firstPassMs != null || oneWayPlayback) && (
+        <p className="small">
+          Estimated initial airtime {formatDuration((repair?.timing.firstPassMs ?? oneWayPlayback?.airMs ?? 0) / 1000)}
+          {repair?.timing.confirmedMs != null ? ` | Confirmed delivery in ${formatDuration(repair.timing.confirmedMs / 1000)} from Send` : ''}
         </p>
       )}
-      {repair && plan && (
+      {repair && sent && (
         <details>
           <summary>Recovery diagnostics (this device, sender)</summary>
           <p className="small muted">
@@ -394,18 +415,27 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
             Answers decoded {repair.answersHeard} · detected but unreadable {repair.undecodedAnswers} · polls this pass {repair.polls} · repair rounds {repair.repairPasses}
             {repair.blindPasses ? ` (+${repair.blindPasses} without an answer)` : ''} · last repair modulation {repair.lastRepairMode ?? '—'} · listen window {(repair.listenMs / 1000).toFixed(1)} s
           </p>
+          <dl className="small">
+            <dt>Sender session</dt><dd>{repair.timing.sessionMs == null ? '-' : formatDuration(repair.timing.sessionMs / 1000)}</dd>
+            <dt>Playback preparation (est.)</dt><dd>{repair.timing.preparationMs == null ? '-' : formatDuration(repair.timing.preparationMs / 1000)}</dd>
+            <dt>Feedback wait</dt><dd>{formatDuration(repair.timing.waitingMs / 1000)}</dd>
+            <dt>Estimated rendered airtime</dt><dd>{formatDuration(repair.timing.airMs / 1000)} total, {formatDuration(repair.timing.repairAirMs / 1000)} repair, {formatDuration(repair.timing.controlMs / 1000)} control</dd>
+            {repair.timing.confirmedMs !== null && <><dt>Confirmed original-file goodput (from Send)</dt><dd>{Math.round(sent.originalBytes * 8000 / repair.timing.confirmedMs)} bit/s</dd></>}
+          </dl>
           <div className="buttons">
             <button
               onClick={() =>
                 void copyText(
                   senderReport({
                     version: APP_VERSION,
-                    file: { name: plan.info.name, size: plan.info.originalSize, sha256: toHex(plan.info.sha256), packets: plan.packetCount, repairs: plan.repairCount, packetSize: plan.info.packetSize, groups: plan.layout?.G ?? 0 },
-                    profile: plan.profile.name,
-                    preference: settings.v3.preference,
+                    file: { name: sent.plan.info.name, size: sent.plan.info.originalSize, sha256: toHex(sent.plan.info.sha256), packets: sent.plan.packetCount, repairs: sent.plan.repairCount, packetSize: sent.plan.info.packetSize, groups: sent.plan.layout?.G ?? 0 },
+                    profile: sent.plan.profile.name,
+                    preference: sent.preference,
                     snapshot: repair,
                     mic: senderMic,
                     micNote,
+                    originalBytes: sent.originalBytes,
+                    payloadBytes: sent.plan.info.payloadSize,
                   }),
                 ).then((ok) => setCopied(ok ? 'Sender report copied.' : 'Copying failed (clipboard not available).'))
               }
@@ -433,19 +463,6 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
           deliver sooner here.
         </Notice>
       )}
-      {repair?.state === 'confirmed' && (
-        peer && sealed ? (
-          <Notice kind="ok">
-            ✓ Delivered successfully to <strong>{peer.name}</strong>: its confirmation carried a valid authentication tag for this transfer (only the
-            paired device holds the key).
-          </Notice>
-        ) : (
-          <Notice kind="ok">
-            ✓ Delivered successfully: the receiver reported, acoustically, that it rebuilt the file and verified its SHA-256. This transfer was not
-            encrypted, so the acknowledgement is not authenticated (another nearby device could imitate it).
-          </Notice>
-        )
-      )}
       {repair?.state === 'failed' && <Notice kind="error">{repair.status}. Move the devices closer, choose Reliability, or send again.</Notice>}
       {status === 'finished' && repair?.state !== 'confirmed' && (
         <Notice kind="ok">
@@ -470,6 +487,12 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
             Analysis of the samples sent to the speaker (first {Math.min(6, full.length)} bursts at 48 kHz). V6 is a multicarrier signal: its peak-to-average
             ratio is higher than V5&apos;s, so the same volume setting carries less power. A clean digital waveform does not guarantee clean sound.
           </p>
+          {plan && estimate && <p className="small muted">
+            Data symbols: {rawBitrate(plan.profile.band, plan.profile.mode)} coded bit/s |
+            {Math.round(infoBitrate(plan.profile.band, plan.profile.mode))} information bit/s before framing.
+            One-way plan: {estimate.bursts} bursts | {plan.info.payloadSize} transport bytes |
+            {Math.round(plan.info.payloadSize * 8 / estimate.seconds)} transport bit/s (estimate).
+          </p>}
           <SpectrumChart analysis={analysis} loHz={e.lo} hiHz={e.hi} title="Spectrum of the generated transmission" />
           <AnalysisStats a={analysis} />
         </details>

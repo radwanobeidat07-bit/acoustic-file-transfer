@@ -66,10 +66,16 @@ export type Q6Frame =
   | { type: 'data'; tid: number; seq: number; data: Uint8Array }
   | { type: 'control'; transferId: number; seq: number; payload: Uint8Array }
   | { type: 'repair'; tid: number; n: number; G: number; g: number; r: number; data: Uint8Array }
-  | { type: 'trailer'; tid: number; listening: boolean; pass: number; listenMs: number; G: number };
+  | { type: 'trailer'; tid: number; listening: boolean; pass: number; listenMs: number; G: number; scope?: Q6FeedbackScope };
 
 /** TRAILER flag: the sender listens for a repair request after this pass. */
 export const TRAILER_LISTENING = 1;
+const TRAILER_SCOPED = 2;
+export const TRAILER_HASH_BYTES = 8;
+export interface Q6FeedbackScope {
+  nonce: number;
+  fileTag: Uint8Array;
+}
 
 class W {
   private b: number[] = [];
@@ -157,10 +163,11 @@ export function encodeQ6Frame(f: Q6Frame): Uint8Array {
   } else if (f.type === 'trailer') {
     w.u8((Q6FrameType.Trailer << 4) | Q6_FRAME_VERSION);
     w.u16(f.tid);
-    w.u8(f.listening ? TRAILER_LISTENING : 0);
+    w.u8((f.listening ? TRAILER_LISTENING : 0) | (f.scope ? TRAILER_SCOPED : 0));
     w.u8(f.pass & 0xff);
     w.u8(Math.max(0, Math.min(255, Math.round(f.listenMs / 100))));
     w.u8(f.G & 0xff);
+    if (f.scope) { w.u32(f.scope.nonce); w.bytes(f.scope.fileTag); }
   } else {
     w.u8((Q6FrameType.Data << 4) | Q6_FRAME_VERSION);
     w.u16(f.tid);
@@ -209,12 +216,13 @@ export function decodeQ6Frame(body: Uint8Array, maxFileSize: number): Q6DecodeRe
     if (type === Q6FrameType.Trailer) {
       const tid = r.u16();
       const flags = r.u8();
-      if (flags & ~TRAILER_LISTENING) return { ok: false, reason: 'unknown TRAILER flags' };
+      if (flags & ~(TRAILER_LISTENING | TRAILER_SCOPED)) return { ok: false, reason: 'unknown TRAILER flags' };
       const pass = r.u8();
       const listenMs = r.u8() * 100;
       const G = r.u8();
+      const scope = flags & TRAILER_SCOPED ? { nonce: r.u32(), fileTag: r.bytes(TRAILER_HASH_BYTES) } : undefined;
       if (r.remaining) return { ok: false, reason: 'trailing bytes in TRAILER' };
-      return { ok: true, frame: { type: 'trailer', tid, listening: !!(flags & TRAILER_LISTENING), pass, listenMs, G } };
+      return { ok: true, frame: { type: 'trailer', tid, listening: !!(flags & TRAILER_LISTENING), pass, listenMs, G, scope } };
     }
     if (type !== Q6FrameType.File && type !== Q6FrameType.Meta) return { ok: false, reason: `unknown V6 frame type ${type}` };
     const tid = r.u16();

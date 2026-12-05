@@ -362,14 +362,14 @@ describe('V8.1 Speed profile and settings', () => {
     expect(chooseV71({ ...base, preference: 'reliability', size: 1024 }).profile.key).toBe('q6-robust');
   });
 
-  it('coordination defaults to V8.1; a stored "v8" is kept, anything else becomes V8.1', () => {
-    expect(DEFAULT_SETTINGS.v7.coordination).toBe('v81');
+  it('coordination defaults to V8.2 and preserves historical selections', () => {
+    expect(DEFAULT_SETTINGS.v7.coordination).toBe('v82');
     const store = new Map<string, string>();
     const g = globalThis as unknown as { localStorage?: Storage };
     const prev = g.localStorage;
     g.localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: () => {}, clear: () => {}, key: () => null, length: 0 } as Storage;
     try {
-      for (const [stored, want] of [['v8', 'v8'], ['x', 'v81']] as const) {
+      for (const [stored, want] of [['v8', 'v8'], ['v81', 'v81'], ['x', 'v82']] as const) {
         store.clear();
         store.set('afx.settings.v1', JSON.stringify({ v7: { coordination: stored } }));
         expect(loadSettings().v7.coordination).toBe(want);
@@ -420,4 +420,153 @@ describe('V8.1 waveform-level two-device runs (rendered audio both ways)', () =>
     const t81 = await run(true), t8 = await run(false);
     expect(t81).toBeLessThan(t8 - 2000);
   }, 200_000);
+});
+
+describe('V8.2 half-duplex coordination', () => {
+  const nonce = 0x8202;
+  const done: RepairMessage = { type: 'done', pass: 1, nonce };
+
+  async function setup() {
+    const plan = await makePlan(randomBytes(1400, 82), ROBUST, PROT);
+    const io = new FakeIO(plan);
+    const sender = new RepairSender({ io, plan, v82: true, nonce, checkpointRatio: 0 });
+    sender.start();
+    return { plan, io, sender };
+  }
+
+  it('ignores a premature or stale DONE, accepts the current DONE once and clears queued NEED', async () => {
+    const { plan, io, sender } = await setup();
+    sender.start();
+    sender.handle(done, 2);
+    expect(sender.state).toBe('sending');
+    await io.advance(plan.airtime(io.played[0]) * 1000 + 1);
+    sender.handle({ ...done, nonce: nonce + 1 }, 2);
+    expect(sender.state).toBe('listening');
+    sender.handle({ ...need(1, [[0, 1]]), nonce }, 2);
+    sender.handle({ ...need(1, [[0, 1]]), nonce }, 2);
+    expect(io.played).toHaveLength(1);
+    sender.handle(done, 4);
+    sender.handle(done, 5);
+    sender.handle({ ...need(1, [[0, 1]]), nonce }, 3);
+    await io.advance(20_000);
+    expect(sender.state).toBe('confirmed');
+    expect(sender.snapshot().answersHeard).toBe(3);
+    expect(io.played).toHaveLength(1);
+  });
+
+  it('silence and undecodable feedback only send one trailer poll', async () => {
+    const { plan, io, sender } = await setup();
+    await io.advance(plan.airtime(io.played[0]) * 1000 + 1000);
+    sender.noteUndecoded('crc-failed');
+    await io.advance(60_000);
+    expect(sender.state).toBe('unconfirmed');
+    expect(sender.snapshot().needsHeard).toBe(0);
+    expect(io.played).toHaveLength(2);
+    expect(io.played[1].map((b) => b.kind)).toEqual(['trailer']);
+    expect(io.played.flat().filter((b) => b.kind === 'repair')).toHaveLength(0);
+  });
+
+  it('keeps sending the initial batch when the microphone fails, then stops without polling', async () => {
+    const { plan, io, sender } = await setup();
+    sender.noteMicrophone('permission denied', true);
+    expect(sender.state).toBe('sending');
+    await io.advance(plan.airtime(io.played[0]) * 1000 + 1);
+    expect(sender.state).toBe('unconfirmed');
+    expect(io.played).toHaveLength(1);
+    expect(sender.snapshot().timing.waitingMs).toBe(0);
+  });
+
+  it('cancels a scheduled pass and makes start and feedback inert for that sender', async () => {
+    const { io, sender } = await setup();
+    sender.cancel();
+    sender.cancel();
+    sender.start();
+    sender.handle(done);
+    await io.advance(30_000);
+    expect(io.aborts).toBe(1);
+    expect(io.played).toHaveLength(1);
+    expect(sender.state).toBe('cancelled');
+    expect(sender.snapshot().timing.airMs).toBe(0);
+  });
+
+  it('terminates on playback rejection instead of leaving recovery running', async () => {
+    const plan = await makePlan(randomBytes(1400, 83));
+    const io = new FakeIO(plan);
+    const sender = new RepairSender({ plan, v82: true, io: { ...io, play: async () => { throw new Error('device closed'); } } });
+    sender.start();
+    await io.advance(20_000);
+    expect(sender.state).toBe('failed');
+    expect(sender.snapshot().timing.airMs).toBe(0);
+  });
+
+  it('uses rendered amounts, excludes callback delay and resets counters for the next transfer', async () => {
+    const plan = await makePlan(randomBytes(1400, 86));
+    const io = new FakeIO(plan);
+    const mk = () => new RepairSender({
+      plan, v82: true, nonce, pressedAt: io.now(),
+      io: { ...io, play: () => new Promise((resolve) => {
+        const startedAt = io.now() + 200;
+        io.setTimer(1500, () => resolve({ airMs: 1000, controlMs: 200, startedAt }));
+      }) },
+    });
+    const first = mk();
+    first.start();
+    await io.advance(1700);
+    first.handle(done);
+    expect(first.snapshot().timing).toMatchObject({
+      airMs: 1000, firstPassMs: 800, controlMs: 200, preparationMs: 200, waitingMs: 200, confirmedMs: 1700, sessionMs: 1700,
+    });
+    const second = mk();
+    expect(second.snapshot().timing).toMatchObject({ airMs: 0, firstPassMs: null, confirmedMs: null, sessionMs: null });
+    second.start();
+    await io.advance(1600);
+    second.handle(done);
+    expect(second.snapshot().timing).toMatchObject({ airMs: 1000, confirmedMs: 1600 });
+  });
+
+  for (const [label, lost] of [['first', [0]], ['two separated', [0, 2]], ['two consecutive', [1, 2]]] as const) {
+    it(`repairs ${label} lost source packet(s) through the quiet channel`, async () => {
+      const bytes = randomBytes(1024, 87);
+      const p = await repairPair({
+        bytes, profile: FAST, protection: SPEED_PROT, v82: true,
+        damage: (b, pass) => pass === 1 && b.kind === 'data' && (lost as readonly number[]).includes(b.seq),
+      });
+      p.sender.start();
+      await p.sim.run(p.finished, 80);
+      expect(p.sender.state).toBe('confirmed');
+      expect(p.verifiedFile()).toEqual(bytes);
+    }, 60_000);
+  }
+
+  it('recovers a lost trailer and then re-answers a lost DONE on the next transfer window', async () => {
+    for (const lost of ['trailer', 'done'] as const) {
+      const bytes = randomBytes(750, 88);
+      const p = await repairPair({
+        bytes, profile: ROBUST, protection: PROT, v82: true,
+        damage: (b, _pass, call) => lost === 'trailer' && call === 1 && b.kind === 'trailer',
+        damageReply: (call) => lost === 'done' && call === 1 ? 'all' : false,
+      });
+      p.sender.start();
+      await p.sim.run(p.finished, 80);
+      expect(p.sender.state).toBe('confirmed');
+      expect(p.verifiedFile()).toEqual(bytes);
+      expect(p.sender.snapshot().repairPasses).toBe(0);
+      expect(p.sender.snapshot().polls).toBe(1);
+    }
+  }, 60_000);
+
+  it('re-polls a lost NEED and recovers after a lost repair pass', async () => {
+    const bytes = randomBytes(1024, 89);
+    const p = await repairPair({
+      bytes, profile: FAST, protection: SPEED_PROT, v82: true,
+      damageReply: (call) => call === 1 ? 'all' : false,
+      damage: (b, pass) => (pass === 1 && b.kind === 'data' && b.seq < 2) || (pass === 2 && b.kind === 'repair'),
+    });
+    p.sender.start();
+    await p.sim.run(p.finished, 90);
+    expect(p.sender.state).toBe('confirmed');
+    expect(p.verifiedFile()).toEqual(bytes);
+    expect(p.sender.snapshot().repairPasses).toBe(2);
+    expect(p.sender.snapshot().events.filter((e) => e.kind === 'poll')).toHaveLength(1);
+  }, 60_000);
 });

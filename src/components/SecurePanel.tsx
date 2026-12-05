@@ -1,4 +1,4 @@
-/**
+﻿/**
  * V8: pairing and trusted devices. Pairing messages travel only as quiet sound (V6 control
  * bursts, 18.5–20 kHz); the 6-digit code is read by a person and typed on the other device —
  * it is never transmitted.
@@ -74,7 +74,7 @@ export function SecurePanel({ settings, onBusy }: { settings: AppSettings; onBus
           now: () => performance.now(),
           setTimer: (ms, cb) => window.setTimeout(cb, ms),
           clearTimer: (id) => window.clearTimeout(id),
-          send: (sid, seq, payload) => player.play(renderQ6Control(sid, seq, payload, amp)),
+          send: async (sid, seq, payload) => { await player.play(renderQ6Control(sid, seq, payload, amp)); },
         },
         onUpdate: () => {
           setTick((t) => t + 1);

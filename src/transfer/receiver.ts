@@ -83,7 +83,7 @@ export type ReceiverEvent =
   | { kind: 'rejected'; transferId: number; reason: string }
   | { kind: 'corrupt'; transferId: number | null; seq: number | null; reason: string }
   | { kind: 'verifying'; transferId: number }
-  | { kind: 'verified'; transferId: number; meta: FileMeta; file: Uint8Array }
+  | { kind: 'verified'; transferId: number; meta: FileMeta; file: Uint8Array; receptionMs: number }
   | { kind: 'failed'; transferId: number; reason: string }
   /** V7.1: a REPAIR packet was stored (or ignored as duplicate). */
   | { kind: 'repair'; transferId: number; g: number; r: number; duplicate: boolean }
@@ -91,6 +91,8 @@ export type ReceiverEvent =
   | { kind: 'reconstructed'; transferId: number; packets: number[] };
 
 class TransferState {
+  readonly firstObservedAt = performance.now();
+  firstBurstMs = 0;
   meta: FileMeta | null = null;
   packets = new Map<number, Uint8Array>();
   bufferedBytes = 0;
@@ -143,7 +145,7 @@ export class TransferReceiver {
     this.maxTransfers = limits.maxTransfers ?? 4;
   }
 
-  private get(transferId: number, time: number): TransferState {
+  private get(transferId: number, time: number, end = time): TransferState {
     let t = this.transfers.get(transferId);
     if (!t) {
       this.expireCompleted(time);
@@ -153,6 +155,7 @@ export class TransferReceiver {
         if (oldest) this.transfers.delete(oldest.transferId);
       }
       t = new TransferState(transferId, time, time);
+      t.firstBurstMs = Math.max(0, 1000 * (end - time));
       const done = this.completed.get(transferId);
       if (done) {
         // V8.1: a completed transfer seen again: stays completed (its packets count as duplicates).
@@ -181,7 +184,7 @@ export class TransferReceiver {
 
   /** A frame passed all integrity checks in the codec. */
   acceptFrame(frame: Frame, startTime: number, endTime: number): void {
-    const t = this.get(frame.transferId, startTime);
+    const t = this.get(frame.transferId, startTime, endTime);
     if (frame.type === FrameType.Meta || frame.type === FrameType.Meta2) this.onMeta(t, frame, endTime);
     else if (frame.type === FrameType.Data) this.onData(t, frame, endTime);
     else if (frame.type === FrameType.End) this.onEnd(t, frame, endTime);
@@ -207,7 +210,7 @@ export class TransferReceiver {
       return;
     }
     t.metaFrames++;
-    t.lastTime = time;
+    if (t.status !== 'verified' && t.status !== 'verifying') t.lastTime = time;
     if (t.meta && t.status === 'verified' && !bytesEqual(t.meta.sha256, r.meta.sha256)) {
       // V8.1: a different file under the id of a completed transfer (16-bit ids can repeat): start afresh.
       this.completed.delete(t.transferId);
@@ -290,7 +293,7 @@ export class TransferReceiver {
       return;
     }
     t.endSeen = true;
-    t.lastTime = time;
+    if (t.status !== 'verified' && t.status !== 'verifying') t.lastTime = time;
     if (t.meta && (r.info.packetCount !== t.meta.packetCount || !bytesEqual(r.info.sha256, t.meta.sha256))) {
       t.rejected++;
       this.emit({ kind: 'rejected', transferId: t.transferId, reason: 'END does not match META' });
@@ -304,7 +307,7 @@ export class TransferReceiver {
    * DATA buffered before metadata; inconsistent layouts or sizes are rejected.
    */
   acceptRepair(transferId: number, rep: RepairPacket, startTime: number, endTime: number): void {
-    const t = this.get(transferId, startTime);
+    const t = this.get(transferId, startTime, endTime);
     if (t.status === 'verified' || t.status === 'verifying') {
       t.duplicates++;
       return;
@@ -472,7 +475,7 @@ export class TransferReceiver {
     t.packets.clear();
     t.repairs.clear();
     t.repairBytes = 0;
-    this.emit({ kind: 'verified', transferId: t.transferId, meta, file: original });
+    this.emit({ kind: 'verified', transferId: t.transferId, meta, file: original, receptionMs: performance.now() - t.firstObservedAt + t.firstBurstMs });
   }
 
   /** Resolves once all in-flight verifications have finished. */

@@ -1,0 +1,632 @@
+[
+  {
+    "variant": "legacy",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 1,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 2,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 3,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 4,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 5,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 6,
+    "decoded": false
+  },
+  {
+    "variant": "legacy",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 7,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 8,
+    "decoded": false
+  },
+  {
+    "variant": "legacy",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 9,
+    "decoded": false
+  },
+  {
+    "variant": "legacy",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 10,
+    "decoded": false
+  },
+  {
+    "variant": "legacy",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 1,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 2,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 3,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 4,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 5,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 6,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 7,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 8,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 9,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 10,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 1,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 2,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 3,
+    "decoded": false
+  },
+  {
+    "variant": "legacy",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 4,
+    "decoded": false
+  },
+  {
+    "variant": "legacy",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 5,
+    "decoded": false
+  },
+  {
+    "variant": "legacy",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 6,
+    "decoded": false
+  },
+  {
+    "variant": "legacy",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 7,
+    "decoded": false
+  },
+  {
+    "variant": "legacy",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 8,
+    "decoded": true
+  },
+  {
+    "variant": "legacy",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 9,
+    "decoded": false
+  },
+  {
+    "variant": "legacy",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 10,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 1,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 2,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 3,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 4,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 5,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 6,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 7,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 8,
+    "decoded": false
+  },
+  {
+    "variant": "scoped",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 9,
+    "decoded": false
+  },
+  {
+    "variant": "scoped",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 10,
+    "decoded": false
+  },
+  {
+    "variant": "scoped",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 1,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 2,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 3,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 4,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 5,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 6,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 7,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 8,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 9,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 10,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 1,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 2,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 3,
+    "decoded": false
+  },
+  {
+    "variant": "scoped",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 4,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 5,
+    "decoded": false
+  },
+  {
+    "variant": "scoped",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 6,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 7,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 8,
+    "decoded": false
+  },
+  {
+    "variant": "scoped",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 9,
+    "decoded": true
+  },
+  {
+    "variant": "scoped",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 10,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 1,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 2,
+    "decoded": false
+  },
+  {
+    "variant": "secure",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 3,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 4,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 5,
+    "decoded": false
+  },
+  {
+    "variant": "secure",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 6,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 7,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 8,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 9,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "weak",
+    "snrDb": 1,
+    "trial": 10,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 1,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 2,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 3,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 4,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 5,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 6,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 7,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 8,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 9,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "moderate",
+    "snrDb": 3,
+    "trial": 10,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 1,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 2,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 3,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 4,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 5,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 6,
+    "decoded": false
+  },
+  {
+    "variant": "secure",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 7,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 8,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 9,
+    "decoded": true
+  },
+  {
+    "variant": "secure",
+    "label": "drift-echo",
+    "snrDb": 8,
+    "trial": 10,
+    "decoded": true
+  }
+]

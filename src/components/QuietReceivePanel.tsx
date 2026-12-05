@@ -152,7 +152,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
     () => ({
       onSnapshot: (s) => setSnap(s),
       onLogs: () => {},
-      onFile: (f) => {
+      onFile: (f, acceptSecure) => {
         const add = (e: ReceivedEntry) => {
           setFiles((list) => (list.some((x) => x.transferId === e.transferId) ? list : [e, ...list]));
           setShownId(e.transferId);
@@ -173,7 +173,9 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
             if (!me) throw new OpenError('unknown-sender', 'An encrypted file arrived, but this device has never been paired. Pair the devices under “Secure devices”, then ask the sender to send again.');
             const o = await openFile(me, await store.trusted(), f.bytes, new ReplayGuard(securityKv()), { maxSize: maxSizeRef.current });
             const url = urls.current.get(String(f.transferId), () => new Blob([o.bytes.buffer as ArrayBuffer], { type: o.mime || 'application/octet-stream' }));
-            add({ ...f, name: o.name, mime: o.mime, bytes: o.bytes, sha256: hex(o.sha256), url, receivedAt: performance.now(), security: { encrypted: true, sender: o.sender.name, overheadBytes: o.overheadBytes } });
+            acceptSecure?.();
+            const openingMs = f.verificationAt === undefined ? 0 : performance.timeOrigin + performance.now() - f.verificationAt;
+            add({ ...f, receptionMs: f.receptionMs === undefined ? undefined : f.receptionMs + openingMs, name: o.name, mime: o.mime, bytes: o.bytes, sha256: hex(o.sha256), url, receivedAt: performance.now(), security: { encrypted: true, sender: o.sender.name, overheadBytes: o.overheadBytes, compressedPayloadBytes: o.compressed ? o.payloadBytes : undefined } });
           } catch (e) {
             setSecurityError(e instanceof OpenError ? e.message : `Security verification failed: ${(e as Error).message}. Nothing was saved.`);
           } finally {
@@ -280,7 +282,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
     setSource('wav');
     setSnap(null);
     try {
-      await decodeRecording(file, { ...cfg, spectrum: undefined }, callbacks);
+      await decodeRecording(file, { ...cfg, spectrum: undefined, repairAnswers: undefined }, { ...callbacks, onFile: (f) => callbacks.onFile({ ...f, receptionMs: undefined, verificationAt: undefined }) });
     } catch (e) {
       setError((e as Error).message);
     } finally {

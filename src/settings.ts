@@ -136,11 +136,11 @@ export interface V7Settings {
   senderFeedback: boolean;
   /** V7.1: the quiet receiver answers a sender that listens (a short quiet reply: done / what is missing). */
   answerRepairs: boolean;
-  /** V8.1 (default): Speed data coding r⅔ and V8.1 transfer coordination; 'v8' = the V8 behaviour (r¾, V7.2 sender). */
-  coordination: 'v81' | 'v8';
+  /** Sender coordination generation. Historical selections remain available for interoperability. */
+  coordination: 'v82' | 'v81' | 'v8';
 }
 
-export const DEFAULT_V7: V7Settings = { receiver: 'auto', manualProfile: false, recovery: true, senderFeedback: true, answerRepairs: true, coordination: 'v81' };
+export const DEFAULT_V7: V7Settings = { receiver: 'auto', manualProfile: false, recovery: true, senderFeedback: true, answerRepairs: true, coordination: 'v82' };
 
 export const DEFAULT_V6: V6Settings = { modem: 'v6', profile: 'q6-auto', listenV5: true, v5Prefilter: true, threshold: 0.2, blanking: true, notch: true };
 
@@ -242,7 +242,7 @@ export function loadSettings(): AppSettings {
     merged.v7.manualProfile = merged.v7.manualProfile === true;
     merged.v7.recovery = merged.v7.recovery !== false;
     merged.v7.senderFeedback = merged.v7.senderFeedback !== false;
-    merged.v7.coordination = merged.v7.coordination === 'v8' ? 'v8' : 'v81';
+    merged.v7.coordination = ['v8', 'v81'].includes(merged.v7.coordination) ? merged.v7.coordination : 'v82';
     merged.v7.answerRepairs = merged.v7.answerRepairs !== false;
     if (!getQ6Profile(merged.v6.profile)) merged.v6.profile = DEFAULT_V6.profile;
     if (merged.v6.modem !== 'v5') merged.v6.modem = 'v6';

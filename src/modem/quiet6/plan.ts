@@ -1,3 +1,4 @@
+import type { Q6FeedbackScope } from './frames';
 /**
  * V6 quiet sender: file → V6 frames → bursts → audio.
  *
@@ -61,6 +62,7 @@ export interface Q6Protection {
 export interface Q6TrailerSpec {
   pass: number;
   listenMs: number;
+  scope?: Q6FeedbackScope;
 }
 
 export interface Q6RenderOptions {
@@ -89,24 +91,26 @@ export class Q6Plan {
   /** V7.1: interleaved group layout of the source packets (null without protection). */
   readonly layout: GroupLayout | null;
 
-  static async create(file: Q6Source, o: { profile: Q6Profile; compression?: 'auto' | 'off'; maxFileSize: number; tid?: number; protection?: Q6Protection | null; repeatSingle?: number }): Promise<Q6Plan> {
+  static async create(file: Q6Source, o: { profile: Q6Profile; compression?: 'auto' | 'off'; maxFileSize: number; tid?: number; protection?: Q6Protection | null; repeatSingle?: number; packetSizeForPayload?: (bytes: number) => number }): Promise<Q6Plan> {
     if (file.bytes.length > o.maxFileSize) throw new Error(`File is ${file.bytes.length} bytes; the configured limit is ${o.maxFileSize} bytes.`);
     const t0 = performance.now();
     const hash = await sha256(file.bytes);
     const comp = await chooseCompression(file.bytes, o.compression ?? 'off');
     const payload = comp.payload;
-    const single = payload.length <= o.profile.packetSize;
+    const packetSize = o.packetSizeForPayload?.(payload.length) ?? o.profile.packetSize;
+    const profile = packetSize === o.profile.packetSize ? o.profile : { ...o.profile, packetSize };
+    const single = payload.length <= packetSize;
     const info: Q6FileInfo = {
       tid: o.tid ?? Math.floor(Math.random() * 0x10000),
       compressed: comp.method !== Compression.None,
       originalSize: file.bytes.length,
       payloadSize: payload.length,
-      packetSize: single ? Math.max(MIN_PACKET_SIZE, payload.length) : o.profile.packetSize,
+      packetSize: single ? Math.max(MIN_PACKET_SIZE, payload.length) : packetSize,
       sha256: hash,
       name: sanitizeFilename(file.name),
       mime: sanitizeMime(file.mime || 'application/octet-stream'),
     };
-    return new Q6Plan(o.profile, info, payload, performance.now() - t0, o.protection ?? null, Math.max(1, Math.min(4, Math.floor(o.repeatSingle ?? 1))));
+    return new Q6Plan(profile, info, payload, performance.now() - t0, o.protection ?? null, Math.max(1, Math.min(4, Math.floor(o.repeatSingle ?? 1))));
   }
 
   /** Modulation/coding of a burst: FILE and META use the profile's metadata mode. */
@@ -162,7 +166,7 @@ export class Q6Plan {
   }
 
   trailerBurst(t: Q6TrailerSpec): Q6Burst {
-    return { kind: 'trailer', seq: t.pass, body: encodeQ6Frame({ type: 'trailer', tid: this.info.tid, listening: true, pass: t.pass, listenMs: t.listenMs, G: this.layout?.G ?? 0 }) };
+    return { kind: 'trailer', seq: t.pass, body: encodeQ6Frame({ type: 'trailer', tid: this.info.tid, listening: true, pass: t.pass, listenMs: t.listenMs, G: this.layout?.G ?? 0, scope: t.scope }) };
   }
 
   /**
@@ -171,7 +175,7 @@ export class Q6Plan {
    * META again at the end, and an optional TRAILER. `robust`: repair bursts in the
    * metadata mode (the receiver reads the mode from each burst header).
    */
-  repairPass(needs: Array<{ g: number; from: number; count: number }>, o: { meta?: boolean; trailer?: Q6TrailerSpec | null; robust?: boolean; modeId?: number } = {}): Q6Burst[] {
+  repairPass(needs: Array<{ g: number; from: number; count: number }>, o: { meta?: boolean; trailer?: Q6TrailerSpec | null; robust?: boolean; modeId?: number; repeatMeta?: boolean } = {}): Q6Burst[] {
     const out: Q6Burst[] = [];
     // V7.2: with an explicit repair mode, META and TRAILER of the pass use the more robust
     // of that mode and the profile's metadata mode (they must not be the weakest link).
@@ -189,7 +193,7 @@ export class Q6Plan {
         more = true;
       }
     }
-    if (out.some((b) => b.kind === 'repair')) out.push(tag(this.metaBurst(1)));
+    if (o.repeatMeta !== false && out.some((b) => b.kind === 'repair')) out.push(tag(this.metaBurst(1)));
     if (o.trailer) out.push(tag(this.trailerBurst(o.trailer)));
     return out;
   }

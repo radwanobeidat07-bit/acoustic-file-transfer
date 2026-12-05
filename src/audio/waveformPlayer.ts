@@ -11,6 +11,7 @@ import { createAudioContext } from './environment';
 export class WaveformPlayer {
   private readonly ctx: AudioContext;
   private queueEnd = 0;
+  private closed = false;
   private sources = new Set<AudioBufferSourceNode>();
   private readonly releaseSession: () => void;
 
@@ -24,7 +25,7 @@ export class WaveformPlayer {
       ctx = createAudioContext({ latencyHint: 'interactive' });
     }
     this.ctx = ctx;
-    void ctx.resume();
+    void ctx.resume().catch(() => undefined);
   }
 
   get sampleRate(): number {
@@ -32,8 +33,10 @@ export class WaveformPlayer {
   }
 
   /** Schedule samples (48 kHz) after anything already queued; resolves when they have played. */
-  async play(samples48k: Float32Array): Promise<void> {
+  async play(samples48k: Float32Array, finishBy?: number): Promise<{ start: number; end: number }> {
+    if (finishBy !== undefined && this.ctx.state !== 'running') throw new Error('Reply audio context is paused');
     await this.ctx.resume();
+    if (this.closed) throw new Error('Reply player was closed');
     let samples = samples48k;
     if (this.ctx.sampleRate !== 48000) {
       const r = new Resampler(48000, this.ctx.sampleRate);
@@ -48,19 +51,43 @@ export class WaveformPlayer {
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     src.connect(this.ctx.destination);
-    const start = Math.max(this.ctx.currentTime + 0.02, this.queueEnd);
-    this.queueEnd = start + buf.duration;
+    const start = Math.max(this.ctx.currentTime + 0.02, this.sources.size ? this.queueEnd : 0);
+    const end = start + buf.duration;
+    const stamp = this.ctx.getOutputTimestamp?.();
+    const outStart = performance.timeOrigin + (stamp?.performanceTime && stamp.contextTime !== undefined
+      ? stamp.performanceTime + 1000 * (start - stamp.contextTime)
+      : performance.now() + 1000 * (start - this.ctx.currentTime));
+    const outEnd = outStart + buf.duration * 1000;
+    if (finishBy !== undefined && outEnd > finishBy) {
+      src.disconnect();
+      throw new Error('Reply no longer fits the listening window');
+    }
+    this.queueEnd = end;
     this.sources.add(src);
-    await new Promise<void>((resolve) => {
-      src.onended = () => {
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
         this.sources.delete(src);
-        resolve();
+        this.ctx.removeEventListener('statechange', onState);
+        src.disconnect();
       };
+      const onState = () => {
+        if (this.ctx.state === 'running') return;
+        cleanup();
+        try { src.stop(); } catch { /* already stopped */ }
+        reject(new Error('Reply playback was interrupted'));
+      };
+      src.onended = () => {
+        cleanup();
+        if (this.closed || this.ctx.currentTime + 0.003 < end) reject(new Error('Reply playback was cancelled'));
+        else resolve({ start: outStart, end: outEnd });
+      };
+      this.ctx.addEventListener('statechange', onState);
       src.start(start);
     });
   }
 
   close(): void {
+    this.closed = true;
     for (const s of this.sources) {
       try {
         s.stop();

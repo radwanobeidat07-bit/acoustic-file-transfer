@@ -32,25 +32,34 @@ export interface SenderReportInput {
   snapshot: RepairSenderSnapshot;
   mic: MicInfo | null;
   micNote?: string | null;
+  originalBytes?: number;
+  payloadBytes?: number;
 }
 
 export function senderReport(r: SenderReportInput): string {
   const sn = r.snapshot;
   const lines = [
     `Acoustic file transfer ${r.version} — SENDER diagnostic report`,
-    `generated: ${new Date().toISOString()} (event times: ms since the first pass started, this device's monotonic clock)`,
+    `generated: ${new Date().toISOString()} (event times: ms since Send, this device's monotonic clock)`,
     `file: ${r.file.name} · ${r.file.size} B · SHA-256 ${r.file.sha256}`,
     `plan: ${r.profile} · preference ${r.preference} · ${r.file.packets} source packet(s) of ≤ ${r.file.packetSize} B · ${r.file.repairs} first-pass recovery packet(s) · ${r.file.groups} group(s)`,
     `state: ${sn.state} (phase ${sn.phase ?? '—'}) — ${sn.status}`,
-    `coordination: ${sn.checkpoint ? 'V8.1 checkpoint (recovery packets held back until the receiver answered)' : 'first pass with recovery packets'}`,
+    `coordination: ${sn.checkpoint ? 'checkpoint before optional parity' : 'first pass with recovery packets'}`,
     `passes: ${sn.pass} · repair rounds ${sn.repairPasses} (robust ${sn.robustPasses}, blind ${sn.blindPasses}) · extra recovery packets ${sn.extraRepairs} · last repair mode ${sn.lastRepairMode ?? '—'} · last measured loss ${sn.lastLoss === null ? '—' : `${Math.round(sn.lastLoss * 100)} %`}`,
     `answers: decoded ${sn.answersHeard} (NEED acted on ${sn.needsHeard}) · detected but undecodable ${sn.undecodedAnswers} · listen window ${sn.listenMs} ms`,
-    `timing: first pass ${sn.timing.firstPassMs === null ? '—' : `${s(sn.timing.firstPassMs)} s`} · confirmed ${sn.timing.confirmedMs === null ? '—' : `${s(sn.timing.confirmedMs)} s`} · air time ${s(sn.timing.airMs)} s (repair ${s(sn.timing.repairAirMs)} s)`,
     micLine(r.mic),
   ];
+  const t = sn.timing;
+  lines.push(`initial: ${t.firstPassMs == null ? '-' : s(t.firstPassMs) + ' s (est.)'}; confirmed: ${t.confirmedMs == null ? '-' : s(t.confirmedMs) + ' s from Send'}`);
+  lines.push(`estimated rendered airtime: ${s(t.airMs)} s (control ${s(t.controlMs)} s, repair data ${s(t.repairAirMs)} s)`);
+  lines.push(`preparation: ${t.preparationMs === null ? '-' : s(t.preparationMs) + ' s (est.)'}; feedback wait: ${s(t.waitingMs)} s; session: ${t.sessionMs === null ? '-' : s(t.sessionMs) + ' s'}`);
+  if (r.originalBytes !== undefined && r.payloadBytes !== undefined) {
+    lines.push(`original: ${r.originalBytes} bytes; transported: ${r.payloadBytes} bytes`);
+    if (t.confirmedMs) lines.push(`confirmed original-file goodput (from Send): ${Math.round(r.originalBytes * 8000 / t.confirmedMs)} bit/s`);
+  }
   if (r.micNote) lines.push(`microphone note: ${r.micNote}`);
   if (sn.airLog?.length) {
-    lines.push('', 'transmissions (start → end, s since the first pass started):');
+    lines.push('', 'transmissions (start → end, s since Send):');
     for (const x of sn.airLog) lines.push(`  ${s(x.start).padStart(7)} → ${s(x.end).padStart(7)} s  ${x.what}`);
   }
   lines.push('', 'events:');
@@ -88,6 +97,7 @@ export function receiverReport(r: ReceiverReportInput): string {
   for (const q of r.replies) {
     lines.push(`  ${rel(q.t).padStart(7)} s  pass ${q.pass}  ${q.message.toUpperCase()}${q.message === 'need' ? ` ${q.needed} packet(s) in ${q.groups ?? '?'} group(s)${q.noMeta ? ' + file description' : ''}` : ''} × ${q.copies ?? 1} · started ${q.playStartT == null ? 'NOT YET' : `${rel(q.playStartT)} s`} · completed ${q.playEndT == null ? 'NOT YET' : `${rel(q.playEndT)} s`}${q.airMs ? ` · ${q.airMs} ms of audio` : ''}`);
   }
+  for (const q of r.replies) if (q.error) lines.push(`  reply for pass ${q.pass} failed: ${q.error}`);
   if (r.journal?.length) {
     lines.push('', 'recent quiet bursts (stream time):');
     for (const j of r.journal) lines.push(`  ${j.t.toFixed(2).padStart(7)} s  ${j.stage}${j.frame ? ` ${j.frame}` : ''}${j.outcome ? ` (${j.outcome})` : ''}${j.snrDb !== undefined ? ` SNR ${j.snrDb.toFixed(1)} dB` : ''}${j.reason ? ` — ${j.reason}` : ''}`);

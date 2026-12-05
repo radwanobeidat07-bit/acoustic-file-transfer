@@ -91,6 +91,7 @@ export interface Config {
   profile: Q6Profile;
   protection: Q6Protection | null;
   repeatSingle?: number;
+  compression?: 'auto' | 'off';
   /** Override the profile's packet size (packet-size study). */
   packetSize?: number;
   /** V7.2 sender/receiver repair behaviour (two-way runs); false/undefined = V7.1. */
@@ -134,7 +135,7 @@ export interface OneWayResult {
 
 export async function makePlan(data: Uint8Array, c: Config, tid = 0x2a2a): Promise<Q6Plan> {
   const profile = c.packetSize ? { ...c.profile, packetSize: c.packetSize } : c.profile;
-  return Q6Plan.create({ name: 'bench.bin', mime: 'application/octet-stream', bytes: data }, { profile, maxFileSize: LIMIT, tid, protection: c.protection, repeatSingle: c.repeatSingle });
+  return Q6Plan.create({ name: 'bench.bin', mime: 'application/octet-stream', bytes: data }, { profile, maxFileSize: LIMIT, tid, protection: c.protection, repeatSingle: c.repeatSingle, compression: c.compression });
 }
 
 /** One-way pass through a channel, decoded by the full V6/V7.1 receiver. */

@@ -13,7 +13,7 @@ export type ReceivedFile = Omit<Extract<FromWorker, { type: 'file' }>, 'type'>;
 export interface SessionCallbacks {
   onSnapshot(s: EngineSnapshot): void;
   onLogs(entries: LogEntry[]): void;
-  onFile(f: ReceivedFile): void;
+  onFile(f: ReceivedFile, acceptSecure?: () => void): void;
   onError(message: string): void;
   /** V3 session snapshots (sender or receiver role). */
   onSession?(m: Extract<FromWorker, { type: 'session' }>): void;
@@ -78,13 +78,13 @@ export interface DecoderConfig {
   repairAnswers?: RepairAnswerConfig;
 }
 
-function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Float32Array) => void): Worker {
+function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Float32Array, finishBy?: number) => void): Worker {
   const worker = new Worker(new URL('../workers/decoder.worker.ts', import.meta.url), { type: 'module' });
   worker.onmessage = (ev: MessageEvent<FromWorker>) => {
     const m = ev.data;
     if (m.type === 'transmit') {
       cb.onTransmit?.();
-      onTransmit?.(m.id, m.samples);
+      onTransmit?.(m.id, m.samples, m.finishBy);
     }
     else if (m.type === 'session') cb.onSession?.(m);
     else if (m.type === 'link') cb.onLink?.(m);
@@ -94,7 +94,7 @@ function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Fl
     else if (m.type === 'q6sync') cb.onQ6Sync?.();
     else if (m.type === 'snapshot') cb.onSnapshot(m.snapshot);
     else if (m.type === 'logs') cb.onLogs(m.entries);
-    else if (m.type === 'file') cb.onFile(m);
+    else if (m.type === 'file') cb.onFile(m, () => send(worker, { type: 'secure-verified', transferId: m.transferId, envelopeHash: m.sha256 }));
     else if (m.type === 'error') cb.onError(m.message);
   };
   worker.onerror = (e) => cb.onError(`Decoder worker failed: ${e.message}`);
@@ -227,10 +227,17 @@ export class MicReceiver {
     // changed — this is what makes Stop/Start listening resumable.
     if (!this.worker || key !== this.workerKey) {
       this.worker?.terminate();
-      this.worker = spawnWorker(this.cb, (id, samples) => {
+      this.worker = spawnWorker(this.cb, (id, samples, finishBy) => {
         const w = this.worker;
-        if (!this.player || !w) return;
-        void this.player.play(samples).then(() => send(w, { type: 'tx-done', id }));
+        if (!w) return;
+        if (!this.player) { send(w, { type: 'tx-done', id, error: 'Speaker unavailable' }); return; }
+        void this.player.play(samples, finishBy).then(
+          (playback) => send(w, { type: 'tx-done', id, playback }),
+          (e) => {
+            send(w, { type: 'tx-done', id, error: (e as Error).message });
+            if (finishBy === undefined) this.cb.onError((e as Error).message);
+          },
+        );
       });
       this.workerKey = key;
       send(this.worker, { type: 'init', ...cfg, sampleRate: ctx.sampleRate });
