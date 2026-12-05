@@ -36,17 +36,24 @@ type Status = 'idle' | 'playing' | 'finished' | 'stopped';
 /** V8: one sender state; playback ending is never shown as delivery. */
 function senderState(status: string, repair: RepairSenderSnapshot | null, feedback: boolean): { text: string; detail?: string; kind: 'ready' | 'problem' | 'busy' | 'idle' } | null {
   if (repair) {
-    switch (repair.state) {
-      case 'sending':
-        return repair.repairPasses || repair.blindPasses ? { text: 'Recovering — sending missing data', kind: 'busy' } : { text: 'Transmitting', kind: 'busy' };
+    // V8.1: one phase from the sender's state machine (never inferred from playback ending).
+    switch (repair.phase) {
+      case 'transmitting':
+        return { text: 'Transmitting', kind: 'busy' };
       case 'listening':
-        return { text: 'Transmission finished — awaiting confirmation', detail: 'listening for the receiver’s answer', kind: 'busy' };
-      case 'confirmed':
+        return { text: 'Listening for the receiver', detail: 'the data has been played; waiting for “done” or what is missing', kind: 'busy' };
+      case 'repair-requested':
+        return { text: 'Repair requested', detail: 'the receiver asked for missing data', kind: 'busy' };
+      case 'repairing':
+        return { text: 'Repairing missing data', detail: repair.lastRepairMode ? `recovery packets in ${repair.lastRepairMode}` : undefined, kind: 'busy' };
+      case 'awaiting-confirmation':
+        return { text: 'Awaiting confirmation', detail: 'playback finished; the receiver’s confirmation has not been heard yet', kind: 'busy' };
+      case 'delivered':
         return { text: 'Delivered successfully', detail: 'confirmed by the receiver', kind: 'ready' };
       case 'unconfirmed':
-        return { text: 'Transmission finished — delivery unconfirmed', detail: 'no answer was heard; check the receiving device', kind: 'idle' };
+        return { text: 'Transmission finished — delivery unconfirmed', detail: 'no confirmation was heard; the receiving device shows whether it has the file', kind: 'idle' };
       case 'failed':
-        return { text: 'Not delivered', detail: repair.status, kind: 'problem' };
+        return { text: 'Transfer failed', detail: repair.status, kind: 'problem' };
       case 'cancelled':
         return { text: 'Stopped', kind: 'idle' };
     }
@@ -196,9 +203,16 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     const sealedPeer = peer && sealed?.to === peer.id && sealed.file === file ? peer : null;
     if (peer && !sealedPeer) return; // never transmit while the encryption target and the plan disagree
     let first = true;
+    let endPlayback: (() => void) | null = null;
     const sender = new RepairSender({
       plan,
+      v81: settings.v7.coordination !== 'v8',
       io: {
+        abort: () => {
+          // V8.1: delivery confirmed during playback: stop now (nothing more needs to be sent).
+          player.stop();
+          endPlayback?.();
+        },
         now: () => performance.now(),
         setTimer: (ms, cb) => window.setTimeout(cb, ms),
         clearTimer: (id) => window.clearTimeout(id),
@@ -206,6 +220,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
           new Promise<void>((resolve, reject) => {
             const keep = !first;
             first = false;
+            endPlayback = resolve;
             player.playStream({ prepare: prepare(bursts), onProgress: setProgress, onEnded: () => resolve(), keepContext: keep }).catch(reject);
           }),
       },
@@ -246,6 +261,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
         if (m) sender.handle(m, seq);
       },
       onQ6Undecoded: (stage) => sender.noteUndecoded(stage),
+      onQ6Sync: () => sender.noteActivity(),
     });
     micRef.current = mic;
     mic
@@ -362,7 +378,9 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
         <p className={repair.state === 'confirmed' ? 'ok small' : 'small'}>
           {repair.status}
           {repair.repairPasses ? ` · recovery rounds ${repair.repairPasses}, extra recovery packets ${repair.extraRepairs}` : ''}
-          {repair.timing.firstPassMs !== null ? ` · first pass ${formatDuration(repair.timing.firstPassMs / 1000)}` : ''}
+          {repair.timing.firstPassMs !== null ? ` · first transmission ${formatDuration(repair.timing.firstPassMs / 1000)}` : ''}
+          {repair.timing.confirmedMs !== null ? ` · confirmation heard after ${formatDuration(repair.timing.confirmedMs / 1000)} (sender clock, from the start)` : ''}
+          {` · total sound played ${formatDuration(repair.timing.airMs / 1000)}`}
         </p>
       )}
       {repair && plan && (

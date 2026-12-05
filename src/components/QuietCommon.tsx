@@ -138,6 +138,13 @@ function Quiet6Settings({ settings, onSettings }: { settings: AppSettings; onSet
           </select>
         </label>
         <label>
+          Transfer coordination (V8.1)
+          <select value={settings.v7.coordination} disabled={v6.modem !== 'v6'} onChange={(ev) => onSettings({ ...settings, v7: { ...settings.v7, coordination: ev.target.value as 'v81' | 'v8' } })}>
+            <option value="v81">V8.1: Speed data r⅔, checkpoint before long recovery packets, confirmation always final (default)</option>
+            <option value="v8">V8: Speed data r¾, V7.2 sender (for comparison)</option>
+          </select>
+        </label>
+        <label>
           Receiver answers quiet senders (V7.1, uses the speaker)
           <select value={settings.v7.answerRepairs ? 'on' : 'off'} disabled={v6.modem !== 'v6'} onChange={(ev) => onSettings({ ...settings, v7: { ...settings.v7, answerRepairs: ev.target.value === 'on' } })}>
             <option value="on">On: a short quiet reply (“done” or what is missing) when a sender asks (default)</option>

@@ -136,9 +136,11 @@ export interface V7Settings {
   senderFeedback: boolean;
   /** V7.1: the quiet receiver answers a sender that listens (a short quiet reply: done / what is missing). */
   answerRepairs: boolean;
+  /** V8.1 (default): Speed data coding r⅔ and V8.1 transfer coordination; 'v8' = the V8 behaviour (r¾, V7.2 sender). */
+  coordination: 'v81' | 'v8';
 }
 
-export const DEFAULT_V7: V7Settings = { receiver: 'auto', manualProfile: false, recovery: true, senderFeedback: true, answerRepairs: true };
+export const DEFAULT_V7: V7Settings = { receiver: 'auto', manualProfile: false, recovery: true, senderFeedback: true, answerRepairs: true, coordination: 'v81' };
 
 export const DEFAULT_V6: V6Settings = { modem: 'v6', profile: 'q6-auto', listenV5: true, v5Prefilter: true, threshold: 0.2, blanking: true, notch: true };
 
@@ -240,6 +242,7 @@ export function loadSettings(): AppSettings {
     merged.v7.manualProfile = merged.v7.manualProfile === true;
     merged.v7.recovery = merged.v7.recovery !== false;
     merged.v7.senderFeedback = merged.v7.senderFeedback !== false;
+    merged.v7.coordination = merged.v7.coordination === 'v8' ? 'v8' : 'v81';
     merged.v7.answerRepairs = merged.v7.answerRepairs !== false;
     if (!getQ6Profile(merged.v6.profile)) merged.v6.profile = DEFAULT_V6.profile;
     if (merged.v6.modem !== 'v5') merged.v6.modem = 'v6';
@@ -458,7 +461,7 @@ export function q7SendDecision(s: AppSettings, size: number, sampleRate = 48000)
  * never substituted.
  */
 export function q71SendDecision(s: AppSettings, size?: number, sampleRate = 48000, observation: ChannelObservation | null = null): { ok: true; decision: V71Decision } | { ok: false; errors: string[]; decision: V71Decision } {
-  const decision = chooseV71({ preference: s.v3.preference, size, manualProfile: s.v7.manualProfile ? s.v6.profile : null, protection: s.v7.recovery, senderFeedback: s.v7.senderFeedback, observation });
+  const decision = chooseV71({ preference: s.v3.preference, size, manualProfile: s.v7.manualProfile ? s.v6.profile : null, protection: s.v7.recovery, senderFeedback: s.v7.senderFeedback, observation, generation: s.v7.coordination });
   const errors = validateBand(decision.profile.band, sampleRate);
   return errors.length ? { ok: false, errors, decision } : { ok: true, decision };
 }

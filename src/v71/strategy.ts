@@ -58,11 +58,14 @@ export interface V71Input {
   senderFeedback: boolean;
   /** V7.2: recent first-pass loss on this channel (channelMemory), for Automatic. */
   observation?: ChannelObservation | null;
+  /** V8.1 (default): Speed's multi-packet files use DQPSK r⅔ ('q6-speed'); 'v8' = DQPSK r¾ ('q6-fast'). */
+  generation?: 'v81' | 'v8';
 }
 
 const AUTO = getQ6Profile('q6-auto')!;
 const FAST = getQ6Profile('q6-fast')!;
 const ROBUST = getQ6Profile('q6-robust')!;
+const SPEED81 = getQ6Profile('q6-speed')!;
 
 export const V71_PROTECTION: Record<Preference, Q6Protection> = {
   speed: { ratio: 0.125, min: 1, groupMax: 32 },
@@ -78,7 +81,8 @@ export function chooseV71(i: V71Input): V71Decision {
   // file into several packets, slower and (measured) no more reliable than that burst.
   // V7.2: Automatic adapts its starting configuration to evidence from the last transfer.
   const adapt = !manual && !oneBurst && i.preference === 'auto' && automaticShouldStartRobust(i.observation ?? null);
-  const profile = manual ?? (oneBurst ? AUTO : i.preference === 'reliability' || adapt ? ROBUST : i.preference === 'speed' ? FAST : AUTO);
+  const speed = (i.generation ?? 'v81') === 'v8' ? FAST : SPEED81;
+  const profile = manual ?? (oneBurst ? AUTO : i.preference === 'reliability' || adapt ? ROBUST : i.preference === 'speed' ? speed : AUTO);
   const why = adapt
     ? `Automatic: V6 Robust (DBPSK r½) — the last transfer lost ${Math.round((i.observation?.loss ?? 0) * 100)} % of its first pass on this channel`
     : manual
@@ -86,7 +90,7 @@ export function chooseV71(i: V71Input): V71Decision {
     : i.preference === 'reliability'
       ? oneBurst ? 'Reliability: one-burst file (DBPSK r½), sent twice' : 'Reliability: V6 Robust (DBPSK r½)'
       : i.preference === 'speed'
-        ? oneBurst ? 'Speed: one-burst file — the proven V6 fast path' : 'Speed: faster data coding (r¾), light recovery'
+        ? oneBurst ? 'Speed: one-burst file — the proven V6 fast path' : `Speed: faster data coding (${speed === FAST ? 'r¾' : 'r⅔'}), light recovery`
         : 'Automatic: V6 default configuration';
   if (!i.protection) return { profile, protection: null, repeatSingle: 1, feedback: false, reason: `${why}; recovery layer off (V7 behaviour)` };
   const protection = V71_PROTECTION[i.preference];

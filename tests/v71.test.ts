@@ -431,7 +431,7 @@ describe('V7.1 hybrid recovery between two simulated devices (rendered audio bot
   }, 60000);
 
   it('no feedback at all (receiver never answers): the sender ends "unconfirmed" after bounded polls', async () => {
-    const p = await repairPair({ bytes: data, protection: PROT, feedback: false, listenMs: 2000 });
+    const p = await repairPair({ bytes: data, protection: PROT, feedback: false, listenMs: 2000, v81: false }); // V7.2/V8 polling (V8.1: tests/v81.test.ts)
     p.sender.start();
     await p.sim.run(p.finished, 60);
     expect(p.sender.state).toBe('unconfirmed');
@@ -478,7 +478,7 @@ describe('V7.1 strategy (what each preference does)', () => {
     expect(chooseV71({ ...base, preference: 'reliability', size: 241 }).profile.key).toBe('q6-robust');
   });
   it('multi-packet files: Speed = Fast r¾ + light recovery, Automatic = V6 Automatic + 25 %, Reliability = Robust + 35 %', () => {
-    expect(chooseV71({ ...base, preference: 'speed', size: 4096 }).profile.key).toBe('q6-fast');
+    expect(chooseV71({ ...base, preference: 'speed', size: 4096, generation: 'v8' }).profile.key).toBe('q6-fast'); // V8.1: q6-speed (tests/v81.test.ts)
     expect(chooseV71({ ...base, preference: 'auto', size: 4096 }).profile.key).toBe('q6-auto');
     expect(chooseV71({ ...base, preference: 'reliability', size: 4096 }).profile.key).toBe('q6-robust');
     expect(V71_PROTECTION.speed.ratio).toBeLessThan(V71_PROTECTION.auto.ratio);

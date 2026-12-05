@@ -36,6 +36,13 @@ export interface RepairPairOptions extends SimOptions {
   mime?: string;
   /** V8: receiver control keys (encrypted transfers from paired devices). */
   controlKeys?: Record<string, Uint8Array>;
+  /** V8.1 sender behaviour (default true); false = V7.2/V8. */
+  v81?: boolean;
+  checkpointRatio?: number;
+  /** V8.1: the sender's decoder combines failed reply copies (default true). */
+  combine?: boolean;
+  /** V8.1: the sender can stop its playback on DONE (default true). */
+  abort?: boolean;
   /** V8: sender-side check of a control payload (default: plain V7.1 decoding). */
   verifyControl?: (payload: Uint8Array, transferId: number) => ReturnType<typeof decodeRepairMessage>;
 }
@@ -44,13 +51,17 @@ export async function repairPair(o: RepairPairOptions) {
   const plan = await Q6Plan.create({ name: o.name ?? 'r.bin', mime: o.mime ?? 'application/octet-stream', bytes: o.bytes }, { profile: o.packetSize ? { ...(o.profile ?? getQ6Profile('q6-auto')!), packetSize: o.packetSize } : o.profile ?? getQ6Profile('q6-auto')!, maxFileSize: 1 << 21, tid: 0x7101, protection: o.protection });
   let sender: RepairSender | null = null;
   let requester: RepairRequester | null = null;
-  const txEngine = new ReceiverEngine({ profiles: [], sampleRate: SR, maxFileSize: 1 << 21, acceptData: false, quiet6: [Q6_BANDS[0]] }, (e) => {
+  const txEngine = new ReceiverEngine({ profiles: [], sampleRate: SR, maxFileSize: 1 << 21, acceptData: false, quiet6: [Q6_BANDS[0]], combineCopies: o.combine ?? true }, (e) => {
     if (e.kind === 'control' && e.origin.kind === 'q6' && e.frame.transferId === sender?.transferId) {
       const m = o.verifyControl ? o.verifyControl(e.frame.payload, e.frame.transferId) : decodeRepairMessage(e.frame.payload);
       if (m) sender.handle(m, o.adaptive === false ? undefined : e.frame.seq);
     } else if (e.kind === 'q6undecoded') sender?.noteUndecoded(e.stage);
+    else if (e.kind === 'sync' && e.link === 'q6') sender?.noteActivity();
   });
+  let verifiedAt: number | null = null;
+  let senderT0 = 0;
   const rxEngine = new ReceiverEngine({ profiles: [], sampleRate: SR, maxFileSize: 1 << 21, quiet6: [Q6_BANDS[0]] }, (e) => {
+    if (e.kind === 'receiver' && e.event.kind === 'verified' && verifiedAt === null) verifiedAt = sim.io('b').now();
     if (e.kind === 'trailer') requester?.trailer(e.transferId, e.listening, e.pass);
     else if (e.kind === 'q6activity') requester?.activity();
   });
@@ -86,11 +97,15 @@ export async function repairPair(o: RepairPairOptions) {
     maxPolls: o.maxPolls,
     adaptive: o.adaptive,
     blind: o.blind,
+    v81: o.v81,
+    checkpointRatio: o.checkpointRatio,
     io: {
+      abort: o.abort === false ? undefined : () => sim.abort('a'),
       now: txIo.now,
       setTimer: txIo.setTimer,
       clearTimer: txIo.clearTimer,
       play: async (bursts) => {
+        if (calls === 0) senderT0 = txIo.now();
         calls++;
         const trailer = bursts.find((b) => b.kind === 'trailer');
         pass = trailer ? trailer.seq : pass;
@@ -113,6 +128,14 @@ export async function repairPair(o: RepairPairOptions) {
   });
   const tid = (0x51600000 | plan.info.tid) >>> 0;
   return {
+    /** Receiver clock (ms, = sender clock in the simulator) when the SHA-256 verified, or null. */
+    verifiedAt: () => verifiedAt,
+    /** Sender air time (ms) after the receiver verified. */
+    airAfterVerify: () => {
+      if (verifiedAt === null) return null;
+      const v = verifiedAt - senderT0;
+      return sender!.snapshot().airLog.reduce((acc, x) => acc + Math.max(0, x.end - Math.max(v, x.start)), 0);
+    },
     sim, plan, sender, requester, rxEngine, txEngine, tid, replyLog,
     verifiedFile: () => rxEngine.receiver.getFile(tid)?.file ?? null,
     finished: () => ['confirmed', 'unconfirmed', 'failed', 'cancelled'].includes(sender!.state),

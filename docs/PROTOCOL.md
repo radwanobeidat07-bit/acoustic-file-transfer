@@ -627,3 +627,78 @@ HMAC-SHA-256(K_control, "AFT8 ctl v1" ‖ transferId u32 BE ‖ SHA-256(envelope
 Sent by a receiver whenever the META names a sender it holds a control key for; the sender of
 an encrypted transfer accepts DONE only in this form (NEED also in the plain 0x71 form when
 the receiver reports it lacks the description).
+
+# Version 8.1 additions (transfer coordination)
+
+No frame format changes: V8.1 changes what each side does with the V7.1/V7.2/V8 frames.
+Mixed V8/V8.1 pairs interoperate (V8.1 frames and messages are V8's). Rationale and
+measurements: [V8.1.md](V8.1.md).
+
+## Completion is absorbing (sender)
+
+- A valid DONE (plain 0x71, or 0x81 for an encrypted transfer) for the sender's transfer id
+  confirms the transfer **whatever its pass number and whatever the sender is doing**. V7.2/V8
+  accepted DONE only for the current pass and only while listening, so a late DONE (for an
+  earlier pass, or heard while a poll or repair pass was playing) was ignored.
+- On DONE: every timer, the second-copy guard and any queued pass are cancelled; playback still
+  in progress is stopped (`io.abort`). Nothing more is transmitted for that transfer.
+- After confirmation, NEED and duplicate DONE are ignored (logged).
+- NEED stays pass-gated (§ "Answers"): a NEED for an earlier pass is stale and is ignored.
+
+## First-pass checkpoint (sender)
+
+When the first pass's proactive recovery packets would take at least **2 listen windows** of air
+time (`checkpointRatio`, default 2; e.g. Reliability and Automatic files of several KiB,
+Reliability 1 KiB), the first pass is:
+
+```
+META · DATA × n · META · TRAILER(listening, pass 1)          ← checkpoint
+```
+
+- DONE → delivered; the proactive recovery packets are never played.
+- NEED → a targeted repair round (pass 2) in the **data mode** (it replaces the proactive
+  packets, which V8 also sent in the data mode); measured loss = need / n. Later rounds use the
+  V7.2 ladder unchanged.
+- No answer or an unreadable one at the end of the window → the proactive recovery packets
+  follow at once (still pass 1, ending with a TRAILER), then V7.2 behaviour (polls, blind pass).
+
+Otherwise the first pass is V8's (`META · DATA · REPAIR · META · TRAILER`).
+
+## Listening
+
+- A V6 preamble acquired on the sender's microphone while it listens (at least the reply
+  turnaround after its own playback) extends the window so that one reply can be received and
+  decoded, at most 3 times per window. The sender no longer polls over an answer that is
+  arriving.
+- Bounded silence: when the sender has heard nothing at all during the whole transfer (no
+  answer decoded, no preamble detected), it sends **one** poll after the blind pass instead of
+  two, then ends with "Transmission finished — delivery unconfirmed".
+
+## Copy combining (sender's decoder)
+
+The two copies of a reply differ only in bit 0 of the CONTROL sequence number (even, then odd)
+and in the CRC-32. Scrambling, the convolutional code and CRC-32 are linear over GF(2), so the
+coded-bit difference Δ is known for each body length. When two consecutive bursts of the same
+length (≤ 64 bytes) and mode, at most 300 ms apart, both fail the frame CRC, the decoder adds
+their soft bits (copy 2 sign-flipped where Δ = 1), Viterbi-decodes the sum and accepts it only
+if it passes the normal frame CRC-32 and parser — and, for an encrypted transfer, the 0x81 tag.
+
+## Receiver: completed transfers
+
+A receiver keeps the transfer ids it has verified (with their META) for 30 minutes, at most
+64. A TRAILER or poll for one of them is answered DONE even after the transfer has left the
+live table (4 entries); its bursts count as duplicates and never reopen it. A META with a
+different SHA-256 under a completed id starts a new transfer.
+
+## Decoder worker
+
+The worker forwards to a direct quiet sender every CONTROL payload whose version byte is 0x71
+**or 0x81**. (V8 forwarded only 0x71, so the authenticated answers of encrypted transfers never
+reached the sender in the browser: encrypted transfers could not be confirmed or repaired.) It
+also forwards V6 preamble locks on a sender's microphone (`q6sync`).
+
+## Speed profile
+
+Speed sends files of several packets with profile 67 `q6-speed`: META DQPSK r½, data DQPSK
+**r⅔**, 240-byte packets, recovery ≈ 12.5 % (V7.1–V8: `q6-fast`, data r¾). One-burst files are
+unchanged. Settings → Advanced → "Transfer coordination: V8" restores r¾ and the V7.2/V8 sender.

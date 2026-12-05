@@ -13,6 +13,7 @@ import { formatBytes } from '../utils/bytes';
 import { BiquadCascade, QuietFrontEnd } from '../modem/quiet6/dsp';
 import { Q6Demodulator, type Q6BurstInfo, type Q6DemodStatus } from '../modem/quiet6/demodulator';
 import { decodeQ6Frame, toV1Frames } from '../modem/quiet6/frames';
+import { combineControlCopies, type SoftBurst } from '../modem/quiet6/combine';
 import { FB as Q6_FB, Q6_PROFILES, rawBitrate as q6RawBitrate, validateBand, type Q6Band } from '../modem/quiet6/params';
 import { TransferReceiver, type ReceiverEvent, type TransferSnapshot } from './receiver';
 import { AudibleGate, type GateStats } from '../v7/audibleGate';
@@ -37,6 +38,8 @@ export interface EngineOptions {
    * false: it only needs CONTROL frames and must not reassemble its own playback.
    */
   acceptData?: boolean;
+  /** V8.1: decode two failed copies of a CONTROL reply from their combined soft bits (default true; false = V8). */
+  combineCopies?: boolean;
   /** V6 quiet receive: bands to listen on (each gets a band-isolating front end and a V6 demodulator). */
   quiet6?: Q6Band[];
   /** V6 receiver: high-pass the input of the V5 MFSK demodulators at this frequency (null/undefined = off, the V5 behaviour). */
@@ -251,7 +254,9 @@ export class ReceiverEngine {
   private q6Rejections: Q6Snapshot['rejections'] = [];
   private q6Corrupt = 0;
   private q6Journal: Q6JournalEntry[] = [];
-  private q6Stages = { headerRejected: 0, crcFailed: 0, decoded: 0, superseded: 0 };
+  private q6Stages: { headerRejected: number; crcFailed: number; decoded: number; superseded: number; combined?: number } = { headerRejected: 0, crcFailed: 0, decoded: 0, superseded: 0 };
+  /** V8.1: the last small burst per band whose body failed (copy combining). */
+  private q6Failed = new Map<string, SoftBurst>();
   private inputGaps = 0;
   private inputLost = 0;
 
@@ -551,12 +556,27 @@ export class ReceiverEngine {
     this.onEvent({ kind: 'q6activity', t: t1 });
     const entry: Q6JournalEntry = { t: t0, band: band.label, stage: 'decoded', score: info.score, snrDb: info.snrDb, levelDb: info.levelDb, cfoHz: info.cfoHz, evmDb: info.evmDb, correctedBits: info.correctedBits, impulseCells: info.impulseCells };
     const quality = `${info.mode.label}, SNR ${info.snrDb.toFixed(1)} dB, EVM ${info.evmDb.toFixed(1)} dB, offset ${info.cfoHz.toFixed(1)} Hz, sync ${info.score.toFixed(2)}, bits corrected ${info.correctedBits}${info.impulseCells ? `, impulse cells ${info.impulseCells}` : ''}${info.weakCarriers ? `, weak carriers ${info.weakCarriers}` : ''}`;
-    const r = decodeQ6Frame(body, this.options.maxFileSize);
+    let r = decodeQ6Frame(body, this.options.maxFileSize);
+    let combinedCopy = false;
+    // V8.1: two back-to-back reply copies that both failed: decode their combined soft bits.
+    const prev = this.q6Failed.get(band.key);
+    this.q6Failed.delete(band.key);
+    if (!r.ok && info.soft && this.options.combineCopies !== false) {
+      const cur: SoftBurst = { soft: info.soft, bodyLen: info.bodyBytes, mode: info.mode, startSample: info.startSample, endSample: info.endSample };
+      const combined = prev ? combineControlCopies(prev, cur) : null;
+      const rc = combined ? decodeQ6Frame(combined, this.options.maxFileSize) : null;
+      if (rc?.ok && rc.frame.type === 'control') {
+        this.q6Stages.combined = (this.q6Stages.combined ?? 0) + 1;
+        this.log('info', `V6 CONTROL recovered by combining two failed copies — ${quality}`, t1);
+        r = rc;
+        combinedCopy = true;
+      } else this.q6Failed.set(band.key, cur);
+    }
     if (r.ok && r.frame.type === 'control') {
       // V7 quiet control message (connected workflow): routed like any CONTROL frame.
       this.stats.valid++;
       this.q6Stages.decoded++;
-      this.journal({ ...entry, frame: 'CONTROL', outcome: 'control' });
+      this.journal({ ...entry, frame: 'CONTROL', outcome: 'control', ...(combinedCopy ? { reason: 'combined from two copies' } : {}) });
       this.onEvent({ kind: 'control', frame: toV1Frames(r.frame, 0)[0], origin: { kind: 'q6', t: t1, q6: { snrDb: info.snrDb, score: info.score } } });
       return;
     }

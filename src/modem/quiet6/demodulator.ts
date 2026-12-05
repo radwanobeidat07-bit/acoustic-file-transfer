@@ -30,6 +30,7 @@
 import { codedLength, convEncode, viterbiDecode } from '../../dsp/convolutional';
 import { getFFT } from '../../dsp/fft';
 import { permutation, scramble } from '../../dsp/interleaver';
+import { SOFT_MAX_BODY } from './combine';
 import {
   bodySymbols, carrierCount, CARRIER_HZ, decodeBurstHeader, FB, FFT_OFFSET, HEADER_BYTES, HEADER_CODED_BITS, headerSymbols, NFFT, PRE_BLOCKS, preambleValues,
   SCRAMBLE_Q6, SYM, type Q6Band, type Q6Mode,
@@ -56,6 +57,8 @@ export interface Q6BurstInfo {
   correctedBits: number;
   /** (V7.1) Received in-band signal level from the preamble (dBFS, passband RMS equivalent). */
   levelDb: number;
+  /** (V8.1) Deinterleaved soft bits before Viterbi decoding, for small bodies (≤ SOFT_MAX_BODY): copy combining. */
+  soft?: Float32Array;
 }
 
 export interface Q6Sink {
@@ -830,6 +833,7 @@ export class Q6Demodulator {
       weakCarriers: weak,
       correctedBits: corrected,
       levelDb: 10 * Math.log10(this.h2.reduce((a, b) => a + b, 0) / 2048 + 1e-20),
+      soft: this.bodyLen <= SOFT_MAX_BODY ? comb : undefined,
     };
     this.bursts++;
     this.lastBurst = info;

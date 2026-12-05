@@ -584,3 +584,41 @@ SECTION=baseline npm run bench:v8   # also: long, ablation, security, merge
 
 Physical procedures (iPhone microphone, pairing, encrypted transfer): [V8.md](V8.md) §9.
 Physical V8 results: **none yet**.
+
+# V8.1 testing
+
+## Automated (V8.1 additions)
+
+```
+npm test                              # includes tests/v81.test.ts (23) — 463 tests in total
+SECTION=speed npm run bench:v81       # also: versions, reverse, dead, checkpoint, then SECTION=merge
+```
+
+`tests/v81.test.ts` (23):
+
+- **Absorbing completion** (deterministic clock): a DONE for an earlier pass confirms (V8
+  ignored it); DONE during playback stops it at once and nothing is transmitted afterwards;
+  NEED and duplicate DONE after confirmation change nothing; a stale NEED never starts a round.
+- **Checkpoint**: data first and no recovery packets before the TRAILER; DONE → no recovery
+  packets ever played; silence → the proactive packets follow in the same pass; NEED → targeted
+  round with loss counted over the data packets; the default threshold keeps the V8 first pass
+  for short files; `v81: false` never uses it.
+- **Listening and bounds**: a preamble near the end of the window extends it (≤ 3 times);
+  with nothing ever heard, one poll after the blind pass (V8: two); phases transmitting →
+  listening → repair requested → repairing → delivered; the report carries the phase and the
+  transmission log.
+- **Receiver completed cache**: a verified transfer evicted from the live table still reports
+  verified, a duplicate burst does not reopen it, and the requester answers DONE.
+- **Copy combining**: the two copies differ by exactly the precomputed Δ; combined soft bits
+  decode where single copies fail; pairs too far apart or of different lengths are refused.
+- **Worker filter**: 0x71 and 0x81 replies are forwarded (the V8 predicate rejected 0x81).
+- **Speed profile and settings**: r⅔ for multi-packet Speed, r¾ with V8 coordination,
+  one-burst files unchanged; the coordination setting defaults to V8.1 and migrates.
+- **Waveform level** (rendered audio both ways): Reliability 1 KiB clean confirmed with
+  < 2 s sent after verification (V8: > 5 s); Speed 1 KiB with two lost packets repaired and
+  confirmed; dead reverse channel → file delivered, sender "unconfirmed" sooner than V8.
+
+The V7.1/V7.2 tests that describe the earlier sender and the r¾ Speed profile are pinned to
+the V8 behaviour (`v81: false`, `generation: 'v8'`).
+
+Physical procedures: [V8.1.md](V8.1.md) §9. Physical V8.1 results: **none yet**.

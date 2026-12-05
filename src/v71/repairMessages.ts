@@ -37,6 +37,18 @@ export function isRepairPayload(p: Uint8Array): boolean {
   return p.length >= 3 && p[0] === REPAIR_MSG_VERSION;
 }
 
+/** V8 authenticated NEED/DONE (src/security/controlAuth.ts): version byte 0x81 + body + 16-byte tag. */
+export const AUTH_REPAIR_MSG_VERSION = 0x81;
+
+/**
+ * V8.1: any repair feedback the direct quiet sender must see — plain V7.1 (0x71) or V8
+ * authenticated (0x81). (V8 forwarded only 0x71 from the decoder worker, so the answers of
+ * encrypted transfers never reached the sender in the browser.)
+ */
+export function isFeedbackPayload(p: Uint8Array): boolean {
+  return p.length >= 3 && (p[0] === REPAIR_MSG_VERSION || p[0] === AUTH_REPAIR_MSG_VERSION);
+}
+
 export function decodeRepairMessage(p: Uint8Array): RepairMessage | null {
   if (!isRepairPayload(p)) return null;
   if (p[1] === RepairMsgType.Done) return p.length === 3 ? { type: 'done', pass: p[2] } : null;

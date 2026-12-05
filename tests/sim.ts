@@ -55,7 +55,9 @@ export class AcousticSim {
   t = 0;
   private timers: Array<{ at: number; id: number; cb: () => void }> = [];
   private nextTimer = 1;
-  private txWaiters: Array<{ end: number; resolve: () => void }> = [];
+  private txWaiters: Array<{ end: number; resolve: () => void; who: 'a' | 'b' }> = [];
+  /** Segments of each endpoint's transmissions still playing (for abort). */
+  private active: Record<'a' | 'b', Segment[]> = { a: [], b: [] };
   private txCount = { a: 0, b: 0 };
   /** Transmissions dropped by fault injection. */
   dropped = 0;
@@ -90,12 +92,35 @@ export class AcousticSim {
         const start = Math.max(this.t, me.busyUntil) + Math.round(((this.o.outputLatencyMs ?? 15) / 1000) * SR);
         me.busyUntil = start + samples.length;
         const n = this.txCount[self]++;
+        const lat = Math.round(((this.o.inputLatencyMs ?? 0) / 1000) * SR);
         if (this.o.dropTx?.(self, n)) this.dropped++;
-        else other.segments.push({ start: start + Math.round(((this.o.inputLatencyMs ?? 0) / 1000) * SR), samples: channel(samples, start / SR) });
-        if ((this.o.selfEcho ?? 0.4) > 0) me.segments.push({ start, samples: samples.map((v) => v * (this.o.selfEcho ?? 0.4)) });
-        return new Promise<void>((resolve) => this.txWaiters.push({ end: start + samples.length, resolve }));
+        else {
+          const seg = { start: start + lat, samples: channel(samples, start / SR), lat };
+          other.segments.push(seg);
+          this.active[self].push(seg);
+        }
+        if ((this.o.selfEcho ?? 0.4) > 0) {
+          const seg = { start, samples: samples.map((v) => v * (this.o.selfEcho ?? 0.4)), lat: 0 };
+          me.segments.push(seg);
+          this.active[self].push(seg);
+        }
+        return new Promise<void>((resolve) => this.txWaiters.push({ end: start + samples.length, resolve, who: self }));
       },
     };
+  }
+
+  /** Stop endpoint `self`'s playback now (like AcousticPlayer.stop): the rest of its audio is never heard. */
+  abort(self: 'a' | 'b'): void {
+    const me = self === 'a' ? this.a : this.b;
+    for (const seg of this.active[self]) {
+      const keep = Math.max(0, Math.min(seg.samples.length, this.t + (seg as Segment & { lat: number }).lat - seg.start));
+      seg.samples = seg.samples.subarray(0, keep);
+    }
+    this.active[self] = [];
+    me.busyUntil = Math.min(me.busyUntil, this.t);
+    const mine = this.txWaiters.filter((w) => w.who === self);
+    this.txWaiters = this.txWaiters.filter((w) => w.who !== self);
+    for (const w of mine) w.resolve();
   }
 
   private input(e: Endpoint, from: number, n: number): Float32Array {
@@ -125,6 +150,7 @@ export class AcousticSim {
         this.timers.shift();
         due.cb();
       }
+      for (const k of ['a', 'b'] as const) this.active[k] = this.active[k].filter((sg) => sg.start + sg.samples.length > this.t);
       const ready = this.txWaiters.filter((w) => w.end <= this.t);
       this.txWaiters = this.txWaiters.filter((w) => w.end > this.t);
       for (const w of ready) w.resolve();

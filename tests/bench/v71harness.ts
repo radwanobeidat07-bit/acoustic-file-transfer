@@ -95,6 +95,9 @@ export interface Config {
   packetSize?: number;
   /** V7.2 sender/receiver repair behaviour (two-way runs); false/undefined = V7.1. */
   adaptive?: boolean;
+  /** V8.1 transfer coordination (two-way runs); false/undefined = V7.2/V8 (the earlier benchmarks). */
+  v81?: boolean;
+  checkpointRatio?: number;
 }
 
 const P = (k: string) => getQ6Profile(k)!;
@@ -261,6 +264,10 @@ export interface TwoWayResult {
   undecodedAnswers?: number;
   /** Receiver replies played (each NEED/DONE transmission). */
   replies?: number;
+  /** V8.1: seconds of sender transmission after the receiver verified (null if never verified). */
+  airAfterVerifySec?: number | null;
+  /** V8.1: the first pass stopped at a checkpoint. */
+  checkpoint?: boolean;
 }
 
 /** Two-way channel overrides (asymmetric links). */
@@ -281,6 +288,9 @@ export async function twoWay(data: Uint8Array, c: Config, ch: ChannelSpec, trial
     forward: links.forward ?? fader(ch, trial * 2 + 1), reverse: links.reverse ?? fader(ch, trial * 2 + 2),
     noiseReceiver: links.noiseReceiver ?? noise, noiseSender: links.noiseSender ?? noise, seed: trial,
     adaptive: !!c.adaptive,
+    v81: !!c.v81,
+    combine: !!c.v81,
+    checkpointRatio: c.checkpointRatio,
   });
   let verifiedAt: number | null = null;
   p.sender.start();
@@ -298,5 +308,6 @@ export async function twoWay(data: Uint8Array, c: Config, ch: ChannelSpec, trial
     firstPassSec: s.timing.firstPassMs !== null ? s.timing.firstPassMs / 1000 : null,
     robustPasses: s.robustPasses, blindPasses: s.blindPasses, repairAirSec: s.timing.repairAirMs / 1000, airSec: s.timing.airMs / 1000,
     answers: s.answersHeard, undecodedAnswers: s.undecodedAnswers, replies: p.replyLog.length,
+    airAfterVerifySec: p.airAfterVerify() === null ? null : p.airAfterVerify()! / 1000, checkpoint: s.checkpoint,
   };
 }

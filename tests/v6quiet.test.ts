@@ -105,7 +105,7 @@ describe('V6 modem', () => {
     expect(validateBand(near, 44100)).toEqual([]);
     expect(validateBand(Q6_BANDS.find((b) => b.key === 'ultra')!, 44100)).toEqual([]);
     expect(validateBand(near, 32000).length).toBe(1);
-    expect(Q6_PROFILES.map((p) => p.id)).toEqual([60, 61, 62, 63, 64, 65, 66]);
+    expect(Q6_PROFILES.map((p) => p.id)).toEqual([60, 61, 62, 63, 64, 65, 66, 67]); // 67: V8.1 Speed (DQPSK r2/3)
   });
 
   it('burst header round trip and CRC-8 rejection', () => {

@@ -15,7 +15,7 @@ import { TransmissionPlan } from '../transfer/sender';
 import { toHex } from '../utils/bytes';
 import { compressionAvailable } from '../utils/compression';
 import { RepairRequester } from '../v71/repairRequester';
-import { isRepairPayload } from '../v71/repairMessages';
+import { isFeedbackPayload } from '../v71/repairMessages';
 import type { FromWorker, LinkCommand, SessionInit, SpectrumRequest, ToneReport, ToWorker } from './messages';
 
 interface WorkerScope {
@@ -37,6 +37,8 @@ let txSeq = 0;
 let requester: RepairRequester | null = null;
 /** V8: per-pair control keys of trusted senders (authenticated repair replies for encrypted transfers). */
 let controlKeys: Record<string, Uint8Array> = {};
+/** V8.1: this worker serves a direct quiet sender's microphone (no file data accepted). */
+let senderMic = false;
 const txPending = new Map<number, () => void>();
 
 /** Session I/O backed by the main thread's speaker and this worker's timers. */
@@ -207,6 +209,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
   const msg = ev.data;
   switch (msg.type) {
     case 'init': {
+      senderMic = msg.acceptData === false;
       engine = new ReceiverEngine(
         {
           profiles: msg.profiles,
@@ -229,7 +232,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
             else if (e.kind === 'receiver') link.handleReceiverEvent(e.event);
           } else if (e.kind === 'control') {
             // V7.1 repair feedback (NEED / DONE) goes to the main thread (direct quiet sender).
-            if (e.origin.kind === 'q6' && isRepairPayload(e.frame.payload)) {
+            if (e.origin.kind === 'q6' && isFeedbackPayload(e.frame.payload)) {
               const payload = e.frame.payload.slice();
               post({ type: 'q6control', transferId: e.frame.transferId, payload, seq: e.frame.seq, t: e.origin.t }, [payload.buffer]);
             }
@@ -237,6 +240,9 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
             rxSession?.handleControl(e.frame, e.origin);
           } else if (e.kind === 'sync' && e.link !== 'q6') {
             sender?.handleSync(e.link);
+          } else if (e.kind === 'sync' && e.link === 'q6' && senderMic) {
+            // V8.1: a direct quiet sender's microphone (no data accepted): an answer may be arriving.
+            post({ type: 'q6sync' });
           } else if (e.kind === 'burst') {
             rxSession?.handleBurst(e.info, e.transferIds);
           } else if (e.kind === 'receiver') {

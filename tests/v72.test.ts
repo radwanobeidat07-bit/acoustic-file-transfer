@@ -366,7 +366,8 @@ describe('V7.2 Automatic adapts to the last measured first-pass loss (memory onl
     expect(chooseV71({ ...base, preference: 'auto', observation: { t: 0, modeId: 1, loss: 0.2 } }).profile.key).toBe('q6-auto');
     expect(chooseV71({ ...base, preference: 'auto', observation: { t: 0, modeId: 3, loss: 0.95 } }).profile.key).toBe('q6-robust');
     expect(chooseV71({ ...base, preference: 'auto', observation: { t: 0, modeId: 3, loss: 0.7 } }).profile.key).toBe('q6-auto');
-    expect(chooseV71({ ...base, preference: 'speed', observation: heavy }).profile.key).toBe('q6-fast');
+    expect(chooseV71({ ...base, preference: 'speed', observation: heavy, generation: 'v8' }).profile.key).toBe('q6-fast');
+    expect(chooseV71({ ...base, preference: 'speed', observation: heavy }).profile.key).toBe('q6-speed'); // V8.1 default
     expect(chooseV71({ ...base, preference: 'reliability', observation: heavy }).profile.key).toBe('q6-robust');
     expect(chooseV71({ ...base, size: 50, preference: 'auto', observation: heavy }).profile.key).toBe('q6-auto');
     expect(mem.speedShouldSuggestAutomatic({ t: 0, modeId: 3, loss: 0.75 })).toBe(true);

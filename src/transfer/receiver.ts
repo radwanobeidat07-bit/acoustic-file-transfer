@@ -126,6 +126,14 @@ class TransferState {
 export class TransferReceiver {
   private transfers = new Map<number, TransferState>();
   private readonly maxTransfers: number;
+  /**
+   * V8.1: recently verified transfers (metadata only, never file contents), kept after the
+   * live state is evicted so that a late packet, poll or repeated pass of a completed
+   * transfer is recognised as completed instead of reopening it.
+   */
+  private completed = new Map<number, { meta: FileMeta; at: number }>();
+  static readonly COMPLETED_MAX = 64;
+  static readonly COMPLETED_TTL = 30 * 60;
   private pending: Promise<void>[] = [];
 
   constructor(
@@ -138,15 +146,31 @@ export class TransferReceiver {
   private get(transferId: number, time: number): TransferState {
     let t = this.transfers.get(transferId);
     if (!t) {
+      this.expireCompleted(time);
       if (this.transfers.size >= this.maxTransfers) {
         let oldest: TransferState | null = null;
         for (const s of this.transfers.values()) if (!oldest || s.lastTime < oldest.lastTime) oldest = s;
         if (oldest) this.transfers.delete(oldest.transferId);
       }
       t = new TransferState(transferId, time, time);
+      const done = this.completed.get(transferId);
+      if (done) {
+        // V8.1: a completed transfer seen again: stays completed (its packets count as duplicates).
+        t.meta = done.meta;
+        t.status = 'verified';
+      }
       this.transfers.set(transferId, t);
     }
     return t;
+  }
+
+  private expireCompleted(time: number): void {
+    for (const [id, c] of this.completed) if (time - c.at > TransferReceiver.COMPLETED_TTL || time < c.at - 1) this.completed.delete(id);
+  }
+
+  /** V8.1: the transfer is known to be verified (live or in the completed-transfer cache). */
+  isCompleted(transferId: number): boolean {
+    return this.transfers.get(transferId)?.status === 'verified' || this.completed.has(transferId);
   }
 
   /** Expected payload length of packet `seq` given validated metadata. */
@@ -184,6 +208,13 @@ export class TransferReceiver {
     }
     t.metaFrames++;
     t.lastTime = time;
+    if (t.meta && t.status === 'verified' && !bytesEqual(t.meta.sha256, r.meta.sha256)) {
+      // V8.1: a different file under the id of a completed transfer (16-bit ids can repeat): start afresh.
+      this.completed.delete(t.transferId);
+      const fresh = new TransferState(t.transferId, time, time);
+      this.transfers.set(t.transferId, fresh);
+      return this.onMeta(fresh, frame, time);
+    }
     if (t.meta) {
       const m = t.meta;
       if (m.fileSize !== r.meta.fileSize || m.packetSize !== r.meta.packetSize || !bytesEqual(m.sha256, r.meta.sha256)) {
@@ -435,6 +466,9 @@ export class TransferReceiver {
     t.status = 'verified';
     t.failure = null;
     t.file = original;
+    this.completed.delete(t.transferId);
+    this.completed.set(t.transferId, { meta, at: t.lastTime });
+    while (this.completed.size > TransferReceiver.COMPLETED_MAX) this.completed.delete(this.completed.keys().next().value!);
     t.packets.clear();
     t.repairs.clear();
     t.repairBytes = 0;
@@ -456,7 +490,11 @@ export class TransferReceiver {
   /** Compact state of one transfer for session feedback (null if unknown). */
   transferInfo(transferId: number): { meta: FileMeta | null; status: TransferStatus; received: number } | null {
     const t = this.transfers.get(transferId);
-    if (!t) return null;
+    if (!t) {
+      // V8.1: verified earlier and since evicted: still complete (a late poll gets DONE, not "need everything").
+      const c = this.completed.get(transferId);
+      return c ? { meta: c.meta, status: 'verified', received: c.meta.packetCount } : null;
+    }
     return { meta: t.meta, status: t.status, received: t.status === 'verified' && t.meta ? t.meta.packetCount : t.packets.size };
   }
 

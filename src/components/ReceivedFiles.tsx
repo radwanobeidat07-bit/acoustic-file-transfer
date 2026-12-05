@@ -100,8 +100,8 @@ export function SuccessCard({ file, onDismiss }: { file: ReceivedEntry; onDismis
         <dd>✓ SHA-256 verified</dd>
         {secs !== null && (
           <>
-            <dt>Reception time</dt>
-            <dd title="Measured on this device: from the first to the last decoded packet of this file">
+            <dt>Reception time (this device)</dt>
+            <dd title="Measured on this device: from the first decoded burst of this file to the last one needed to rebuild it. It does not include the sender's confirmation, which happens afterwards on the sending device.">
               {secs.toFixed(1)} s · ≈ {Math.round((file.bytes.length * 8) / secs)} bit/s
             </dd>
           </>

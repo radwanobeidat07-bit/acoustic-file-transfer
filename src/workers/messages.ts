@@ -140,6 +140,8 @@ export type FromWorker =
   | { type: 'q6control'; transferId: number; payload: Uint8Array; seq: number; t: number }
   /** V7.2: a quiet burst was acquired but could not be decoded (stream time t, seconds). */
   | { type: 'q6undecoded'; stage: 'header-rejected' | 'crc-failed'; t: number }
+  /** V8.1: a quiet preamble was acquired (an answer may be arriving). */
+  | { type: 'q6sync' }
   /** V4 link-layer state (discovery, connection, session, queue). */
   | { type: 'link'; link: LinkSnapshot; error?: string }
   | { type: 'session'; sender: SenderStats | null; receiver: ReceiverSessionSnapshot | null; planInfo: { originalSize: number; payloadSize: number; compression: number; name: string; sha256: string; prepMs: number } | null };

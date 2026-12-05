@@ -27,6 +27,8 @@ export interface SessionCallbacks {
   onQ6Control?(transferId: number, payload: Uint8Array, seq: number): void;
   /** V7.2: a quiet burst was acquired but not decoded. */
   onQ6Undecoded?(stage: 'header-rejected' | 'crc-failed'): void;
+  /** V8.1: a quiet preamble was acquired (sender microphones only). */
+  onQ6Sync?(): void;
   /** V8: the live microphone pipeline changed health (interruption, mute, end, recovery). */
   onAudioState?(h: AudioHealth): void;
 }
@@ -89,6 +91,7 @@ function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Fl
     else if (m.type === 'spectrum') cb.onSpectrum?.(m);
     else if (m.type === 'q6control') cb.onQ6Control?.(m.transferId, m.payload, m.seq);
     else if (m.type === 'q6undecoded') cb.onQ6Undecoded?.(m.stage);
+    else if (m.type === 'q6sync') cb.onQ6Sync?.();
     else if (m.type === 'snapshot') cb.onSnapshot(m.snapshot);
     else if (m.type === 'logs') cb.onLogs(m.entries);
     else if (m.type === 'file') cb.onFile(m);

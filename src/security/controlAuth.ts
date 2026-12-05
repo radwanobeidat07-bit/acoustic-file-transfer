@@ -20,10 +20,10 @@
  */
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { decodeRepairMessage, REPAIR_MSG_VERSION, type RepairMessage } from '../v71/repairMessages';
+import { AUTH_REPAIR_MSG_VERSION, decodeRepairMessage, REPAIR_MSG_VERSION, type RepairMessage } from '../v71/repairMessages';
 import { concatBytes, constantTimeEqual } from './bytes';
 
-export const AUTH_REPAIR_VERSION = 0x81;
+export const AUTH_REPAIR_VERSION = AUTH_REPAIR_MSG_VERSION;
 export const CONTROL_TAG_BYTES = 16;
 const LABEL = new TextEncoder().encode('AFT8 ctl v1');
 

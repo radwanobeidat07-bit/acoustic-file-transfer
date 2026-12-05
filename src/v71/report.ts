@@ -41,13 +41,18 @@ export function senderReport(r: SenderReportInput): string {
     `generated: ${new Date().toISOString()} (event times: ms since the first pass started, this device's monotonic clock)`,
     `file: ${r.file.name} · ${r.file.size} B · SHA-256 ${r.file.sha256}`,
     `plan: ${r.profile} · preference ${r.preference} · ${r.file.packets} source packet(s) of ≤ ${r.file.packetSize} B · ${r.file.repairs} first-pass recovery packet(s) · ${r.file.groups} group(s)`,
-    `state: ${sn.state} — ${sn.status}`,
+    `state: ${sn.state} (phase ${sn.phase ?? '—'}) — ${sn.status}`,
+    `coordination: ${sn.checkpoint ? 'V8.1 checkpoint (recovery packets held back until the receiver answered)' : 'first pass with recovery packets'}`,
     `passes: ${sn.pass} · repair rounds ${sn.repairPasses} (robust ${sn.robustPasses}, blind ${sn.blindPasses}) · extra recovery packets ${sn.extraRepairs} · last repair mode ${sn.lastRepairMode ?? '—'} · last measured loss ${sn.lastLoss === null ? '—' : `${Math.round(sn.lastLoss * 100)} %`}`,
     `answers: decoded ${sn.answersHeard} (NEED acted on ${sn.needsHeard}) · detected but undecodable ${sn.undecodedAnswers} · listen window ${sn.listenMs} ms`,
     `timing: first pass ${sn.timing.firstPassMs === null ? '—' : `${s(sn.timing.firstPassMs)} s`} · confirmed ${sn.timing.confirmedMs === null ? '—' : `${s(sn.timing.confirmedMs)} s`} · air time ${s(sn.timing.airMs)} s (repair ${s(sn.timing.repairAirMs)} s)`,
     micLine(r.mic),
   ];
   if (r.micNote) lines.push(`microphone note: ${r.micNote}`);
+  if (sn.airLog?.length) {
+    lines.push('', 'transmissions (start → end, s since the first pass started):');
+    for (const x of sn.airLog) lines.push(`  ${s(x.start).padStart(7)} → ${s(x.end).padStart(7)} s  ${x.what}`);
+  }
   lines.push('', 'events:');
   for (const e of sn.events) lines.push(`  ${s(e.t).padStart(7)} s  pass ${e.pass}  ${e.kind}${e.detail ? ` — ${e.detail}` : ''}`);
   return lines.join('\n');

@@ -94,6 +94,8 @@ export const Q6_PROFILES: Q6Profile[] = [
   { id: 64, key: 'q6-high', name: 'V6 Quieter · 19–20 kHz (metadata DBPSK, data DQPSK)', band: band('high'), metaMode: mode(0), mode: mode(1), packetSize: 200 },
   { id: 65, key: 'q6-compat', name: 'V6 Compatibility · 17.5–19 kHz (metadata DBPSK, data DQPSK)', band: band('compat'), metaMode: mode(0), mode: mode(1), packetSize: 240 },
   { id: 66, key: 'q6-ultra', name: 'V6 Ultrasonic · 20–21 kHz (experimental; metadata DBPSK, data DQPSK)', band: band('ultra'), metaMode: mode(0), mode: mode(1), packetSize: 200, experimental: true },
+  // V8.1 Speed: V6 Fast with rate-2/3 data coding (physical V7.2 and V8 reports: r3/4 lost packets on the user's laptop → phone link).
+  { id: 67, key: 'q6-speed', name: 'V8.1 Speed · 18.5–20 kHz · DQPSK r2/3', band: band('near'), metaMode: mode(1), mode: mode(2), packetSize: 240 },
 ];
 export const DEFAULT_Q6_PROFILE = Q6_PROFILES[0];
 
