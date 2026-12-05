@@ -1,4 +1,23 @@
-# Acoustic File Transfer — V8
+# Acoustic File Transfer — V8.1
+
+> **V8.1** makes transfers end cleanly. It is based on the physical V8 report (Speed 1 KiB lost
+> packets and recovered for ~30 s without success; Reliability 1 KiB kept transmitting after
+> the receiver showed success).
+> - **Stop after delivery:** a receiver's "done" is final in any state and stops playback at
+>   once. When the first pass's recovery packets are long, the sender asks first and plays them
+>   only if they are needed (Reliability 1 KiB, simulated: 8.8 s → 1.3 s of sound after the
+>   receiver verified).
+> - **Answers get through more often:** the two copies of each answer are combined before
+>   decoding (≈ +1.5–2 dB). Encrypted transfers can be confirmed again: V8's decoder worker
+>   dropped their authenticated answers.
+> - **Speed:** data coding r⅔ instead of r¾ (+9 % air time). Simulated first attempt: 5 KiB at
+>   fading ≈ 12 dB, 35 % → 90 %.
+> - Sender statuses come from its state machine: Transmitting · Repairing missing data ·
+>   Awaiting confirmation · Delivered successfully · Transmission finished — delivery
+>   unconfirmed · Transfer failed.
+>
+> Simulation only; **no physical V8.1 test yet**. With no reverse path at all, the sender still
+> keeps trying for a bounded time after delivery. Details: [docs/V8.1.md](docs/V8.1.md).
 
 > **V8** fixes microphone start on iPhone, makes results unmistakable, and adds optional
 > encryption between paired devices.
@@ -276,6 +295,7 @@ transfers. Compression gains are reported separately and never counted as modem 
 
 ## Documentation
 
+- [docs/V8.1.md](docs/V8.1.md) — V8.1 diagnosis of the V8 physical report, absorbing completion, checkpoint, answer combining, Speed r⅔, results, physical procedures ([benchmark](docs/benchmark-v81-results.md))
 - [docs/V8.md](docs/V8.md) — V8 iPhone microphone diagnosis and fix, receiver/sender states, performance baseline and ablation, engineering report, physical procedures ([benchmark](docs/benchmark-v8-results.md))
 - [docs/SECURITY.md](docs/SECURITY.md) — V8 threat model, pairing (SPAKE2), encrypted envelope (HPKE), authenticated repair, storage, limitations
 - [docs/V7.2.md](docs/V7.2.md) — V7.2 diagnosis of Speed-mode failures, adaptive repair, answer channel, diagnostics, results, engineering report, physical procedure ([benchmark](docs/benchmark-v72-results.md))

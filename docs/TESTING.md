@@ -621,4 +621,4 @@ SECTION=speed npm run bench:v81       # also: versions, reverse, dead, checkpoin
 The V7.1/V7.2 tests that describe the earlier sender and the r¾ Speed profile are pinned to
 the V8 behaviour (`v81: false`, `generation: 'v8'`).
 
-Physical procedures: [V8.1.md](V8.1.md) §9. Physical V8.1 results: **none yet**.
+Physical procedures: [V8.1.md](V8.1.md) §8. Physical V8.1 results: **none yet**.

@@ -1,0 +1,392 @@
+{
+ "section": "dead",
+ "scale": 1,
+ "generated": "2026-12-05T14:50:15.963Z",
+ "rows": [
+  {
+   "size": 1024,
+   "pref": "speed",
+   "version": "v8",
+   "trials": 4,
+   "runs": [
+    {
+     "ok": true,
+     "end": 40.256,
+     "after": 16.211333333333332,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 40.256,
+     "after": 16.211333333333332,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 40.256,
+     "after": 16.211333333333332,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 40.256,
+     "after": 16.19,
+     "state": "unconfirmed"
+    }
+   ]
+  },
+  {
+   "size": 1024,
+   "pref": "speed",
+   "version": "v81",
+   "trials": 4,
+   "runs": [
+    {
+     "ok": true,
+     "end": 37.781333333333336,
+     "after": 15.704333333333334,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 37.781333333333336,
+     "after": 15.704333333333334,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 37.781333333333336,
+     "after": 15.704333333333334,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 37.781333333333336,
+     "after": 15.704333333333334,
+     "state": "unconfirmed"
+    }
+   ]
+  },
+  {
+   "size": 1024,
+   "pref": "auto",
+   "version": "v8",
+   "trials": 4,
+   "runs": [
+    {
+     "ok": true,
+     "end": 49.408,
+     "after": 22.056666666666665,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 49.408,
+     "after": 22.056666666666665,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 49.408,
+     "after": 22.056666666666665,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 49.408,
+     "after": 22.056666666666665,
+     "state": "unconfirmed"
+    }
+   ]
+  },
+  {
+   "size": 1024,
+   "pref": "auto",
+   "version": "v81",
+   "trials": 4,
+   "runs": [
+    {
+     "ok": true,
+     "end": 46.208,
+     "after": 21.523666666666664,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 46.208,
+     "after": 21.523666666666664,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 46.208,
+     "after": 21.523666666666664,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 46.208,
+     "after": 21.523666666666664,
+     "state": "unconfirmed"
+    }
+   ]
+  },
+  {
+   "size": 1024,
+   "pref": "reliability",
+   "version": "v8",
+   "trials": 4,
+   "runs": [
+    {
+     "ok": true,
+     "end": 59.221333333333334,
+     "after": 23.446,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 59.221333333333334,
+     "after": 23.446,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 59.221333333333334,
+     "after": 23.446,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 59.221333333333334,
+     "after": 23.446,
+     "state": "unconfirmed"
+    }
+   ]
+  },
+  {
+   "size": 1024,
+   "pref": "reliability",
+   "version": "v81",
+   "trials": 4,
+   "runs": [
+    {
+     "ok": true,
+     "end": 60.16,
+     "after": 22.934666666666665,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 60.16,
+     "after": 22.934666666666665,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 60.16,
+     "after": 22.934666666666665,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 60.16,
+     "after": 22.934666666666665,
+     "state": "unconfirmed"
+    }
+   ]
+  },
+  {
+   "size": 5120,
+   "pref": "speed",
+   "version": "v8",
+   "trials": 4,
+   "runs": [
+    {
+     "ok": true,
+     "end": 88.02133333333333,
+     "after": 40.44866666666666,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 88.02133333333333,
+     "after": 40.44866666666666,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 88.02133333333333,
+     "after": 40.44866666666666,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 88.02133333333333,
+     "after": 40.44866666666666,
+     "state": "unconfirmed"
+    }
+   ]
+  },
+  {
+   "size": 5120,
+   "pref": "speed",
+   "version": "v81",
+   "trials": 4,
+   "runs": [
+    {
+     "ok": true,
+     "end": 88.14933333333333,
+     "after": 40.21333333333334,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 88.14933333333333,
+     "after": 40.23466666666666,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 88.14933333333333,
+     "after": 40.21333333333334,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 88.14933333333333,
+     "after": 40.23466666666666,
+     "state": "unconfirmed"
+    }
+   ]
+  },
+  {
+   "size": 5120,
+   "pref": "auto",
+   "version": "v8",
+   "trials": 4,
+   "runs": [
+    {
+     "ok": true,
+     "end": 119.18933333333334,
+     "after": 58.39,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 119.18933333333334,
+     "after": 58.39,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 119.18933333333334,
+     "after": 58.39,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 119.18933333333334,
+     "after": 58.39,
+     "state": "unconfirmed"
+    }
+   ]
+  },
+  {
+   "size": 5120,
+   "pref": "auto",
+   "version": "v81",
+   "trials": 4,
+   "runs": [
+    {
+     "ok": true,
+     "end": 120.10666666666667,
+     "after": 57.879,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 120.10666666666667,
+     "after": 57.879,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 120.10666666666667,
+     "after": 57.879,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 120.10666666666667,
+     "after": 57.857666666666674,
+     "state": "unconfirmed"
+    }
+   ]
+  },
+  {
+   "size": 5120,
+   "pref": "reliability",
+   "version": "v8",
+   "trials": 4,
+   "runs": [
+    {
+     "ok": true,
+     "end": 184.256,
+     "after": 83.94466666666668,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 184.256,
+     "after": 83.94466666666668,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 184.256,
+     "after": 83.94466666666668,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 184.256,
+     "after": 83.94466666666668,
+     "state": "unconfirmed"
+    }
+   ]
+  },
+  {
+   "size": 5120,
+   "pref": "reliability",
+   "version": "v81",
+   "trials": 4,
+   "runs": [
+    {
+     "ok": true,
+     "end": 185.17333333333335,
+     "after": 83.41333333333334,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 185.17333333333335,
+     "after": 83.392,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 185.17333333333335,
+     "after": 83.41333333333334,
+     "state": "unconfirmed"
+    },
+    {
+     "ok": true,
+     "end": 185.17333333333335,
+     "after": 83.41333333333334,
+     "state": "unconfirmed"
+    }
+   ]
+  }
+ ],
+ "cpuMinutes": 2.4265166666666667
+}

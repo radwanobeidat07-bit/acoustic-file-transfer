@@ -195,7 +195,7 @@ section('dead', 'Reverse channel dead (the sender never hears the receiver): sto
 
 // ------------------------------------------------------------------ checkpoint
 section('checkpoint', 'Checkpoint threshold — when to hold the proactive recovery packets back (working reverse channel, random loss)', async (out, json) => {
-  out('Each data or recovery burst is destroyed independently with the given probability (all passes); the reverse channel works. "Never" = V8.1 without a checkpoint (the V8 first pass); 1 / 2 = checkpoint when the proactive recovery packets take at least that many listen windows. Times are medians (s): receiver verified · sender confirmed · sender transmission after verification.');
+  out('Each data or recovery burst is destroyed independently with the given probability (all passes); the reverse channel works. Every column uses the V8.1 profiles (Speed r⅔), so only the coordination differs: "V8" = the V7.2/V8 sender; "Never" = V8.1 without a checkpoint (the V8 first pass); 1 / 2 = checkpoint when the proactive recovery packets take at least that many listen windows. Times are medians (s): receiver verified · sender confirmed · sender transmission after verification.');
   out();
   out('| Preference | Size | Loss | V8 | V8.1 never | V8.1 ≥ 1 window | V8.1 ≥ 2 windows (default) |');
   out('|---|---|---|---|---|---|---|');
