@@ -211,7 +211,9 @@ export type EngineEvent =
   /** V7.1: any V6 burst finished (decoded or not) — lets a repair requester see that the channel is busy. */
   | { kind: 'q6activity'; t: number }
   /** V7.2: a V6 burst was acquired but not decoded (header CRC-8 or frame CRC-32 failed): lets a repair sender tell "an answer arrived but was unreadable" from silence. */
-  | { kind: 'q6undecoded'; t: number; stage: 'header-rejected' | 'crc-failed' };
+  | { kind: 'q6undecoded'; t: number; stage: 'header-rejected' | 'crc-failed' }
+  /** V9: an APP frame (messaging, presence, receipts, games, ranging) — never enters file reassembly. */
+  | { kind: 'app'; data: Uint8Array; t: number; band: Q6Band['key']; snrDb: number; startSample: number };
 
 interface MfskChannel {
   profile: MfskLinkProfile;
@@ -580,6 +582,13 @@ export class ReceiverEngine {
       this.onEvent({ kind: 'control', frame: toV1Frames(r.frame, 0)[0], origin: { kind: 'q6', t: t1, q6: { snrDb: info.snrDb, score: info.score } } });
       return;
     }
+    if (r.ok && r.frame.type === 'app') {
+      this.stats.valid++;
+      this.q6Stages.decoded++;
+      this.journal({ ...entry, frame: 'APP', outcome: 'control' });
+      this.onEvent({ kind: 'app', data: r.frame.data, t: t1, band: band.key, snrDb: info.snrDb, startSample: info.startSample });
+      return;
+    }
     if (!r.ok) {
       this.stats.corrupt++;
       this.q6Corrupt++;
@@ -596,7 +605,7 @@ export class ReceiverEngine {
     const profile = Q6_PROFILES.find((p) => p.band.key === band.key && p.mode.id === info.mode.id) ?? Q6_PROFILES.find((p) => p.band.key === band.key)!;
     this.stats.valid++;
     const f = r.frame;
-    if (f.type === 'control') return;
+    if (f.type === 'control' || f.type === 'app') return;
     const frameName = f.type === 'data' ? `DATA #${f.seq}` : f.type === 'repair' ? `REPAIR ${f.g}/${f.r}` : f.type === 'file' ? 'FILE' : f.type === 'trailer' ? `TRAILER (pass ${f.pass})` : 'META';
     const tid = (f.type === 'file' || f.type === 'meta' ? f.info.tid : f.tid) | 0x51600000;
     if (f.type === 'trailer') {

@@ -71,7 +71,7 @@ export type LinkCommand =
   | { cmd: 'announce' };
 
 export type ToWorker =
-  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean; spectrum?: SpectrumRequest; quiet6?: Q6Band[]; mfskPrefilterHz?: number | null; q6Threshold?: number; q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean }; audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number }; repairAnswers?: RepairAnswerConfig }
+  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean; spectrum?: SpectrumRequest; quiet6?: Q6Band[]; mfskPrefilterHz?: number | null; q6Threshold?: number; q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean }; audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number }; repairAnswers?: RepairAnswerConfig; ranging?: boolean }
   /** V5: clear the test-tone maxima collected so far. */
   | { type: 'spectrum-reset' }
   /** A MessagePort on which raw Float32Array sample blocks arrive (from the capture AudioWorklet). */
@@ -86,7 +86,9 @@ export type ToWorker =
   /** The main thread finished playing transmission `id`. */
   | { type: 'tx-done'; id: number; playback?: { start: number; end: number }; error?: string }
   | { type: 'secure-verified'; transferId: number; envelopeHash: string }
-  | { type: 'link-cmd'; command: LinkCommand };
+  | { type: 'link-cmd'; command: LinkCommand }
+  /** V24: record the next `seconds` of input and locate both ranging chirps in it. */
+  | { type: 'ranging-arm'; id: number; futureSec: number; pastSec: number; role: 'initiator' | 'responder' };
 
 /** V7.1: answer quiet senders that listen for repair requests (this device then transmits short quiet replies). */
 export interface RepairAnswerConfig {
@@ -145,6 +147,10 @@ export type FromWorker =
   | { type: 'q6undecoded'; stage: 'header-rejected' | 'crc-failed'; t: number }
   /** V8.1: a quiet preamble was acquired (an answer may be arriving). */
   | { type: 'q6sync' }
+  /** V9: an APP frame was decoded (stream time t, seconds). */
+  | { type: 'app'; data: Uint8Array; t: number; band: string; snrDb: number }
+  /** V24: ranging capture result (chirp arrival times in this device's sample clock). */
+  | { type: 'ranging'; result: import('../platform/ranging').RangingCapture }
   /** V4 link-layer state (discovery, connection, session, queue). */
   | { type: 'link'; link: LinkSnapshot; error?: string }
   | { type: 'session'; sender: SenderStats | null; receiver: ReceiverSessionSnapshot | null; planInfo: { originalSize: number; payloadSize: number; compression: number; name: string; sha256: string; prepMs: number } | null };

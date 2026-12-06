@@ -21,6 +21,9 @@
  *             the REPAIR layout, 0 = none) — last burst of a pass.
  *   V6 and V7 receivers reject types 5 and 6 as unknown, and still decode the unchanged
  *   META and DATA bursts of a V7.1 transmission.
+ *   APP (7, V9): opaque application frame (messaging, presence, receipts, games, ranging,
+ *             relay): the body after the type byte is parsed by src/platform/appFrame.ts.
+ *             Never enters file reassembly. V6–V8 receivers reject type 7 as unknown.
  *
  * mime: one byte, an index into COMMON_MIME, or 0 followed by u8 length + ASCII.
  * The full 32-byte SHA-256 is always sent; the receiver accepts a file only after the
@@ -37,7 +40,9 @@ import { MAX_BODY } from './params';
 import { MAX_REPAIR, validLayout } from '../../v71/erasure';
 
 export const Q6_FRAME_VERSION = 1;
-export const Q6FrameType = { File: 1, Meta: 2, Data: 3, Control: 4, Repair: 5, Trailer: 6 } as const;
+export const Q6FrameType = { File: 1, Meta: 2, Data: 3, Control: 4, Repair: 5, Trailer: 6, App: 7 } as const;
+/** Smallest APP body (platform header without payload is larger; this bounds obviously bogus frames). */
+export const MIN_APP_BODY = 4;
 /** V1 transfer ids used for V6 transfers: 0x5160xxxx (xxxx = the 16-bit V6 id). */
 export const Q6_TRANSFER_PREFIX = 0x51600000;
 
@@ -66,7 +71,8 @@ export type Q6Frame =
   | { type: 'data'; tid: number; seq: number; data: Uint8Array }
   | { type: 'control'; transferId: number; seq: number; payload: Uint8Array }
   | { type: 'repair'; tid: number; n: number; G: number; g: number; r: number; data: Uint8Array }
-  | { type: 'trailer'; tid: number; listening: boolean; pass: number; listenMs: number; G: number; scope?: Q6FeedbackScope };
+  | { type: 'trailer'; tid: number; listening: boolean; pass: number; listenMs: number; G: number; scope?: Q6FeedbackScope }
+  | { type: 'app'; data: Uint8Array };
 
 /** TRAILER flag: the sender listens for a repair request after this pass. */
 export const TRAILER_LISTENING = 1;
@@ -151,6 +157,10 @@ export function encodeQ6Frame(f: Q6Frame): Uint8Array {
     w.u32(f.transferId >>> 0);
     w.u32(f.seq >>> 0);
     w.bytes(f.payload);
+  } else if (f.type === 'app') {
+    if (f.data.length < MIN_APP_BODY) throw new Error('APP frame too short');
+    w.u8((Q6FrameType.App << 4) | Q6_FRAME_VERSION);
+    w.bytes(f.data);
   } else if (f.type === 'repair') {
     if (!validLayout({ n: f.n, G: f.G }) || f.g < 0 || f.g >= f.G || f.r < 0 || f.r >= MAX_REPAIR || !f.data.length) throw new Error('invalid REPAIR frame');
     w.u8((Q6FrameType.Repair << 4) | Q6_FRAME_VERSION);
@@ -202,6 +212,10 @@ export function decodeQ6Frame(body: Uint8Array, maxFileSize: number): Q6DecodeRe
       const seq = r.u32();
       if (r.remaining < 2 || r.remaining > MAX_CONTROL_PAYLOAD) return { ok: false, reason: 'CONTROL payload length out of range' };
       return { ok: true, frame: { type: 'control', transferId, seq, payload: r.bytes(r.remaining) } };
+    }
+    if (type === Q6FrameType.App) {
+      if (r.remaining < MIN_APP_BODY) return { ok: false, reason: 'APP frame too short' };
+      return { ok: true, frame: { type: 'app', data: r.bytes(r.remaining) } };
     }
     if (type === Q6FrameType.Repair) {
       const tid = r.u16();
@@ -272,7 +286,7 @@ export function toFileMeta(i: Q6FileInfo, profileId: number): FileMeta {
 /** Convert a V6 frame into V1 frames for TransferReceiver. */
 export function toV1Frames(f: Q6Frame, profileId: number): Frame[] {
   // V7.1 REPAIR / TRAILER have no V1 equivalent: the engine hands them to the receiver directly.
-  if (f.type === 'repair' || f.type === 'trailer') return [];
+  if (f.type === 'repair' || f.type === 'trailer' || f.type === 'app') return [];
   if (f.type === 'control') return [{ version: PROTOCOL_VERSION, type: FrameType.Control, transferId: f.transferId, seq: f.seq, payloadLength: f.payload.length, payload: f.payload }];
   const tid = Q6_TRANSFER_PREFIX | (f.type === 'data' ? f.tid : f.info.tid);
   const frame = (type: Frame['type'], seq: number, payload: Uint8Array): Frame => ({ version: PROTOCOL_VERSION, type, transferId: tid, seq, payloadLength: payload.length, payload });

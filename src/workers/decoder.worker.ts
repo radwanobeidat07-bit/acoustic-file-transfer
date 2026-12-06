@@ -17,6 +17,7 @@ import { compressionAvailable } from '../utils/compression';
 import { RepairRequester, type RepairRequesterOptions } from '../v71/repairRequester';
 import { isFeedbackPayload } from '../v71/repairMessages';
 import type { FromWorker, LinkCommand, SessionInit, SpectrumRequest, ToneReport, ToWorker } from './messages';
+import { analyseCapture, RangingRecorder } from '../platform/ranging';
 
 interface WorkerScope {
   postMessage(msg: FromWorker, transfer?: Transferable[]): void;
@@ -39,6 +40,8 @@ let requester: RepairRequester | null = null;
 let controlKeys: Record<string, Uint8Array> = {};
 /** V8.1: this worker serves a direct quiet sender's microphone (no file data accepted). */
 let senderMic = false;
+/** V24: recent raw input kept for ranging (only when the receiver was started with ranging). */
+let ranging: RangingRecorder | null = null;
 const txPending = new Map<number, (msg: Extract<ToWorker, { type: 'tx-done' }>) => void>();
 
 /** Session I/O backed by the main thread's speaker and this worker's timers. */
@@ -201,6 +204,7 @@ function flushUi(): void {
 }
 
 function feed(samples: Float32Array): void {
+  ranging?.push(samples);
   if (!engine) return;
   specPush(samples);
   try {
@@ -253,6 +257,10 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
           } else if (e.kind === 'receiver') {
             rxSession?.handleReceiverEvent(e.event);
           }
+          if (e.kind === 'app') {
+            const data = e.data.slice();
+            post({ type: 'app', data, t: e.t, band: e.band, snrDb: e.snrDb }, [data.buffer]);
+          }
           if (e.kind === 'trailer') requester?.trailer(e.transferId, e.listening, e.pass, e.listenMs, e.scope);
           else if (e.kind === 'q6activity') requester?.activity();
           else if (e.kind === 'q6undecoded') post({ type: 'q6undecoded', stage: e.stage, t: e.t });
@@ -286,6 +294,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
         },
       );
       engineRate = msg.sampleRate;
+      ranging = msg.ranging ? new RangingRecorder(msg.sampleRate, 4) : null;
       requester?.dispose();
       requester = msg.repairAnswers ? new RepairRequester({ io: replyIO, receiver: engine.receiver, amplitude: msg.repairAnswers.amplitude, turnaroundMs: msg.repairAnswers.turnaroundMs, controlKeys: () => controlKeys, requireSecureVerification: true }) : null;
       spectrumReq = msg.spectrum ?? null;
@@ -306,6 +315,12 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
     case 'samples':
       feed(msg.samples);
       break;
+    case 'ranging-arm': {
+      if (!ranging) { post({ type: 'error', message: 'ranging is not enabled on this receiver' }); break; }
+      const role = msg.role;
+      ranging.arm(msg.id, msg.futureSec, msg.pastSec, (x, id) => post({ type: 'ranging', result: analyseCapture(x, engineRate, id, role) }));
+      break;
+    }
     case 'control-keys':
       controlKeys = msg.keys;
       break;
