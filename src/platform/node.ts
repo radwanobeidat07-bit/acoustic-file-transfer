@@ -1,0 +1,1018 @@
+/**
+ * V9–V13 platform node: messaging, presence, rooms (logical channels), broadcast receipts,
+ * game transport, ranging coordination and opt-in relaying — all over APP frames.
+ *
+ * Pure logic with injected IO and clock: the same code runs in the browser (src/platform/
+ * runtime.ts) and in the tests (protocol simulation and rendered-waveform simulation).
+ *
+ * Half-duplex discipline: one transmission at a time through a priority queue
+ * (acknowledgements first, then game and ranging, then text, then presence), with
+ * listen-before-talk and bounded random back-off. Nothing is transmitted unless the user
+ * sent something, explicitly announced this device, or a received frame addressed to this
+ * device needs an answer (acknowledgement, presence reply when discoverable, receipt when
+ * enabled, relay when enabled). There is no periodic beacon.
+ *
+ * Delivery semantics: a direct message is "delivered" only when an acknowledgement covering
+ * every fragment arrives from the recipient (authenticated when the message was encrypted).
+ * Room and open broadcast messages have no acknowledgement and end as "sent acoustically".
+ */
+import { AppKind, BROADCAST, decodeApp, openApp, sealApp, type AppFrame, type AppHeader, type DecodedApp } from './appFrame';
+import { appAirtimeMs } from './air';
+import {
+  Cap, decodeAck, decodeConfig, decodeGame, decodeHello, decodeRange, decodeRead, decodeReceipt, decodeRoom, decodeText, encodeAck, encodeGame, encodeHello,
+  encodeRange, encodeRead, encodeReceipt, encodeRoom, encodeText, fragmentText, HelloOp, RangeOp, ReceiptStatus, RoomOp,
+  type GameMsg, type Receipt,
+} from './payloads';
+import { captureInterval, combineEstimates, estimateDistance, type RangingCapture } from './ranging';
+
+export type MsgState = 'queued' | 'transmitting' | 'sent' | 'delivered' | 'unconfirmed' | 'failed' | 'received';
+
+export interface ChatMessage {
+  /** `${src}:${id}` — unique per sender. */
+  key: string;
+  id: number;
+  from: number;
+  to: number;
+  chan: number;
+  text: string;
+  /** Sender's clock (ms) — not synchronised with this device. */
+  sentAt?: number;
+  /** This device's clock when queued / received (ms). */
+  at: number;
+  outgoing: boolean;
+  state: MsgState;
+  secure: boolean;
+  replyTo?: number;
+  relayed?: boolean;
+  read?: boolean;
+  snrDb?: number;
+  /** Local-only note (e.g. an attachment sent through the file path). */
+  note?: string;
+}
+
+export interface Peer {
+  id: number;
+  name: string;
+  caps: number;
+  deviceId: string | null;
+  firstSeen: number;
+  lastSeen: number;
+  snrDb: number | null;
+  /** Heard directly (not only through a relay). */
+  direct: boolean;
+  distance?: { m: number | null; uncertaintyM: number; at: number; samples: number; reason?: string };
+}
+
+export interface Room {
+  id: number;
+  name: string;
+  band: number;
+  host: number;
+  members: Map<number, number>;
+  joined: boolean;
+  lastSeen: number;
+}
+
+export interface Conversation {
+  key: string;
+  kind: 'direct' | 'room' | 'broadcast';
+  peer?: number;
+  room?: number;
+  messages: ChatMessage[];
+  unread: number;
+}
+
+export interface PlatformIO {
+  /** Monotonic ms. */
+  now(): number;
+  /** Wall clock ms (message timestamps only). */
+  wallClock(): number;
+  setTimer(ms: number, cb: () => void): number;
+  clearTimer(id: number): void;
+  random(): number;
+  /** Play one frame (resolves when played). `tail` appends a ranging chirp. */
+  transmit(frame: AppFrame, o: { channel: number; robust?: boolean; tail?: 'up' | 'down' }): Promise<void>;
+  /** Play a bare ranging chirp. */
+  chirp?(kind: 'up' | 'down'): Promise<void>;
+  /** Record and analyse for ranging. */
+  armRanging?(id: number, role: 'initiator' | 'responder', futureSec: number, pastSec: number): Promise<RangingCapture>;
+  /** True while another quiet transmission is being received (carrier sense). */
+  channelBusy?(): boolean;
+}
+
+export interface PlatformOptions {
+  id: number;
+  name: string;
+  deviceId?: Uint8Array | null;
+  io: PlatformIO;
+  /** Per-pair key for a short id (trusted devices), or null. */
+  keyFor?: (shortId: number) => Uint8Array | null;
+  /** Answer presence announcements. */
+  discoverable?: boolean;
+  /** Forward frames for other devices (V13, opt-in). */
+  relay?: boolean;
+  /** Send delivery receipts for broadcast files when asked (V9). */
+  receipts?: boolean;
+  /** Send read receipts (default off). */
+  readReceipts?: boolean;
+  /** Encrypt direct messages to trusted devices (default on when a key exists). */
+  encrypt?: boolean;
+  /** Ranging self-path offset (m). */
+  rangingOffsetM?: number;
+  /** Status of a received file for broadcast receipts. */
+  fileStatus?: (tid16: number, tag: Uint8Array) => { status: 'verified' | 'incomplete'; deficit: number } | null;
+  onChange?: () => void;
+  onLog?: (what: string) => void;
+  onGame?: (m: GameMsg, from: number, secure: boolean) => void;
+  onConfig?: (schema: number, body: string, from: number, secure: boolean) => void;
+}
+
+/** Timing constants (ms). */
+export const TURNAROUND_MS = 300;
+export const ACK_JITTER_MS = 200;
+export const MAX_RETRIES = 2;
+export const REASSEMBLY_TIMEOUT_MS = 30_000;
+export const PARTIAL_ACK_DELAY_MS = 1600;
+export const LBT_MAX_DEFERRALS = 8;
+export const MAX_QUEUE = 64;
+export const RELAY_TTL = 2;
+export const MAX_RELAY_PENDING = 8;
+export const RELAY_HOLD_MIN_MS = 400;
+export const RELAY_HOLD_MAX_MS = 1300;
+/** A frame id forwarded again only after this long (a retransmission by its sender). */
+export const RELAY_REPEAT_MS = 4000;
+export const HELLO_REPLY_MIN_MS = 300;
+export const HELLO_REPLY_SPREAD_MS = 1500;
+export const RECEIPT_SLOT_MS = 900;
+
+const PRIO = { ack: 0, game: 1, range: 1, text: 2, receipt: 2, room: 3, hello: 3, relay: 4 } as const;
+
+interface TxItem {
+  prio: number;
+  seq: number;
+  frame: AppFrame;
+  channel: number;
+  robust?: boolean;
+  tail?: 'up' | 'down';
+  deferrals: number;
+  resolve: () => void;
+  reject: (e: Error) => void;
+}
+
+interface Outgoing {
+  msg: ChatMessage | null;
+  frames: AppFrame[];
+  full: number;
+  acked: number;
+  attempt: number;
+  timer: number | null;
+  channel: number;
+  secure: boolean;
+  dst: number;
+  done: boolean;
+  resolve: (state: MsgState) => void;
+}
+
+interface Reassembly {
+  fc: number;
+  frags: Array<Uint8Array | null>;
+  bitmap: number;
+  sentAt?: number;
+  replyTo?: number;
+  secure: boolean;
+  relayed: boolean;
+  first: number;
+  timer: number | null;
+  snrDb?: number;
+  chan: number;
+}
+
+const convKeyDirect = (peer: number) => `d:${peer >>> 0}`;
+const convKeyRoom = (room: number) => `r:${room}`;
+const CONV_BROADCAST = 'all';
+
+export interface ReceiptSummary {
+  tid: number;
+  verified: Array<{ id: number; name: string }>;
+  incomplete: Array<{ id: number; name: string; deficit: number }>;
+  windowMs: number;
+  at: number;
+}
+
+export interface RangingRun {
+  peer: number;
+  state: 'measuring' | 'done' | 'failed';
+  estimates: number[];
+  result?: { m: number | null; uncertaintyM: number; reason?: string };
+  attempts: number;
+  detail: string;
+}
+
+export class PlatformNode {
+  readonly id: number;
+  name: string;
+  readonly peers = new Map<number, Peer>();
+  readonly rooms = new Map<number, Room>();
+  readonly conversations = new Map<string, Conversation>();
+  readonly log: Array<{ t: number; what: string }> = [];
+  receipts: ReceiptSummary | null = null;
+  ranging: RangingRun | null = null;
+  stats = { framesIn: 0, framesOut: 0, authFailures: 0, malformed: 0, duplicates: 0, relayed: 0, airtimeMs: 0 };
+
+  private readonly io: PlatformIO;
+  private o: PlatformOptions;
+  private txq: TxItem[] = [];
+  private txBusy = false;
+  private txSeq = 0;
+  private lbtTimer: number | null = null;
+  private outgoing = new Map<number, Outgoing>();
+  private reasm = new Map<string, Reassembly>();
+  private completed = new Map<string, { bitmap: number; secure: boolean; lastAck: number; chan: number }>();
+  private seen = new Map<string, number>();
+  private relayPending = new Map<string, { timer: number; heard: number }>();
+  private relayLast = new Map<string, number>();
+  private helloReplied = new Map<number, number>();
+  private receiptReq: { tid: number; tag: Uint8Array; until: number; resolve: (s: ReceiptSummary) => void; summary: ReceiptSummary } | null = null;
+  private rangingWait = new Map<number, (m: { interval: number; quality: number } | null) => void>();
+  private nextId: number;
+  private disposed = false;
+
+  constructor(o: PlatformOptions) {
+    this.o = { discoverable: true, encrypt: true, ...o };
+    this.io = o.io;
+    this.id = o.id >>> 0;
+    this.name = o.name;
+    this.nextId = (Math.floor(this.io.random() * 0xffffffff) >>> 0) || 1;
+    this.conversations.set(CONV_BROADCAST, { key: CONV_BROADCAST, kind: 'broadcast', messages: [], unread: 0 });
+  }
+
+  configure(p: Partial<Pick<PlatformOptions, 'discoverable' | 'relay' | 'receipts' | 'readReceipts' | 'encrypt' | 'rangingOffsetM' | 'name'>>): void {
+    this.o = { ...this.o, ...p };
+    if (p.name) this.name = p.name;
+    this.changed();
+  }
+
+  get options(): Readonly<PlatformOptions> {
+    return this.o;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const t of this.txq) t.reject(new Error('stopped'));
+    this.txq = [];
+    for (const g of this.outgoing.values()) if (g.timer !== null) this.io.clearTimer(g.timer);
+    for (const r of this.reasm.values()) if (r.timer !== null) this.io.clearTimer(r.timer);
+    for (const r of this.relayPending.values()) this.io.clearTimer(r.timer);
+    if (this.lbtTimer !== null) this.io.clearTimer(this.lbtTimer);
+  }
+
+  // ------------------------------------------------------------------ helpers
+
+  private changed(): void {
+    this.o.onChange?.();
+  }
+
+  private ev(what: string): void {
+    this.log.push({ t: this.io.now(), what });
+    if (this.log.length > 300) this.log.splice(0, this.log.length - 300);
+    this.o.onLog?.(what);
+  }
+
+  private newId(): number {
+    this.nextId = (this.nextId + 1) >>> 0 || 1;
+    return this.nextId;
+  }
+
+  peerName(id: number): string {
+    if (id === this.id) return this.name;
+    return this.peers.get(id)?.name ?? `Device ${(id >>> 0).toString(16).padStart(8, '0').slice(0, 4).toUpperCase()}`;
+  }
+
+  private conv(key: string, init: () => Conversation): Conversation {
+    let c = this.conversations.get(key);
+    if (!c) {
+      c = init();
+      this.conversations.set(key, c);
+    }
+    return c;
+  }
+
+  directConversation(peer: number): Conversation {
+    return this.conv(convKeyDirect(peer), () => ({ key: convKeyDirect(peer), kind: 'direct', peer: peer >>> 0, messages: [], unread: 0 }));
+  }
+
+  roomConversation(room: number): Conversation {
+    return this.conv(convKeyRoom(room), () => ({ key: convKeyRoom(room), kind: 'room', room, messages: [], unread: 0 }));
+  }
+
+  private remember(key: string): boolean {
+    if (this.seen.has(key)) return false;
+    this.seen.set(key, this.io.now());
+    if (this.seen.size > 1024) {
+      const first = this.seen.keys().next().value as string;
+      this.seen.delete(first);
+    }
+    return true;
+  }
+
+  keyFor(peer: number): Uint8Array | null {
+    return this.o.keyFor?.(peer >>> 0) ?? null;
+  }
+
+  canEncryptTo(peer: number): boolean {
+    return !!this.o.encrypt && !!this.keyFor(peer);
+  }
+
+  // ------------------------------------------------------------------ transmission
+
+  private async build(h: Omit<AppHeader, 'secure' | 'src'> & { secure?: boolean }, plaintext: Uint8Array): Promise<AppFrame> {
+    const header: AppHeader = { ...h, src: this.id, secure: false };
+    if (h.secure) {
+      const key = this.keyFor(h.dst);
+      if (!key) throw new Error('no key for this device: encryption unavailable');
+      return sealApp(header, plaintext, key);
+    }
+    return { ...header, payload: plaintext };
+  }
+
+  private enqueue(frame: AppFrame, prio: number, channel = 0, extra: { robust?: boolean; tail?: 'up' | 'down' } = {}): Promise<void> {
+    if (this.disposed) return Promise.reject(new Error('stopped'));
+    if (this.txq.length >= MAX_QUEUE) return Promise.reject(new Error('transmit queue full'));
+    return new Promise((resolve, reject) => {
+      this.txq.push({ prio, seq: this.txSeq++, frame, channel, deferrals: 0, resolve, reject, ...extra });
+      this.pump();
+    });
+  }
+
+  private pump(): void {
+    if (this.txBusy || !this.txq.length || this.disposed || this.lbtTimer !== null) return;
+    this.txq.sort((a, b) => a.prio - b.prio || a.seq - b.seq);
+    const item = this.txq[0];
+    // Listen before talk: defer while another quiet transmission is in progress (bounded).
+    if (this.io.channelBusy?.() && item.deferrals < LBT_MAX_DEFERRALS) {
+      item.deferrals++;
+      const wait = 150 + Math.floor(this.io.random() * 300);
+      this.lbtTimer = this.io.setTimer(wait, () => {
+        this.lbtTimer = null;
+        this.pump();
+      });
+      return;
+    }
+    this.txq.shift();
+    this.txBusy = true;
+    this.stats.framesOut++;
+    this.stats.airtimeMs += appAirtimeMs(item.frame, { channel: item.channel, robust: item.robust });
+    this.io.transmit(item.frame, { channel: item.channel, robust: item.robust, tail: item.tail }).then(
+      () => {
+        this.txBusy = false;
+        item.resolve();
+        this.pump();
+      },
+      (e: Error) => {
+        this.txBusy = false;
+        item.reject(e);
+        this.pump();
+      },
+    );
+  }
+
+  /** Transmissions waiting (diagnostics). */
+  get queueLength(): number {
+    return this.txq.length + (this.txBusy ? 1 : 0);
+  }
+
+  // ------------------------------------------------------------------ messaging (send)
+
+  /**
+   * Send a text message. `to` = peer short id (direct, acknowledged), or `{ room }` /
+   * 'all' (no acknowledgement). Resolves with the final delivery state.
+   */
+  async sendText(to: number | { room: number } | 'all', text: string, o: { replyTo?: number } = {}): Promise<ChatMessage> {
+    const t = text.normalize('NFC');
+    if (!t.trim()) throw new Error('empty message');
+    const parts = fragmentText(t);
+    const id = this.newId();
+    const direct = typeof to === 'number';
+    const room = typeof to === 'object' ? this.rooms.get(to.room) : undefined;
+    if (typeof to === 'object' && !room) throw new Error('unknown room');
+    const dst = direct ? (to as number) >>> 0 : BROADCAST;
+    const chan = room ? room.id : 0;
+    const channel = room ? room.band : 0;
+    const secure = direct && this.canEncryptTo(dst);
+    const sentAt = this.io.wallClock();
+    const msg: ChatMessage = { key: `${this.id}:${id}`, id, from: this.id, to: dst, chan, text: t, sentAt, at: sentAt, outgoing: true, state: 'queued', secure, replyTo: o.replyTo };
+    const conv = direct ? this.directConversation(dst) : room ? this.roomConversation(room.id) : this.conversations.get(CONV_BROADCAST)!;
+    conv.messages.push(msg);
+    this.changed();
+    const frames: AppFrame[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const payload = encodeText({ fi: i, fc: parts.length, sentAt: Math.floor(sentAt / 1000), replyTo: o.replyTo, chunk: parts[i] });
+      frames.push(await this.build({ kind: AppKind.Text, dst, chan, id, secure, relay: direct && this.o.relay ? { ttl: RELAY_TTL, via: this.id } : undefined }, payload));
+    }
+    const state = await this.sendFrames(msg, frames, { dst, channel, secure, reliable: direct });
+    msg.state = state;
+    this.changed();
+    return msg;
+  }
+
+  /** Reliable (acknowledged) single-frame send for games and configuration. */
+  async sendReliable(kind: number, dst: number, payload: Uint8Array, o: { chan?: number; channel?: number } = {}): Promise<MsgState> {
+    const secure = this.canEncryptTo(dst);
+    const id = this.newId();
+    const frame = await this.build({ kind, dst: dst >>> 0, chan: o.chan ?? 0, id, secure }, payload);
+    return this.sendFrames(null, [frame], { dst: dst >>> 0, channel: o.channel ?? 0, secure, reliable: true });
+  }
+
+  private sendFrames(msg: ChatMessage | null, frames: AppFrame[], o: { dst: number; channel: number; secure: boolean; reliable: boolean }): Promise<MsgState> {
+    return new Promise((resolve) => {
+      const g: Outgoing = { msg, frames, full: (1 << frames.length) - 1, acked: 0, attempt: 0, timer: null, channel: o.channel, secure: o.secure, dst: o.dst, done: false, resolve };
+      const id = frames[0].id;
+      if (o.reliable) this.outgoing.set(id, g);
+      const transmitMissing = async () => {
+        if (g.done) return;
+        if (msg) { msg.state = 'transmitting'; this.changed(); }
+        try {
+          for (let i = 0; i < frames.length; i++) {
+            if (g.done) return;
+            if (g.acked & (1 << i)) continue;
+            await this.enqueue(frames[i], msg ? PRIO.text : PRIO.game, o.channel);
+          }
+        } catch (e) {
+          this.ev(`transmit failed: ${(e as Error).message}`);
+          return finish('failed');
+        }
+        if (!o.reliable) return finish('sent');
+        if (g.done) return;
+        if (msg && msg.state === 'transmitting') { msg.state = 'sent'; this.changed(); }
+        // Wait for the acknowledgement: turnaround + jitter + its air time + margin; with relaying
+        // allowed, two more hops (relay hold-off + forwarded air time, there and back).
+        const relayed = !!frames[0].relay;
+        const wait = TURNAROUND_MS + ACK_JITTER_MS + 900 + 600 + (relayed ? 2 * (RELAY_HOLD_MAX_MS + appAirtimeMs(frames[frames.length - 1])) : 0);
+        g.timer = this.io.setTimer(wait, () => {
+          g.timer = null;
+          if (g.done) return;
+          if (g.attempt >= MAX_RETRIES) return finish('unconfirmed');
+          g.attempt++;
+          this.ev(`no acknowledgement for message ${id}: retry ${g.attempt}/${MAX_RETRIES}`);
+          void transmitMissing();
+        });
+      };
+      const finish = (state: MsgState) => {
+        if (g.done) return;
+        g.done = true;
+        if (g.timer !== null) this.io.clearTimer(g.timer);
+        g.timer = null;
+        this.outgoing.delete(id);
+        if (msg) msg.state = state;
+        this.changed();
+        resolve(state);
+      };
+      (g as Outgoing & { retransmit?: () => void; finish?: (s: MsgState) => void }).retransmit = () => void transmitMissing();
+      (g as Outgoing & { finish?: (s: MsgState) => void }).finish = finish;
+      void transmitMissing();
+    });
+  }
+
+  private onAck(f: AppFrame, plain: Uint8Array, secure: boolean): void {
+    const a = decodeAck(plain);
+    if (!a) return void this.stats.malformed++;
+    const g = this.outgoing.get(a.acked) as (Outgoing & { retransmit?: () => void; finish?: (s: MsgState) => void }) | undefined;
+    if (!g || g.done) return;
+    if (f.src !== g.dst) return this.ev(`acknowledgement for ${a.acked} from an unexpected device ignored`);
+    // An encrypted message is confirmed only by an authenticated acknowledgement.
+    if (g.secure && !secure) return this.ev(`unauthenticated acknowledgement for encrypted message ${a.acked} ignored`);
+    g.acked |= a.bitmap & g.full;
+    if (g.acked === g.full) return g.finish?.('delivered');
+    // Partial: resend only what is missing (counts as a retry).
+    if (g.timer !== null) { this.io.clearTimer(g.timer); g.timer = null; }
+    if (g.attempt >= MAX_RETRIES) return g.finish?.('unconfirmed');
+    g.attempt++;
+    this.ev(`partial acknowledgement for ${a.acked}: resending ${g.frames.length - popcount(g.acked)} fragment(s)`);
+    g.retransmit?.();
+  }
+
+  // ------------------------------------------------------------------ messaging (receive)
+
+  private onText(f: AppFrame, plain: Uint8Array, secure: boolean, snrDb?: number): void {
+    const t = decodeText(plain);
+    if (!t) return void this.stats.malformed++;
+    const key = `${f.src}:${f.id}`;
+    const forMe = f.dst === this.id;
+    const done = this.completed.get(key);
+    if (done) {
+      this.stats.duplicates++;
+      if (forMe && this.io.now() - done.lastAck > 1000) {
+        done.lastAck = this.io.now();
+        void this.sendAck(f.src, f.id, done.bitmap, done.secure, f.chan);
+      }
+      return;
+    }
+    let r = this.reasm.get(key);
+    if (!r) {
+      if (this.reasm.size > 32) return this.ev('too many incomplete messages: fragment dropped');
+      r = { fc: t.fc, frags: new Array(t.fc).fill(null), bitmap: 0, secure, relayed: !!f.relay, first: this.io.now(), timer: null, chan: f.chan };
+      this.reasm.set(key, r);
+    }
+    if (t.fc !== r.fc || secure !== r.secure) return void this.stats.malformed++;
+    if (snrDb !== undefined) r.snrDb = snrDb;
+    if (t.fi === 0) { r.sentAt = (t.sentAt ?? 0) * 1000 || undefined; r.replyTo = t.replyTo; }
+    if (!r.frags[t.fi]) { r.frags[t.fi] = t.chunk; r.bitmap |= 1 << t.fi; }
+    else this.stats.duplicates++;
+    if (r.timer !== null) { this.io.clearTimer(r.timer); r.timer = null; }
+    const full = (1 << r.fc) - 1;
+    if (r.bitmap === full) {
+      this.reasm.delete(key);
+      const bytes = concat(r.frags as Uint8Array[]);
+      let text: string;
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch {
+        return void this.stats.malformed++;
+      }
+      this.completed.set(key, { bitmap: full, secure, lastAck: this.io.now(), chan: f.chan });
+      if (this.completed.size > 512) this.completed.delete(this.completed.keys().next().value as string);
+      const msg: ChatMessage = { key, id: f.id, from: f.src, to: f.dst, chan: f.chan, text, sentAt: r.sentAt, at: this.io.wallClock(), outgoing: false, state: 'received', secure, replyTo: r.replyTo, relayed: r.relayed, snrDb: r.snrDb };
+      const conv = f.chan ? this.roomConversation(f.chan) : forMe ? this.directConversation(f.src) : this.conversations.get(CONV_BROADCAST)!;
+      conv.messages.push(msg);
+      if (conv.messages.length > 500) conv.messages.splice(0, conv.messages.length - 500);
+      conv.unread++;
+      this.touchPeer(f.src, snrDb, !f.relay);
+      this.ev(`message ${f.id} from ${this.peerName(f.src)} (${text.length} characters${secure ? ', encrypted' : ''})`);
+      this.changed();
+      if (forMe) {
+        const d = TURNAROUND_MS + Math.floor(this.io.random() * ACK_JITTER_MS);
+        this.io.setTimer(d, () => void this.sendAck(f.src, f.id, full, secure, f.chan, !!f.relay));
+      }
+      return;
+    }
+    // Incomplete: if nothing more arrives, tell the sender what is missing.
+    if (forMe) {
+      r.timer = this.io.setTimer(PARTIAL_ACK_DELAY_MS, () => {
+        const rr = this.reasm.get(key);
+        if (!rr) return;
+        rr.timer = null;
+        void this.sendAck(f.src, f.id, rr.bitmap, rr.secure, f.chan, rr.relayed);
+      });
+    }
+  }
+
+  private async sendAck(to: number, acked: number, bitmap: number, secure: boolean, chan: number, viaRelay = false): Promise<void> {
+    try {
+      const frame = await this.build({ kind: AppKind.Ack, dst: to, chan, id: this.newId(), secure: secure && !!this.keyFor(to), relay: viaRelay && this.o.relay ? { ttl: RELAY_TTL, via: this.id } : undefined }, encodeAck({ acked, bitmap }));
+      await this.enqueue(frame, PRIO.ack, chan ? (this.rooms.get(chan)?.band ?? 0) : 0);
+    } catch (e) {
+      this.ev(`acknowledgement not sent: ${(e as Error).message}`);
+    }
+  }
+
+  /** Mark a conversation read; sends READ receipts when enabled (direct conversations only). */
+  markRead(key: string): void {
+    const c = this.conversations.get(key);
+    if (!c) return;
+    const unread = c.messages.filter((m) => !m.outgoing && !m.read);
+    for (const m of unread) m.read = true;
+    c.unread = 0;
+    this.changed();
+    if (this.o.readReceipts && c.kind === 'direct' && c.peer && unread.length) {
+      const peer = c.peer;
+      void this.build({ kind: AppKind.Read, dst: peer, chan: 0, id: this.newId(), secure: this.canEncryptTo(peer) }, encodeRead(unread.map((m) => m.id)))
+        .then((f) => this.enqueue(f, PRIO.text)).catch(() => undefined);
+    }
+  }
+
+  deleteMessage(convKey: string, msgKey: string): void {
+    const c = this.conversations.get(convKey);
+    if (!c) return;
+    c.messages = c.messages.filter((m) => m.key !== msgKey);
+    this.changed();
+  }
+
+  clearConversation(convKey: string): void {
+    const c = this.conversations.get(convKey);
+    if (!c) return;
+    c.messages = [];
+    c.unread = 0;
+    this.changed();
+  }
+
+  /** Local-only entry (e.g. "File sent: report.pdf") in a conversation. */
+  addNote(convKey: string, note: string, outgoing: boolean): void {
+    const c = this.conversations.get(convKey);
+    if (!c) return;
+    const now = this.io.wallClock();
+    c.messages.push({ key: `note:${now}:${Math.random()}`, id: 0, from: outgoing ? this.id : 0, to: 0, chan: 0, text: '', at: now, outgoing, state: outgoing ? 'sent' : 'received', secure: false, note });
+    this.changed();
+  }
+
+  // ------------------------------------------------------------------ presence
+
+  private touchPeer(id: number, snrDb?: number, direct = true): Peer {
+    let p = this.peers.get(id);
+    const now = this.io.now();
+    if (!p) {
+      p = { id, name: this.peerName(id), caps: 0, deviceId: null, firstSeen: now, lastSeen: now, snrDb: null, direct };
+      this.peers.set(id, p);
+    }
+    p.lastSeen = now;
+    if (direct) p.direct = true;
+    if (snrDb !== undefined && direct) p.snrDb = snrDb;
+    return p;
+  }
+
+  private caps(): number {
+    return Cap.Messaging | Cap.Games | Cap.Receipts | (this.o.keyFor ? Cap.Secure : 0) | (this.io.armRanging ? Cap.Ranging : 0) | (this.o.relay ? Cap.Relay : 0);
+  }
+
+  /** Announce this device once (explicit user action). Devices in range that are discoverable reply. */
+  async announce(): Promise<void> {
+    const f = await this.build({ kind: AppKind.Hello, dst: 0, chan: 0, id: this.newId() }, encodeHello({ op: HelloOp.Announce, caps: this.caps(), name: this.name, deviceId: this.o.deviceId ?? null }));
+    this.ev('announced this device');
+    await this.enqueue(f, PRIO.hello);
+  }
+
+  private onHello(f: AppFrame, plain: Uint8Array, snrDb?: number): void {
+    const h = decodeHello(plain);
+    if (!h) return void this.stats.malformed++;
+    const p = this.touchPeer(f.src, snrDb, !f.relay);
+    p.name = h.name;
+    p.caps = h.caps;
+    p.deviceId = h.deviceId ? [...h.deviceId].map((x) => x.toString(16).padStart(2, '0')).join('') : null;
+    this.changed();
+    if (h.op !== HelloOp.Announce || !this.o.discoverable) return;
+    const last = this.helloReplied.get(f.src) ?? -Infinity;
+    if (this.io.now() - last < 10_000) return;
+    this.helloReplied.set(f.src, this.io.now());
+    // Spread replies so several devices answering one announcement rarely collide.
+    const wait = HELLO_REPLY_MIN_MS + Math.floor(this.io.random() * HELLO_REPLY_SPREAD_MS);
+    this.io.setTimer(wait, () => {
+      void this.build({ kind: AppKind.Hello, dst: f.src, chan: 0, id: this.newId() }, encodeHello({ op: HelloOp.Reply, caps: this.caps(), name: this.name, deviceId: this.o.deviceId ?? null }))
+        .then((r) => this.enqueue(r, PRIO.hello)).catch(() => undefined);
+    });
+  }
+
+  forgetPeer(id: number): void {
+    this.peers.delete(id);
+    this.changed();
+  }
+
+  // ------------------------------------------------------------------ rooms (logical channels)
+
+  async createRoom(name: string, band = 0): Promise<Room> {
+    let id = 0;
+    while (!id || this.rooms.has(id)) id = 1 + Math.floor(this.io.random() * 0xfffe);
+    const room: Room = { id, name: name.trim().slice(0, 32) || 'Room', band, host: this.id, members: new Map([[this.id, this.io.now()]]), joined: true, lastSeen: this.io.now() };
+    this.rooms.set(id, room);
+    this.roomConversation(id);
+    this.changed();
+    await this.announceRoom(id);
+    return room;
+  }
+
+  async announceRoom(id: number): Promise<void> {
+    const r = this.rooms.get(id);
+    if (!r) return;
+    const f = await this.build({ kind: AppKind.Room, dst: 0, chan: 0, id: this.newId() }, encodeRoom({ op: RoomOp.Announce, room: r.id, band: r.band, name: r.name }));
+    await this.enqueue(f, PRIO.room);
+  }
+
+  async joinRoom(id: number): Promise<void> {
+    const r = this.rooms.get(id);
+    if (!r) throw new Error('unknown room');
+    r.joined = true;
+    r.members.set(this.id, this.io.now());
+    this.roomConversation(id);
+    this.changed();
+    const f = await this.build({ kind: AppKind.Room, dst: 0, chan: 0, id: this.newId() }, encodeRoom({ op: RoomOp.Join, room: r.id, band: r.band, name: r.name }));
+    await this.enqueue(f, PRIO.room);
+  }
+
+  async leaveRoom(id: number): Promise<void> {
+    const r = this.rooms.get(id);
+    if (!r) return;
+    r.joined = false;
+    r.members.delete(this.id);
+    this.changed();
+    const f = await this.build({ kind: AppKind.Room, dst: 0, chan: 0, id: this.newId() }, encodeRoom({ op: RoomOp.Leave, room: r.id, band: r.band, name: r.name }));
+    await this.enqueue(f, PRIO.room).catch(() => undefined);
+  }
+
+  private onRoom(f: AppFrame, plain: Uint8Array): void {
+    const m = decodeRoom(plain);
+    if (!m) return void this.stats.malformed++;
+    let r = this.rooms.get(m.room);
+    if (!r) {
+      if (m.op === RoomOp.Leave) return;
+      if (this.rooms.size >= 32) return;
+      r = { id: m.room, name: m.name.replace(/[\u0000-\u001f\u007f]/g, '') || 'Room', band: Math.min(3, m.band), host: m.op === RoomOp.Announce ? f.src : 0, members: new Map(), joined: false, lastSeen: this.io.now() };
+      this.rooms.set(m.room, r);
+    }
+    r.lastSeen = this.io.now();
+    if (m.op === RoomOp.Announce) { r.host = f.src; r.members.set(f.src, this.io.now()); }
+    else if (m.op === RoomOp.Join) r.members.set(f.src, this.io.now());
+    else r.members.delete(f.src);
+    this.touchPeer(f.src, undefined, !f.relay);
+    this.changed();
+  }
+
+  // ------------------------------------------------------------------ broadcast receipts (V9)
+
+  /**
+   * Ask receivers of broadcast file `tid` (16-bit V6 id) to report. Each receiver answers in
+   * a random slot of `slots` × RECEIPT_SLOT_MS; the summary lists only devices that answered.
+   */
+  async requestReceipts(tid: number, sha256: Uint8Array, slots = 6): Promise<ReceiptSummary> {
+    const windowMs = slots * RECEIPT_SLOT_MS + 1500;
+    const f = await this.build({ kind: AppKind.Receipt, dst: 0, chan: 0, id: this.newId() }, encodeReceipt({ tid, status: 0, deficit: slots, tag: sha256.slice(0, 8) }));
+    const summary: ReceiptSummary = { tid, verified: [], incomplete: [], windowMs, at: this.io.wallClock() };
+    this.receipts = summary;
+    this.changed();
+    await this.enqueue(f, PRIO.receipt);
+    return new Promise((resolve) => {
+      this.receiptReq = { tid, tag: sha256.slice(0, 8), until: this.io.now() + windowMs, resolve, summary };
+      this.io.setTimer(windowMs, () => {
+        const req = this.receiptReq;
+        if (!req || req.summary !== summary) return;
+        this.receiptReq = null;
+        this.ev(`receipts for broadcast ${tid.toString(16)}: ${summary.verified.length} verified, ${summary.incomplete.length} incomplete`);
+        this.changed();
+        resolve(summary);
+      });
+    });
+  }
+
+  private onReceipt(f: AppFrame, plain: Uint8Array, snrDb?: number): void {
+    const r = decodeReceipt(plain) ?? decodeReceiptRequest(plain);
+    if (!r) return void this.stats.malformed++;
+    if (r.status === 0) {
+      // A sender asks: answer in a random slot if we have (part of) that file and receipts are on.
+      if (!this.o.receipts || !this.o.fileStatus) return;
+      const st = this.o.fileStatus(r.tid, r.tag);
+      if (!st) return;
+      const slots = Math.max(1, Math.min(16, r.deficit || 6));
+      const wait = TURNAROUND_MS + Math.floor(this.io.random() * slots) * RECEIPT_SLOT_MS + Math.floor(this.io.random() * 200);
+      this.io.setTimer(wait, () => {
+        const payload = encodeReceipt({ tid: r.tid, status: st.status === 'verified' ? ReceiptStatus.Verified : ReceiptStatus.Incomplete, deficit: st.deficit, tag: r.tag });
+        void this.build({ kind: AppKind.Receipt, dst: f.src, chan: 0, id: this.newId(), secure: this.canEncryptTo(f.src) }, payload).then((x) => this.enqueue(x, PRIO.receipt)).catch(() => undefined);
+      });
+      return;
+    }
+    const req = this.receiptReq;
+    if (!req || r.tid !== req.tid || f.dst !== this.id || !equal8(r.tag, req.tag)) return;
+    this.touchPeer(f.src, snrDb, !f.relay);
+    const s = req.summary;
+    s.verified = s.verified.filter((x) => x.id !== f.src);
+    s.incomplete = s.incomplete.filter((x) => x.id !== f.src);
+    if (r.status === ReceiptStatus.Verified) s.verified.push({ id: f.src, name: this.peerName(f.src) });
+    else s.incomplete.push({ id: f.src, name: this.peerName(f.src), deficit: r.deficit });
+    this.changed();
+  }
+
+  // ------------------------------------------------------------------ games
+
+  async sendGame(dst: number, m: GameMsg): Promise<MsgState> {
+    return this.sendReliable(AppKind.Game, dst, encodeGame(m));
+  }
+
+  // ------------------------------------------------------------------ ranging (V24)
+
+  /** Measure distance to a peer: `repeats` two-way exchanges, median of the valid ones. */
+  async measureDistance(peer: number, repeats = 3): Promise<RangingRun> {
+    if (!this.io.armRanging) throw new Error('ranging is not available on this device');
+    const run: RangingRun = { peer, state: 'measuring', estimates: [], attempts: 0, detail: 'Starting' };
+    this.ranging = run;
+    this.changed();
+    for (let k = 0; k < repeats; k++) {
+      run.attempts++;
+      run.detail = `Exchange ${k + 1} of ${repeats}`;
+      this.changed();
+      const session = this.newId();
+      try {
+        const capture = this.io.armRanging(session, 'initiator', 4.5, 0.2);
+        const reply = new Promise<{ interval: number; quality: number } | null>((resolve) => {
+          this.rangingWait.set(session, resolve);
+          this.io.setTimer(9000, () => { if (this.rangingWait.delete(session)) resolve(null); });
+        });
+        const req = await this.build({ kind: AppKind.Range, dst: peer, chan: 0, id: this.newId() }, encodeRange({ op: RangeOp.Request, session, interval: 0, quality: 0 }));
+        await this.enqueue(req, PRIO.range, 0, { robust: true, tail: 'up' });
+        const [mine, theirs] = await Promise.all([capture, reply]);
+        const iA = captureInterval(mine);
+        if (!theirs) { this.ev(`ranging ${k + 1}: no report from the other device`); continue; }
+        if (iA === null) { this.ev(`ranging ${k + 1}: chirps not found in this device's recording (up ${mine.up.quality.toFixed(1)}, down ${mine.down.quality.toFixed(1)})`); continue; }
+        const est = estimateDistance(iA, theirs.interval, { selfOffsetM: this.o.rangingOffsetM });
+        if (est.distanceM === null) { this.ev(`ranging ${k + 1}: rejected (${est.reason})`); continue; }
+        run.estimates.push(est.distanceM);
+        this.ev(`ranging ${k + 1}: ${est.distanceM.toFixed(2)} m`);
+      } catch (e) {
+        this.ev(`ranging ${k + 1} failed: ${(e as Error).message}`);
+      }
+    }
+    const c = combineEstimates(run.estimates);
+    if (!c) {
+      run.state = 'failed';
+      run.result = { m: null, uncertaintyM: 0, reason: 'no valid measurement' };
+      run.detail = 'No valid measurement';
+    } else {
+      const unc = Math.max(c.spread, estimateDistance(0, 0).uncertaintyM);
+      run.state = 'done';
+      run.result = { m: c.median, uncertaintyM: unc };
+      run.detail = `${c.n} valid of ${run.attempts}`;
+      const p = this.peers.get(peer);
+      if (p) p.distance = { m: c.median, uncertaintyM: unc, at: this.io.wallClock(), samples: c.n };
+    }
+    this.changed();
+    return run;
+  }
+
+  private onRange(f: AppFrame, plain: Uint8Array): void {
+    const m = decodeRange(plain);
+    if (!m) return void this.stats.malformed++;
+    if (f.dst !== this.id) return;
+    if (m.op === RangeOp.Report || m.op === RangeOp.Failed) {
+      const w = this.rangingWait.get(m.session);
+      if (!w) return;
+      this.rangingWait.delete(m.session);
+      w(m.op === RangeOp.Report ? { interval: m.interval, quality: m.quality } : null);
+      return;
+    }
+    // Request: record (the initiator's chirp follows the request burst), answer with our chirp, report.
+    if (!this.io.armRanging || !this.io.chirp) return;
+    const capture = this.io.armRanging(m.session, 'responder', 1.4, 1.8);
+    this.io.setTimer(450, () => {
+      void (async () => {
+        try {
+          await this.io.chirp!('down');
+          const c = await capture;
+          const iB = captureInterval(c);
+          const payload = iB === null
+            ? encodeRange({ op: RangeOp.Failed, session: m.session, interval: 0, quality: 0 })
+            : encodeRange({ op: RangeOp.Report, session: m.session, interval: iB, quality: Math.min(c.up.quality, c.down.quality) * 10 });
+          const r = await this.build({ kind: AppKind.Range, dst: f.src, chan: 0, id: this.newId() }, payload);
+          await this.enqueue(r, PRIO.range, 0, { robust: true });
+        } catch (e) {
+          this.ev(`ranging response failed: ${(e as Error).message}`);
+        }
+      })();
+    });
+  }
+
+  // ------------------------------------------------------------------ relay (V13, opt-in)
+
+  private maybeRelay(d: DecodedApp, raw: Uint8Array): void {
+    const f = d.frame;
+    if (!this.o.relay || !f.relay || f.relay.ttl < 1 || !f.dst || f.dst === this.id || f.src === this.id) return;
+    const key = `${f.src}:${f.id}:${f.kind}`;
+    const pend = this.relayPending.get(key);
+    if (pend) { pend.heard++; return; }
+    if (this.relayPending.size >= MAX_RELAY_PENDING) return;
+    // The destination was heard directly very recently: it probably heard the original too.
+    const dstPeer = this.peers.get(f.dst);
+    if (dstPeer?.direct && this.io.now() - dstPeer.lastSeen < 3000 && !f.relay.via) return;
+    const last = this.relayLast.get(key);
+    if (last !== undefined && this.io.now() - last < RELAY_REPEAT_MS) return;
+    this.relayLast.set(key, this.io.now());
+    if (this.relayLast.size > 256) this.relayLast.delete(this.relayLast.keys().next().value as string);
+    void raw;
+    const wait = RELAY_HOLD_MIN_MS + Math.floor(this.io.random() * (RELAY_HOLD_MAX_MS - RELAY_HOLD_MIN_MS));
+    const entry = { heard: 0, timer: 0 };
+    entry.timer = this.io.setTimer(wait, () => {
+      this.relayPending.delete(key);
+      if (entry.heard > 0) return this.ev(`relay of ${f.id} suppressed: another device already forwarded it`);
+      const fwd: AppFrame = { ...f, relay: { ttl: f.relay!.ttl - 1, via: this.id } };
+      this.stats.relayed++;
+      this.ev(`relaying ${f.id} from ${this.peerName(f.src)} to ${this.peerName(f.dst)} (hops left ${f.relay!.ttl - 1})`);
+      void this.enqueue(fwd, PRIO.relay).catch(() => undefined);
+    });
+    this.relayPending.set(key, entry);
+  }
+
+  // ------------------------------------------------------------------ input
+
+  /** Handle one decoded APP body (from the receiver engine). */
+  async receive(data: Uint8Array, meta: { snrDb?: number } = {}): Promise<void> {
+    if (this.disposed) return;
+    const d = decodeApp(data);
+    if (!d.ok) { this.stats.malformed++; return; }
+    const f = d.frame;
+    if (f.src === this.id) return; // our own transmission heard by our microphone
+    this.stats.framesIn++;
+    // A relay copy of something we are already relaying.
+    const rp = this.relayPending.get(`${f.src}:${f.id}:${f.kind}`);
+    if (rp && f.relay) rp.heard++;
+    const forMe = f.dst === BROADCAST || f.dst === this.id;
+    if (!forMe) {
+      this.maybeRelay(d, data);
+      // Presence of the sender is still useful information.
+      if (!f.relay) this.touchPeer(f.src, meta.snrDb, true);
+      return;
+    }
+    // Duplicate suppression per (sender, id, kind, fragment) is done by each handler where
+    // duplicates are meaningful (text re-acknowledges); other kinds dedupe here.
+    if (f.kind !== AppKind.Text) {
+      const k = `${f.src}:${f.id}:${f.kind}`;
+      if (!this.remember(k)) { this.stats.duplicates++; return; }
+    }
+    let plain = f.payload;
+    let secure = false;
+    if (f.secure) {
+      const key = this.keyFor(f.src);
+      const opened = key ? await openApp(d, key) : null;
+      if (!opened) {
+        this.stats.authFailures++;
+        this.ev(`encrypted frame from ${this.peerName(f.src)} could not be authenticated: dropped`);
+        return;
+      }
+      plain = opened;
+      secure = true;
+    }
+    switch (f.kind) {
+      case AppKind.Text: return this.onText(f, plain, secure, meta.snrDb);
+      case AppKind.Ack: return this.onAck(f, plain, secure);
+      case AppKind.Hello: return this.onHello(f, plain, meta.snrDb);
+      case AppKind.Room: return this.onRoom(f, plain);
+      case AppKind.Receipt: return this.onReceipt(f, plain, meta.snrDb);
+      case AppKind.Range: return this.onRange(f, plain);
+      case AppKind.Read: {
+        const ids = decodeRead(plain);
+        if (!ids) return void this.stats.malformed++;
+        const c = this.conversations.get(convKeyDirect(f.src));
+        for (const m of c?.messages ?? []) if (m.outgoing && ids.includes(m.id) && m.state === 'delivered') m.read = true;
+        this.changed();
+        return;
+      }
+      case AppKind.Game: {
+        const g = decodeGame(plain);
+        if (!g) return void this.stats.malformed++;
+        this.touchPeer(f.src, meta.snrDb, !f.relay);
+        if (f.dst === this.id) void this.sendAck(f.src, f.id, 1, secure, 0);
+        this.o.onGame?.(g, f.src, secure);
+        return;
+      }
+      case AppKind.Config: {
+        const c = decodeConfig(plain);
+        if (!c) return void this.stats.malformed++;
+        if (f.dst === this.id) void this.sendAck(f.src, f.id, 1, secure, 0);
+        this.o.onConfig?.(c.schema, c.body, f.src, secure);
+        return;
+      }
+      default:
+        // Unknown kinds from newer versions are ignored (forward compatibility).
+        return;
+    }
+  }
+
+  /** Expire stale reassembly state (call occasionally). */
+  sweep(): void {
+    const now = this.io.now();
+    for (const [k, r] of this.reasm) {
+      if (now - r.first > REASSEMBLY_TIMEOUT_MS) {
+        if (r.timer !== null) this.io.clearTimer(r.timer);
+        this.reasm.delete(k);
+      }
+    }
+  }
+
+  /** Snapshot of history for persistence (messages only; no keys). */
+  exportHistory(): Array<Omit<Conversation, 'unread'>> {
+    return [...this.conversations.values()].map((c) => ({ key: c.key, kind: c.kind, peer: c.peer, room: c.room, messages: [...c.messages] }));
+  }
+
+  importHistory(list: Array<Omit<Conversation, 'unread'>>): void {
+    for (const c of list) {
+      const conv = this.conv(c.key, () => ({ key: c.key, kind: c.kind, peer: c.peer, room: c.room, messages: [], unread: 0 }));
+      const have = new Set(conv.messages.map((m) => m.key));
+      for (const m of c.messages) {
+        if (have.has(m.key)) continue;
+        // Unfinished outgoing states cannot resume after a reload: they are unconfirmed.
+        const state: MsgState = m.outgoing && (m.state === 'queued' || m.state === 'transmitting' || m.state === 'sent') && m.to ? 'unconfirmed' : m.state;
+        conv.messages.push({ ...m, state });
+      }
+      conv.messages.sort((a, b) => a.at - b.at);
+    }
+    this.changed();
+  }
+}
+
+function popcount(x: number): number {
+  let c = 0;
+  while (x) { c += x & 1; x >>>= 1; }
+  return c;
+}
+
+function concat(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+function equal8(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length < 8 || b.length < 8) return false;
+  for (let i = 0; i < 8; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** RECEIPT request: status 0 (decodeReceipt accepts only 1 and 2). */
+function decodeReceiptRequest(b: Uint8Array): Receipt | null {
+  if (b.length !== 13 || b[2] !== 0) return null;
+  return { tid: (b[0] << 8) | b[1], status: 0, deficit: (b[3] << 8) | b[4], tag: b.slice(5, 13) };
+}

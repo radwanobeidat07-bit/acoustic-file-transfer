@@ -1,0 +1,171 @@
+/**
+ * Deterministic virtual acoustic environment for PlatformNode tests.
+ *
+ * PROTOCOL SIMULATION by default: frames travel as bytes with their computed air time,
+ * propagation delay (distance / 343 m/s), per-link range and loss, carrier sensing and
+ * collisions (two transmissions overlapping in time on overlapping physical channels are
+ * both lost at a receiver that hears both). With `phy: 'waveform'` every delivered frame is
+ * additionally rendered with the real V6 modulator, attenuated, noised and decoded by a full
+ * ReceiverEngine; only what decodes is delivered (per-frame waveform channel — overlapping
+ * signals are not mixed in that mode).
+ */
+import { appAirtimeMs, renderApp } from '../src/platform/air';
+import { channelsOverlap } from '../src/platform/channels';
+import { PlatformNode, type PlatformIO, type PlatformOptions } from '../src/platform/node';
+import type { AppFrame } from '../src/platform/appFrame';
+import { decodeApp } from '../src/platform/appFrame';
+import { Q6_BANDS } from '../src/modem/quiet6/params';
+import { ReceiverEngine } from '../src/transfer/engine';
+import { mulberry32 } from '../src/utils/hash';
+import { addNoise, concatF32, silence } from './helpers';
+
+export class VirtualClock {
+  t = 0;
+  private seq = 0;
+  private timers = new Map<number, { at: number; cb: () => void; seq: number }>();
+  setTimer(ms: number, cb: () => void): number {
+    const id = ++this.seq;
+    this.timers.set(id, { at: this.t + Math.max(0, ms), cb, seq: id });
+    return id;
+  }
+  clearTimer(id: number): void {
+    this.timers.delete(id);
+  }
+  /** Run until no timers remain before `until` (ms). Microtasks run between events. */
+  async run(until: number): Promise<void> {
+    let idle = 0;
+    for (;;) {
+      await flush();
+      let next: [number, { at: number; cb: () => void; seq: number }] | null = null;
+      for (const e of this.timers) if (!next || e[1].at < next[1].at || (e[1].at === next[1].at && e[1].seq < next[1].seq)) next = e;
+      if (!next && idle < 30) {
+        // Real asynchronous work (WebCrypto) may still schedule timers: give it a moment.
+        idle++;
+        await new Promise((r) => setTimeout(r, 2));
+        continue;
+      }
+      idle = 0;
+      if (!next || next[1].at > until) { this.t = Math.max(this.t, Math.min(until, next ? next[1].at : until)); await flush(); return; }
+      this.timers.delete(next[0]);
+      this.t = next[1].at;
+      next[1].cb();
+    }
+  }
+}
+
+async function flush(): Promise<void> {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  await new Promise((r) => setImmediate(r));
+}
+
+interface Tx { from: number; frame: AppFrame; channel: number; start: number; end: number }
+
+export interface SimNodeSpec {
+  id: number;
+  name: string;
+  pos: [number, number];
+  opts?: Partial<PlatformOptions>;
+}
+
+export class AcousticMedium {
+  readonly clock = new VirtualClock();
+  readonly nodes = new Map<number, PlatformNode>();
+  private pos = new Map<number, [number, number]>();
+  private onAir: Tx[] = [];
+  private rand: () => number;
+  readonly delivered: Array<{ from: number; to: number; id: number; kind: number; lost: boolean; reason?: string }> = [];
+  /** Max distance (m) at which a frame is heard. */
+  range = 6;
+  /** Independent loss probability per reception. */
+  loss = 0;
+  /** Blocked pairs (e.g. a wall). */
+  blocked = new Set<string>();
+  phy: 'protocol' | 'waveform' = 'protocol';
+  noiseRms = 0.004;
+
+  constructor(seed = 1) {
+    this.rand = mulberry32(seed);
+  }
+
+  add(spec: SimNodeSpec): PlatformNode {
+    this.pos.set(spec.id, spec.pos);
+    const io: PlatformIO = {
+      now: () => this.clock.t,
+      wallClock: () => 1_750_000_000_000 + this.clock.t,
+      setTimer: (ms, cb) => this.clock.setTimer(ms, cb),
+      clearTimer: (id) => this.clock.clearTimer(id),
+      random: () => this.rand(),
+      transmit: (frame, o) => this.transmit(spec.id, frame, o.channel, o.robust),
+      channelBusy: () => this.busyFor(spec.id),
+    };
+    const node = new PlatformNode({ id: spec.id, name: spec.name, io, ...spec.opts });
+    this.nodes.set(spec.id, node);
+    return node;
+  }
+
+  distance(a: number, b: number): number {
+    const pa = this.pos.get(a)!, pb = this.pos.get(b)!;
+    return Math.hypot(pa[0] - pb[0], pa[1] - pb[1]);
+  }
+
+  hears(a: number, b: number): boolean {
+    return a !== b && this.distance(a, b) <= this.range && !this.blocked.has(`${a}-${b}`) && !this.blocked.has(`${b}-${a}`);
+  }
+
+  private busyFor(id: number): boolean {
+    const t = this.clock.t;
+    return this.onAir.some((x) => x.from !== id && x.start + (this.distance(x.from, id) / 343) * 1000 <= t && t < x.end && this.hears(x.from, id));
+  }
+
+  private transmit(from: number, frame: AppFrame, channel: number, robust?: boolean): Promise<void> {
+    const dur = appAirtimeMs(frame, { channel, robust });
+    const tx: Tx = { from, frame, channel, start: this.clock.t, end: this.clock.t + dur };
+    this.onAir.push(tx);
+    return new Promise((resolve) => {
+      this.clock.setTimer(dur, () => {
+        this.onAir = this.onAir.filter((x) => x !== tx);
+        this.finished.push(tx);
+        if (this.finished.length > 64) this.finished.shift();
+        resolve();
+      });
+      for (const [to, node] of this.nodes) {
+        if (to === from || !this.hears(from, to)) continue;
+        const delay = (this.distance(from, to) / 343) * 1000;
+        this.clock.setTimer(dur + delay, () => void this.deliver(tx, to, node));
+      }
+    });
+  }
+
+  private finished: Tx[] = [];
+
+  private async deliver(tx: Tx, to: number, node: PlatformNode): Promise<void> {
+    const all = [...this.onAir, ...this.finished];
+    const collided = all.some((o) => o !== tx && o.from !== to && this.hears(o.from, to) && channelsOverlap(o.channel, tx.channel) && o.start < tx.end && tx.start < o.end);
+    const lost = collided || this.rand() < this.loss;
+    this.delivered.push({ from: tx.from, to, id: tx.frame.id, kind: tx.frame.kind, lost, reason: collided ? 'collision' : lost ? 'loss' : undefined });
+    if (lost) return;
+    let bytes = (await import('../src/platform/appFrame')).encodeApp(tx.frame);
+    if (this.phy === 'waveform') {
+      const got = await waveformHop(tx.frame, tx.channel, this.distance(tx.from, to), this.noiseRms, Math.floor(this.rand() * 1e9));
+      if (!got) { this.delivered[this.delivered.length - 1].lost = true; this.delivered[this.delivered.length - 1].reason = 'waveform decode failed'; return; }
+      bytes = got;
+    }
+    await node.receive(bytes, { snrDb: 20 });
+  }
+}
+
+/** Render one frame, attenuate by distance, add noise, decode with a full ReceiverEngine. */
+export async function waveformHop(frame: AppFrame, channel: number, distanceM: number, noiseRms: number, seed: number): Promise<Uint8Array | null> {
+  const sr = 48000;
+  const g = Math.min(1, 0.5 / Math.max(0.25, distanceM));
+  const audio = renderApp(frame, { sampleRate: sr, amplitude: 0.35, channel });
+  for (let i = 0; i < audio.length; i++) audio[i] *= g;
+  const sig = addNoise(concatF32([silence(0.2, sr), audio, silence(0.3, sr)]), noiseRms, seed);
+  let out: Uint8Array | null = null;
+  const e = new ReceiverEngine({ profiles: [], sampleRate: sr, maxFileSize: 1 << 20, quiet6: Q6_BANDS }, (ev) => {
+    if (ev.kind === 'app' && decodeApp(ev.data).ok) out ??= ev.data;
+  });
+  for (let o = 0; o < sig.length; o += 4096) e.push(sig.subarray(o, o + 4096));
+  await e.idle();
+  return out;
+}
