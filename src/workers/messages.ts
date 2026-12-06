@@ -71,7 +71,7 @@ export type LinkCommand =
   | { cmd: 'announce' };
 
 export type ToWorker =
-  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean; spectrum?: SpectrumRequest; quiet6?: Q6Band[]; mfskPrefilterHz?: number | null; q6Threshold?: number; q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean }; audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number }; repairAnswers?: RepairAnswerConfig; ranging?: boolean }
+  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean; spectrum?: SpectrumRequest; quiet6?: Q6Band[]; mfskPrefilterHz?: number | null; q6Threshold?: number; q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean }; audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number }; repairAnswers?: RepairAnswerConfig; ranging?: boolean; platform?: boolean }
   /** V5: clear the test-tone maxima collected so far. */
   | { type: 'spectrum-reset' }
   /** A MessagePort on which raw Float32Array sample blocks arrive (from the capture AudioWorklet). */

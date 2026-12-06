@@ -42,6 +42,7 @@ let controlKeys: Record<string, Uint8Array> = {};
 let senderMic = false;
 /** V24: recent raw input kept for ranging (only when the receiver was started with ranging). */
 let ranging: RangingRecorder | null = null;
+let platformMode = false;
 const txPending = new Map<number, (msg: Extract<ToWorker, { type: 'tx-done' }>) => void>();
 
 /** Session I/O backed by the main thread's speaker and this worker's timers. */
@@ -249,7 +250,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
             rxSession?.handleControl(e.frame, e.origin);
           } else if (e.kind === 'sync' && e.link !== 'q6') {
             sender?.handleSync(e.link);
-          } else if (e.kind === 'sync' && e.link === 'q6' && senderMic) {
+          } else if (e.kind === 'sync' && e.link === 'q6' && (senderMic || platformMode)) {
             // V8.1: a direct quiet sender's microphone (no data accepted): an answer may be arriving.
             post({ type: 'q6sync' });
           } else if (e.kind === 'burst') {
@@ -295,6 +296,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
       );
       engineRate = msg.sampleRate;
       ranging = msg.ranging ? new RangingRecorder(msg.sampleRate, 4) : null;
+      platformMode = !!msg.platform;
       requester?.dispose();
       requester = msg.repairAnswers ? new RepairRequester({ io: replyIO, receiver: engine.receiver, amplitude: msg.repairAnswers.amplitude, turnaroundMs: msg.repairAnswers.turnaroundMs, controlKeys: () => controlKeys, requireSecureVerification: true }) : null;
       spectrumReq = msg.spectrum ?? null;

@@ -602,7 +602,9 @@ export class ReceiverEngine {
     }
     this.q6Stages.decoded++;
     // The burst header carries band-independent mode only; report the first profile of this band using it.
-    const profile = Q6_PROFILES.find((p) => p.band.key === band.key && p.mode.id === info.mode.id) ?? Q6_PROFILES.find((p) => p.band.key === band.key)!;
+    const profile = Q6_PROFILES.find((p) => p.band.key === band.key && p.mode.id === info.mode.id) ?? Q6_PROFILES.find((p) => p.band.key === band.key) ??
+      // V21: bands without a registered quiet profile (the audible speaker-compatible band).
+      { id: 69, name: `V21 · ${band.label}` };
     this.stats.valid++;
     const f = r.frame;
     if (f.type === 'control' || f.type === 'app') return;

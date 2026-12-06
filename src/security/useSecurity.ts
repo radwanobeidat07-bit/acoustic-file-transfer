@@ -11,6 +11,12 @@ export function securityChanged(): void {
   for (const l of listeners) l();
 }
 
+/** V9: non-React subscribers (the platform runtime reloads its message keys). */
+export function onSecurityChanged(l: () => void): () => void {
+  listeners.add(l);
+  return () => listeners.delete(l);
+}
+
 export function defaultDeviceName(): string {
   const { platform } = platformInfo();
   return platform === 'iOS' ? 'iPhone' : platform === 'iPadOS' ? 'iPad' : platform === 'Android' ? 'Android phone' : platform === 'other' ? 'This device' : `${platform} computer`;

@@ -33,12 +33,13 @@ export class WaveformPlayer {
   }
 
   /** Schedule samples (48 kHz) after anything already queued; resolves when they have played. */
-  async play(samples48k: Float32Array, finishBy?: number): Promise<{ start: number; end: number }> {
+  async play(samples48k: Float32Array, finishBy?: number, rate = 48000): Promise<{ start: number; end: number }> {
     if (finishBy !== undefined && this.ctx.state !== 'running') throw new Error('Reply audio context is paused');
     await this.ctx.resume();
     if (this.closed) throw new Error('Reply player was closed');
     let samples = samples48k;
-    if (this.ctx.sampleRate !== 48000) {
+    if (rate !== this.ctx.sampleRate && rate !== 48000) throw new Error(`cannot play ${rate} Hz audio on a ${this.ctx.sampleRate} Hz context`);
+    if (this.ctx.sampleRate !== rate) {
       const r = new Resampler(48000, this.ctx.sampleRate);
       const a = r.push(samples48k);
       const tail = r.push(new Float32Array(64));
@@ -84,6 +85,15 @@ export class WaveformPlayer {
       this.ctx.addEventListener('statechange', onState);
       src.start(start);
     });
+  }
+
+  /** V9: play audio synthesised at this context's own rate (no resampling of the quiet band). */
+  playNative(samples: Float32Array): Promise<{ start: number; end: number }> {
+    return this.play(samples, undefined, this.ctx.sampleRate);
+  }
+
+  get running(): boolean {
+    return !this.closed && this.ctx.state === 'running';
   }
 
   close(): void {

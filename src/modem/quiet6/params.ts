@@ -38,7 +38,7 @@ export const SCRAMBLE_Q6 = 0x51e7c0de;
 export const NYQUIST_GUARD_HZ = 1000;
 
 export interface Q6Band {
-  key: 'near' | 'high' | 'compat' | 'ultra';
+  key: 'near' | 'high' | 'compat' | 'ultra' | 'speech';
   label: string;
   centerHz: number;
   /** Carrier indices loK..hiK (frequency = centerHz + k·CARRIER_HZ). */
@@ -52,6 +52,15 @@ export const Q6_BANDS: Q6Band[] = [
   { key: 'compat', label: '17.5–19 kHz', centerHz: 18250, loK: -16, hiK: 15 },
   { key: 'ultra', label: '20–21 kHz (experimental)', centerHz: 20500, loK: -10, hiK: 10 },
 ];
+
+/**
+ * V21/V23 audible "speaker-compatible" band (2.25–3.75 kHz): the V6 modem moved into the
+ * range every loudspeaker, public-address system and lossy audio codec reproduces. It is
+ * clearly AUDIBLE. Deliberately not in Q6_BANDS: ordinary receivers do not listen for it
+ * (speech in that range would cost CPU on false preambles); only capsule import and the
+ * speaker-broadcast receiver add it.
+ */
+export const SPEECH_BAND: Q6Band = { key: 'speech', label: '2.25–3.75 kHz (audible, speaker-compatible)', centerHz: 3000, loK: -16, hiK: 15 };
 
 export interface Q6Mode {
   id: number;
@@ -147,7 +156,7 @@ export function validateBand(b: Q6Band, sampleRate: number): string[] {
 }
 
 /** Chirp root per band: different roots keep a band's detector from locking onto a neighbouring band's preamble where the bands overlap. */
-const PRE_ROOT: Record<Q6Band['key'], number> = { near: 1, high: 2, compat: 3, ultra: 5 };
+const PRE_ROOT: Record<Q6Band['key'], number> = { near: 1, high: 2, compat: 3, ultra: 5, speech: 7 };
 
 /** Known preamble block: unit-magnitude carriers with quadratic (chirp) phases π·u·i²/C — low crest factor. */
 export function preambleValues(b: Q6Band): { re: Float64Array; im: Float64Array } {

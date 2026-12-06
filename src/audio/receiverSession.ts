@@ -31,6 +31,8 @@ export interface SessionCallbacks {
   onQ6Sync?(): void;
   /** V8: the live microphone pipeline changed health (interruption, mute, end, recovery). */
   onAudioState?(h: AudioHealth): void;
+  /** V9: an APP frame (messaging, presence, games, ranging…) was decoded. */
+  onApp?(data: Uint8Array, snrDb: number, band: string): void;
 }
 
 /**
@@ -76,9 +78,13 @@ export interface DecoderConfig {
   audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number };
   /** V7.1: answer quiet senders that listen for repair requests (needs the speaker). */
   repairAnswers?: RepairAnswerConfig;
+  /** V24: keep recent input for ranging captures. */
+  ranging?: boolean;
+  /** V9: report quiet preambles (carrier sense for the platform's listen-before-talk). */
+  platform?: boolean;
 }
 
-function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Float32Array, finishBy?: number) => void): Worker {
+function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Float32Array, finishBy?: number) => void, onRanging?: (r: Extract<FromWorker, { type: 'ranging' }>['result']) => void): Worker {
   const worker = new Worker(new URL('../workers/decoder.worker.ts', import.meta.url), { type: 'module' });
   worker.onmessage = (ev: MessageEvent<FromWorker>) => {
     const m = ev.data;
@@ -92,6 +98,8 @@ function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Fl
     else if (m.type === 'q6control') cb.onQ6Control?.(m.transferId, m.payload, m.seq);
     else if (m.type === 'q6undecoded') cb.onQ6Undecoded?.(m.stage);
     else if (m.type === 'q6sync') cb.onQ6Sync?.();
+    else if (m.type === 'app') cb.onApp?.(m.data, m.snrDb, m.band);
+    else if (m.type === 'ranging') onRanging?.(m.result);
     else if (m.type === 'snapshot') cb.onSnapshot(m.snapshot);
     else if (m.type === 'logs') cb.onLogs(m.entries);
     else if (m.type === 'file') cb.onFile(m, () => send(worker, { type: 'secure-verified', transferId: m.transferId, envelopeHash: m.sha256 }));
@@ -135,6 +143,30 @@ export class MicReceiver {
   }
 
   constructor(private readonly cb: SessionCallbacks) {}
+
+  private rangingWaiters = new Map<number, (r: Extract<FromWorker, { type: 'ranging' }>['result']) => void>();
+
+  /** V24: record and analyse (see src/platform/ranging.ts). Needs a running worker started with ranging. */
+  armRanging(id: number, role: 'initiator' | 'responder', futureSec: number, pastSec: number): Promise<Extract<FromWorker, { type: 'ranging' }>['result']> {
+    const w = this.worker;
+    if (!w || !this.ctx) return Promise.reject(new Error('microphone is not listening'));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.rangingWaiters.delete(id);
+        reject(new Error('ranging capture timed out'));
+      }, (futureSec + 5) * 1000);
+      this.rangingWaiters.set(id, (r) => {
+        clearTimeout(timer);
+        resolve(r);
+      });
+      send(w, { type: 'ranging-arm', id, futureSec, pastSec, role });
+    });
+  }
+
+  /** Sample rate of the live capture context (null when not listening). */
+  get captureRate(): number | null {
+    return this.ctx?.sampleRate ?? null;
+  }
 
   get listening(): boolean {
     return !!this.ctx;
@@ -238,6 +270,10 @@ export class MicReceiver {
             if (finishBy === undefined) this.cb.onError((e as Error).message);
           },
         );
+      }, (r) => {
+        const w = this.rangingWaiters.get(r.id);
+        this.rangingWaiters.delete(r.id);
+        w?.(r);
       });
       this.workerKey = key;
       send(this.worker, { type: 'init', ...cfg, sampleRate: ctx.sampleRate });
