@@ -1,6 +1,6 @@
-# Acoustic platform protocol specification (V9.0)
+# Acoustic platform protocol specification (V9.1)
 
-Status: implemented and tested in simulation (see `tests/v9appframe.test.ts`, `tests/v18platform.test.ts`). Not yet validated on physical devices. This document specifies what the code in `src/platform/` and `src/modem/quiet6/` does; where the two disagree, the code is authoritative and this document is wrong.
+Status: implemented and tested in simulation (see `tests/v9appframe.test.ts`, `tests/v18platform.test.ts` and the `tests/v91*.test.ts` files). Not yet validated on physical devices. This document specifies what the code in `src/platform/` and `src/modem/quiet6/` does; where the two disagree, the code is authoritative and this document is wrong.
 
 All multi-byte integers are **big-endian**. "Short id" means a 32-bit device address (defined in §3.2).
 
@@ -27,6 +27,8 @@ A V8.2 or older receiver rejects type 7 as an unknown frame type. File reassembl
 | — | Speech (V21) | 2.25–3.75 kHz | 32 | 1200 / 2400 bit/s | Audible. Capsules and loudspeaker use only. Not used for live messaging. |
 
 Channels A, B and C are mutually disjoint, and simultaneous decoding of A and B is tested. Main overlaps A and B, so two transmissions on Main and A collide. Raw rates are measured over the data-symbol interval only and exclude preamble, header, padding and gaps.
+
+**Burst modes** (3-bit field in every V6 burst header, CRC-8 protected): 0 DBPSK r1/2, 1 DQPSK r1/2, 2 DQPSK r2/3, 3 DQPSK r3/4, and since V9.1 4 = DBPSK r1/2 with every coded bit sent 2×, 5 = the same 4×. Repeats are placed by the existing cyclic fill and interleaver on different carriers and symbols, and the receiver sums their soft values. The experimental long-range profile (`q6-range`, id 68) uses mode 5 for metadata and mode 4 for data; see docs/bench-v9/v12-range.md.
 
 **Logical channels** (rooms) are 16-bit ids carried in the APP header. Each room is mapped to one physical channel when it is created. Several rooms can share a physical channel and take turns through listen-before-talk.
 
@@ -60,9 +62,11 @@ A short id is the first 4 bytes of the V8 device id, where the device id is the 
 - Nonce: 12 random bytes per frame.
 - AAD: the header bytes exactly as transmitted, except that the relay fields (`ttl`, `via`) are removed and flag bit 3 is cleared. A relay can therefore forward a sealed frame without being able to read or modify it.
 - A frame with SECURE set that fails authentication is dropped and counted (`authFailures`). Its content is never shown.
-- If a device has a key for the sender and its encryption setting is on, it **ignores plain direct messages, game moves and acknowledgements claiming to come from that sender**, so plain frames cannot downgrade an encrypted conversation. Unpaired devices exchange plain frames, and the UI marks them "Not encrypted".
+- If a device has a key for the sender and its encryption setting is on, it **ignores plain direct messages, game moves, configuration proposals, read receipts and acknowledgements claiming to come from that sender** (V9.1 extended the V9.0 rule from text to games, CONFIG and READ), so plain frames cannot downgrade an encrypted conversation. Unpaired devices exchange plain frames, and the UI marks them "Not encrypted".
 - Delivery of an encrypted message is confirmed only by an authenticated ACK.
-- Broadcast and room frames are plain. Rooms are labelled "not private" in the UI.
+- Broadcast frames and ordinary room frames are plain; ordinary rooms are labelled "not private" in the UI.
+- **Private rooms (V9.1, experimental):** room frames (DST absent, CHAN = room id) with SECURE set are sealed under the room key instead of a pair key, with the same HKDF derivation and AAD rule. The room key is 32 random bytes from Web Crypto, delivered by the host to each member in a ROOM Grant (§4.6) inside that member's pair-encrypted channel. Once a device holds a room's key it ignores plain TEXT on that room. A shared key authenticates membership only: members are not distinguished cryptographically.
+- **Replay guard (V9.1):** a receiver remembers, per paired device, the first 8 bytes of the nonce of every frame that authenticated (a ring of 1024 per device, kept in local storage). A SECURE frame whose nonce was accepted in an earlier session is dropped before decryption (`replays`). Within one session a repeated nonce is an ordinary retransmission and follows the duplicate rules. Forged frames never enter the store.
 
 ### 3.4 Modulation choice
 
@@ -75,10 +79,10 @@ An APP body of 40 bytes or less, and every frame marked robust (acknowledgements
 | 1 | TEXT | `fi u8 · fc u8 · [sentAt u32 · replyTo u32 when fi = 0] · chunk` (UTF-8) |
 | 2 | ACK | `acked u32 · bitmap u8` (bit i = fragment i received) |
 | 3 | HELLO | `op u8 · caps u16 · nameLen u8 · name · [deviceId 8]` |
-| 4 | RECEIPT | `tid u16 · status u8 · deficit u16 · tag 8` |
+| 4 | RECEIPT | `tid u16 · status u8 · deficit u16 · tag 8 · [exclude u32 × k]` (exclude only in requests, V9.1, k ≤ 64) |
 | 5 | GAME | `game u8 · op u8 · gameId u32 · turn u16 · hash u32 · len u8 · data` |
-| 6 | RANGE | `op u8 · session u32 · interval f64 · quality u16` |
-| 7 | ROOM | `op u8 · room u16 · band u8 · nameLen u8 · name` |
+| 6 | RANGE | `op u8 · session u32 · interval f64 · quality u16 · [heardAt f64 when op = 5]` |
+| 7 | ROOM | `op u8 · room u16 · band u8 · nameLen u8 · name · [epoch u8 · key 32 when op = 4]` |
 | 8 | CONFIG | `schema u8 · len u16 · body` (UTF-8 JSON, ≤ 400 bytes; experimental) |
 | 9 | READ | `n u8 · id u32 × n` (n ≤ 16) |
 
@@ -92,7 +96,7 @@ Unknown kinds are ignored. Malformed payloads are counted and dropped. Names hav
 - The sender retransmits only the missing fragments, up to 2 retries. The ack timeout covers airtime and turnaround, and is longer for relayed frames.
 - States: `queued → transmitting → sent → delivered`, or `unconfirmed` when retries run out (the message may still have arrived), or `failed` when it was not transmitted.
 - **Broadcast or room** frames (DST absent): no ACK; the final state is `sent`.
-- Duplicates (same src and id) are suppressed. The ACK is repeated, so a lost ACK still converges.
+- Duplicates (same src and id) are suppressed. The ACK is repeated, so a lost ACK still converges. V9.1: the same holds for every acknowledged kind (GAME, CONFIG, ROOM Grant): a repeated frame addressed to the receiver is acknowledged again with the protection of the original, and not processed twice.
 - READ (optional, off by default) carries the ids the user has seen.
 
 ### 4.2 HELLO: presence (V9)
@@ -103,10 +107,14 @@ Unknown kinds are ignored. Malformed payloads are counted and dropped. Names hav
 
 After a broadcast file transfer, the sender may send a request (`status` 0, `tag` = first 8 bytes of the file's SHA-256, `tid` = 16-bit V6 transfer id). Each device whose receipts setting is on and that heard that transfer answers once, in a random slot of 900 ms. `status` 1 means verified (SHA-256 matched); 2 means incomplete, with `deficit` = packets still needed. The sender lists only devices that answered. Silence is reported as "no answer", never as failure.
 
+V9.1 retry rounds: the sender may repeat the request up to 3 rounds in total. A later request lists, after the 13 fixed bytes, the short ids already heard (`exclude`, up to 64); those devices stay silent and only the others answer, in a window of max(3, ⌈slots/2⌉) slots. Rounds stop early when one brings no new answer, or after a first round with no answer at all. The first request is byte-identical to the V9.0 request; V9.0 receivers reject the longer requests and simply do not answer later rounds.
+
 ### 4.4 GAME (V22)
 
-- `game` 1 = tic-tac-toe, 2 = Connect Four. Ops: Invite 1, Accept 2, Decline 3, Move 4, Resign 5, SyncRequest 6, State 7.
-- `turn` = number of moves before this one. `hash` = FNV-1a over the game type and move list after the move.
+- `game` 1 = tic-tac-toe, 2 = Connect Four, 3 = chess (V9.1). Ops: Invite 1, Accept 2, Decline 3, Move 4, Resign 5, SyncRequest 6, State 7.
+- Moves: 1 byte for tic-tac-toe (cell 0–8) and Connect Four (column 0–6). Chess moves are 2 bytes, big-endian: `from | to << 6 | promotion << 12`, squares a1 = 0 … h8 = 63 (rank × 8 + file), promotion 0 none, 1 queen, 2 rook, 3 bishop, 4 knight. Player 0 (the inviter) plays white. Chess rules: chess.js.
+- `turn` = number of moves before this one. `hash` = FNV-1a over the game type, move count and moves after the move (chess mixes both bytes of each move).
+- `data` is at most 255 bytes: a State frame carries at most 127 chess moves. A longer game cannot be resynchronised and the UI says so; data is never truncated.
 - Moves are sent as direct reliable messages, so they are acknowledged and retried.
 - Both devices check every move against the rules and the turn number. An illegal move, wrong turn or hash mismatch triggers SyncRequest, which is answered by State (the full move list), re-validated move by move.
 - An encrypted game ignores plain frames.
@@ -119,11 +127,15 @@ After a broadcast file transfer, the sender may send a request (`status` 0, `tag
 4. The initiator measures its own interval, the time from its up-chirp to the down-chirp.
 5. d = c/2 · (Δ_initiator − Δ_responder) + selfOffset, with c = 343 m/s and a default selfOffset of 0.06 m (adjustable calibration).
 
+**Clock estimation (V29, V9.1, experimental):** the initiator sends op 4 (ClockRequest) instead of Request; the responder answers op 5 (ClockReport) = Report plus `heardAt`, the time on its microphone sample clock (seconds since its capture started, by sample count) at which it heard the up-chirp. With t1, t4 = the initiator's own up-chirp and the responder's down-chirp on the initiator's sample clock, t2 = heardAt and t3 = t2 + interval: offset = ((t2 − t1) + (t3 − t4)) / 2, round trip = (t4 − t1) − (t3 − t2). Several exchanges give a drift (ppm) by least squares; exchanges whose round trip differs from the median by more than 0.5 ms are rejected. This synchronises microphone sample clocks only (see clockSync.ts and KNOWN_LIMITATIONS.md).
+
 Playback and capture latencies cancel because each device measures only within its own recording. Estimates outside 0–30 m, or with chirp quality below 8, are rejected. Repeats are combined by median, and the spread is reported. Chirps are detected by an FFT matched filter, analytic envelope, first-arrival pick and parabolic interpolation. The device's own chirp is found first, and the other is searched for only in a window that excludes it.
 
 ### 4.6 ROOM (V17)
 
-Ops: Announce 1, Join 2, Leave 3. `band` = physical channel index. Rooms are announced only on user action. Membership is local: a device shows room messages for rooms it has joined.
+Ops: Announce 1, Join 2, Leave 3, Grant 4 (V9.1). `band` = physical channel index. Rooms are announced only on user action. Membership is local: a device shows room messages for rooms it has joined.
+
+Grant (private rooms, experimental) is a direct, acknowledged, pair-encrypted frame from the room's host: room id, band, name, `epoch` and the 32-byte room key. A receiver accepts a Grant only when it is encrypted for it; for a room it already holds, only from the same host and with a different epoch. Removing a member makes the host draw a new key, increment the epoch and grant it to the remaining members. Private rooms are not announced, and announcements cannot change a private room's host or make it public. Room keys are kept in memory only.
 
 ### 4.7 Relay (V13, experimental, opt-in)
 
@@ -132,6 +144,10 @@ Ops: Announce 1, Join 2, Leave 3. `band` = physical channel index. Rooms are ann
 - It decrements ttl, sets `via` to its own id, and forwards a given (src, id) again at most once per 4 s.
 - Origin frames start with ttl 2.
 - A relay cannot read SECURE payloads and cannot alter authenticated fields.
+
+### 4.8 CONFIG: device configuration (V20, V9.1, experimental)
+
+Schema 1 = preferences: a JSON object with only these keys: `name` (1–24 printable characters; control and format characters reject the proposal), `theme` (`"light"`, `"dark"`, `"system"`), `discoverable`, `receipts`, `readReceipts` (booleans). Any other key or an invalid value rejects the whole proposal. CONFIG is sent as a direct, acknowledged, pair-encrypted frame; plain proposals are dropped. A receiver never applies a proposal by itself: it queues at most 5 (one per sender, newest wins) for 10 minutes and applies one only when its user taps Apply. There is no field for code, files or URLs.
 
 ## 5. Scheduling
 
@@ -152,4 +168,5 @@ One transmit queue per device, ordered by priority: ACK 0 < game and range 1 < t
 - V9 → V8.2 receiver: file transfers are unchanged; APP frames are ignored as unknown types.
 - V8.2 → V9 receiver: unchanged.
 - Messaging, presence, games, ranging and receipts need V9 on both devices.
+- V9.1 additions need V9.1 on both sides: chess, clock estimation (op 4/5), private rooms (Grant), CONFIG proposals, receipt retry rounds beyond the first, and the long-range burst modes 4 and 5 (DBPSK rate 1/2 with 2× / 4× repetition, signalled in the CRC-checked burst header; V8.2 and V9.0 receivers reject the unknown mode and never misdecode it).
 - Future kinds can be added freely. New flag bits require a new header version, which would be a new frame type.

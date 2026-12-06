@@ -72,7 +72,7 @@ Resume rule: work items in this order; tick them here with the checkpoint commit
 | N6 | V20 device configuration: schema, authenticated, explicit approval | done, experimental (whitelist; paired + encrypted; Apply/Reject); no-downgrade rule extended to games, config, read receipts | committed |
 | N7 | V22 third game | done: chess (chess.js rules, 2-byte moves, lazy chunk); protocol sim | committed |
 | N8 | Experimental private rooms (group key delivered over pairwise encryption) | done, experimental: grants, rotation on removal, no-downgrade; plus re-ACK of repeated acknowledged frames (V8.3-class reliability fix) | committed |
-| N9 | V14 full-duplex and V28 environment research benchmarks (simulation only) | pending | |
+| N9 | V14 full-duplex and V28 environment research benchmarks (simulation only) | done (waveform simulation): docs/bench-v9/v14-duplex.md, v28-environments.md; full duplex stays off; no automatic environment switching (recommendation table only) | committed |
 | N10 | V10 native project scaffolding | done (scaffolding only): Capacitor 9 Android + iOS projects, mic permissions, no INTERNET on Android; nothing built (no JDK/SDK/Xcode); docs/NATIVE.md | committed |
 | N11 | Docs, regression suite, build, handoff update | pending | |
 

@@ -1,0 +1,464 @@
+{
+  "generated": "2026-12-06T13:32:27.064Z",
+  "seeds": 5,
+  "rows": [
+    {
+      "env": "quiet",
+      "size": 200,
+      "profile": "q6-speed",
+      "ok": 5,
+      "median": 2.05,
+      "playback": 2.03
+    },
+    {
+      "env": "quiet",
+      "size": 200,
+      "profile": "q6-auto",
+      "ok": 5,
+      "median": 3.71,
+      "playback": 3.68
+    },
+    {
+      "env": "quiet",
+      "size": 200,
+      "profile": "q6-robust",
+      "ok": 5,
+      "median": 4.44,
+      "playback": 4.43
+    },
+    {
+      "env": "quiet",
+      "size": 200,
+      "profile": "q6-range",
+      "ok": 5,
+      "median": 9.43,
+      "playback": 9.39
+    },
+    {
+      "env": "quiet",
+      "size": 1024,
+      "profile": "q6-speed",
+      "ok": 5,
+      "median": 7.25,
+      "playback": 7.79
+    },
+    {
+      "env": "quiet",
+      "size": 1024,
+      "profile": "q6-auto",
+      "ok": 5,
+      "median": 9.43,
+      "playback": 10.32
+    },
+    {
+      "env": "quiet",
+      "size": 1024,
+      "profile": "q6-robust",
+      "ok": 5,
+      "median": 17.24,
+      "playback": 18.14
+    },
+    {
+      "env": "quiet",
+      "size": 1024,
+      "profile": "q6-range",
+      "ok": 5,
+      "median": 34.64,
+      "playback": 37.63
+    },
+    {
+      "env": "hall",
+      "size": 200,
+      "profile": "q6-speed",
+      "ok": 0,
+      "median": null,
+      "playback": 2.03
+    },
+    {
+      "env": "hall",
+      "size": 200,
+      "profile": "q6-auto",
+      "ok": 0,
+      "median": null,
+      "playback": 3.68
+    },
+    {
+      "env": "hall",
+      "size": 200,
+      "profile": "q6-robust",
+      "ok": 0,
+      "median": null,
+      "playback": 4.43
+    },
+    {
+      "env": "hall",
+      "size": 200,
+      "profile": "q6-range",
+      "ok": 2,
+      "median": 9.43,
+      "playback": 9.39
+    },
+    {
+      "env": "hall",
+      "size": 1024,
+      "profile": "q6-speed",
+      "ok": 0,
+      "median": null,
+      "playback": 7.79
+    },
+    {
+      "env": "hall",
+      "size": 1024,
+      "profile": "q6-auto",
+      "ok": 0,
+      "median": null,
+      "playback": 10.32
+    },
+    {
+      "env": "hall",
+      "size": 1024,
+      "profile": "q6-robust",
+      "ok": 0,
+      "median": null,
+      "playback": 18.14
+    },
+    {
+      "env": "hall",
+      "size": 1024,
+      "profile": "q6-range",
+      "ok": 1,
+      "median": 34.64,
+      "playback": 37.63
+    },
+    {
+      "env": "crowd",
+      "size": 200,
+      "profile": "q6-speed",
+      "ok": 5,
+      "median": 2.05,
+      "playback": 2.03
+    },
+    {
+      "env": "crowd",
+      "size": 200,
+      "profile": "q6-auto",
+      "ok": 5,
+      "median": 3.71,
+      "playback": 3.68
+    },
+    {
+      "env": "crowd",
+      "size": 200,
+      "profile": "q6-robust",
+      "ok": 5,
+      "median": 4.44,
+      "playback": 4.43
+    },
+    {
+      "env": "crowd",
+      "size": 200,
+      "profile": "q6-range",
+      "ok": 5,
+      "median": 9.43,
+      "playback": 9.39
+    },
+    {
+      "env": "crowd",
+      "size": 1024,
+      "profile": "q6-speed",
+      "ok": 1,
+      "median": 7.25,
+      "playback": 7.79
+    },
+    {
+      "env": "crowd",
+      "size": 1024,
+      "profile": "q6-auto",
+      "ok": 2,
+      "median": 9.43,
+      "playback": 10.32
+    },
+    {
+      "env": "crowd",
+      "size": 1024,
+      "profile": "q6-robust",
+      "ok": 5,
+      "median": 17.24,
+      "playback": 18.14
+    },
+    {
+      "env": "crowd",
+      "size": 1024,
+      "profile": "q6-range",
+      "ok": 5,
+      "median": 34.64,
+      "playback": 37.63
+    },
+    {
+      "env": "machinery",
+      "size": 200,
+      "profile": "q6-speed",
+      "ok": 4,
+      "median": 2.05,
+      "playback": 2.03
+    },
+    {
+      "env": "machinery",
+      "size": 200,
+      "profile": "q6-auto",
+      "ok": 5,
+      "median": 3.71,
+      "playback": 3.68
+    },
+    {
+      "env": "machinery",
+      "size": 200,
+      "profile": "q6-robust",
+      "ok": 5,
+      "median": 4.44,
+      "playback": 4.43
+    },
+    {
+      "env": "machinery",
+      "size": 200,
+      "profile": "q6-range",
+      "ok": 5,
+      "median": 9.43,
+      "playback": 9.39
+    },
+    {
+      "env": "machinery",
+      "size": 1024,
+      "profile": "q6-speed",
+      "ok": 0,
+      "median": null,
+      "playback": 7.79
+    },
+    {
+      "env": "machinery",
+      "size": 1024,
+      "profile": "q6-auto",
+      "ok": 3,
+      "median": 9.43,
+      "playback": 10.32
+    },
+    {
+      "env": "machinery",
+      "size": 1024,
+      "profile": "q6-robust",
+      "ok": 5,
+      "median": 17.24,
+      "playback": 18.14
+    },
+    {
+      "env": "machinery",
+      "size": 1024,
+      "profile": "q6-range",
+      "ok": 5,
+      "median": 34.64,
+      "playback": 37.63
+    },
+    {
+      "env": "outdoor",
+      "size": 200,
+      "profile": "q6-speed",
+      "ok": 5,
+      "median": 2.05,
+      "playback": 2.03
+    },
+    {
+      "env": "outdoor",
+      "size": 200,
+      "profile": "q6-auto",
+      "ok": 5,
+      "median": 3.71,
+      "playback": 3.68
+    },
+    {
+      "env": "outdoor",
+      "size": 200,
+      "profile": "q6-robust",
+      "ok": 5,
+      "median": 4.44,
+      "playback": 4.43
+    },
+    {
+      "env": "outdoor",
+      "size": 200,
+      "profile": "q6-range",
+      "ok": 5,
+      "median": 9.43,
+      "playback": 9.39
+    },
+    {
+      "env": "outdoor",
+      "size": 1024,
+      "profile": "q6-speed",
+      "ok": 5,
+      "median": 7.25,
+      "playback": 7.79
+    },
+    {
+      "env": "outdoor",
+      "size": 1024,
+      "profile": "q6-auto",
+      "ok": 5,
+      "median": 9.43,
+      "playback": 10.32
+    },
+    {
+      "env": "outdoor",
+      "size": 1024,
+      "profile": "q6-robust",
+      "ok": 5,
+      "median": 17.24,
+      "playback": 18.14
+    },
+    {
+      "env": "outdoor",
+      "size": 1024,
+      "profile": "q6-range",
+      "ok": 5,
+      "median": 34.64,
+      "playback": 37.63
+    },
+    {
+      "env": "tone",
+      "size": 200,
+      "profile": "q6-speed",
+      "ok": 5,
+      "median": 2.05,
+      "playback": 2.03
+    },
+    {
+      "env": "tone",
+      "size": 200,
+      "profile": "q6-auto",
+      "ok": 5,
+      "median": 3.71,
+      "playback": 3.68
+    },
+    {
+      "env": "tone",
+      "size": 200,
+      "profile": "q6-robust",
+      "ok": 5,
+      "median": 4.44,
+      "playback": 4.43
+    },
+    {
+      "env": "tone",
+      "size": 200,
+      "profile": "q6-range",
+      "ok": 5,
+      "median": 9.43,
+      "playback": 9.39
+    },
+    {
+      "env": "tone",
+      "size": 1024,
+      "profile": "q6-speed",
+      "ok": 5,
+      "median": 7.25,
+      "playback": 7.79
+    },
+    {
+      "env": "tone",
+      "size": 1024,
+      "profile": "q6-auto",
+      "ok": 5,
+      "median": 9.43,
+      "playback": 10.32
+    },
+    {
+      "env": "tone",
+      "size": 1024,
+      "profile": "q6-robust",
+      "ok": 5,
+      "median": 17.24,
+      "playback": 18.14
+    },
+    {
+      "env": "tone",
+      "size": 1024,
+      "profile": "q6-range",
+      "ok": 5,
+      "median": 34.64,
+      "playback": 37.63
+    }
+  ],
+  "recommendation": [
+    {
+      "env": "quiet",
+      "size": 200,
+      "best": "q6-speed",
+      "median": 2.05
+    },
+    {
+      "env": "quiet",
+      "size": 1024,
+      "best": "q6-speed",
+      "median": 7.25
+    },
+    {
+      "env": "hall",
+      "size": 200,
+      "best": null,
+      "median": null
+    },
+    {
+      "env": "hall",
+      "size": 1024,
+      "best": null,
+      "median": null
+    },
+    {
+      "env": "crowd",
+      "size": 200,
+      "best": "q6-speed",
+      "median": 2.05
+    },
+    {
+      "env": "crowd",
+      "size": 1024,
+      "best": "q6-robust",
+      "median": 17.24
+    },
+    {
+      "env": "machinery",
+      "size": 200,
+      "best": "q6-auto",
+      "median": 3.71
+    },
+    {
+      "env": "machinery",
+      "size": 1024,
+      "best": "q6-robust",
+      "median": 17.24
+    },
+    {
+      "env": "outdoor",
+      "size": 200,
+      "best": "q6-speed",
+      "median": 2.05
+    },
+    {
+      "env": "outdoor",
+      "size": 1024,
+      "best": "q6-speed",
+      "median": 7.25
+    },
+    {
+      "env": "tone",
+      "size": 200,
+      "best": "q6-speed",
+      "median": 2.05
+    },
+    {
+      "env": "tone",
+      "size": 1024,
+      "best": "q6-speed",
+      "median": 7.25
+    }
+  ]
+}
