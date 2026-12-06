@@ -4,6 +4,7 @@ import { channelInfo, PHYSICAL_CHANNELS, usableChannels } from '../../platform/c
 import { applyDelta, buildDelta, buildManifest, decodeManifest, DELTA_MIME, encodeManifest, isDelta, isManifest, MANIFEST_MIME } from '../../platform/delta';
 import { formatDistance } from '../../platform/ranging';
 import { formatClock } from '../../platform/clockSync';
+import { formatPosition, trilaterate, type Anchor } from '../../platform/spatial';
 import { agoLabel, usePlatform } from '../../platform/usePlatform';
 import { decodeQ6Frame } from '../../modem/quiet6/frames';
 import { formatBytes } from '../../utils/bytes';
@@ -166,8 +167,48 @@ export function DistancePanel() {
         <table className="kv"><tbody>{measured.map((d) => <tr key={d.id}><th>{d.name}</th><td>{formatDistance(d.distance!.m, d.distance!.uncertaintyM)} · {d.distance!.samples} exchange(s)</td></tr>)}</tbody></table>
       )}
       {node?.ranging && <p className="small">Last run: {node.ranging.detail}</p>}
+      <PositionPanel />
       <ClockPanel />
     </div>
+  );
+}
+
+const ANCHOR_KEY = 'aft9-anchors';
+function loadAnchors(): Record<string, { x: number; y: number }> {
+  try { return JSON.parse(localStorage.getItem(ANCHOR_KEY) ?? '{}') ?? {}; } catch { return {}; }
+}
+
+/** V25 (experimental): this device's position from ≥ 3 measured devices at positions the user entered. */
+function PositionPanel() {
+  const p = usePlatform();
+  const node = p.node;
+  const measured = node ? [...node.peers.values()].filter((d) => typeof d.distance?.m === 'number') : [];
+  const [pos, setPos] = useState(loadAnchors);
+  const save = (next: typeof pos) => { setPos(next); try { localStorage.setItem(ANCHOR_KEY, JSON.stringify(next)); } catch { /* ignore */ } };
+  const anchors: Anchor[] = measured.filter((d) => pos[d.id] && Number.isFinite(pos[d.id].x) && Number.isFinite(pos[d.id].y))
+    .map((d) => ({ id: d.id, name: d.name, x: pos[d.id].x, y: pos[d.id].y, d: d.distance!.m!, unc: Math.max(0.05, d.distance!.uncertaintyM) }));
+  const result = trilaterate(anchors);
+  return (
+    <section className="card">
+      <h3>Position from anchors (experimental)</h3>
+      <p className="small muted">
+        One device measures distances, not directions. If three or more devices stay at places you know (measure them with a tape: x and y in metres
+        from a corner of the room), enter their positions here; after measuring the distance to each, this device’s position is computed by
+        trilateration. Positions stay on this device.
+      </p>
+      {measured.length === 0 ? <p className="small">Measure the distance to at least three devices first (Nearby → Measure distance).</p> : (
+        <table className="kv"><tbody>{measured.map((d) => (
+          <tr key={d.id}>
+            <th>{d.name}<div className="small muted">{formatDistance(d.distance!.m, d.distance!.uncertaintyM)}</div></th>
+            <td className="row">
+              <label className="small">x <input type="number" step={0.05} value={pos[d.id]?.x ?? ''} onChange={(e) => save({ ...pos, [d.id]: { x: e.target.value === '' ? NaN : Number(e.target.value), y: pos[d.id]?.y ?? NaN } })} /></label>
+              <label className="small">y <input type="number" step={0.05} value={pos[d.id]?.y ?? ''} onChange={(e) => save({ ...pos, [d.id]: { x: pos[d.id]?.x ?? NaN, y: e.target.value === '' ? NaN : Number(e.target.value) } })} /></label>
+            </td>
+          </tr>
+        ))}</tbody></table>
+      )}
+      <p className="small" role="status">{formatPosition(result)}</p>
+    </section>
   );
 }
 

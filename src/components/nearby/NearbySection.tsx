@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { AppSettings } from '../../settings';
 import { PHYSICAL_CHANNELS } from '../../platform/channels';
 import { formatDistance } from '../../platform/ranging';
+import { byDistance } from '../../platform/spatial';
 import { agoLabel, usePlatform } from '../../platform/usePlatform';
 import { deviceName, setDeviceName } from '../../security/useSecurity';
 import { SecurePanel } from '../SecurePanel';
@@ -67,6 +68,16 @@ export function NearbySection({ settings, onBusy, navigate }: { settings: AppSet
       <section className="card">
         <h3>Devices heard</h3>
         {!p.listening && <p className="small muted">Start listening to hear other devices.</p>}
+        {(() => {
+          // V25: only measured distances; no directions are known, so no map or radar.
+          const near = byDistance(peers);
+          return near.length > 0 && (
+            <p className="small">
+              By measured distance: {near.map((d) => `${d.name} ${formatDistance(d.distance!.m, d.distance!.uncertaintyM)}`).join(' · ')}.
+              {' '}<span className="muted">Directions are not known: one microphone measures distance only.</span>
+            </p>
+          );
+        })()}
         {peers.length === 0 ? <p className="small">No device heard yet. Announce this device, or ask the other device to announce.</p> : (
           <ul className="device-list">
             {peers.map((d) => (
