@@ -238,9 +238,23 @@ export class PlatformRuntime {
 
   // ---------------------------------------------------------------- frames from any listener
 
-  ingest(data: Uint8Array, snrDb?: number): void {
+  /** Frames actually decoded per physical band (channel inspector). */
+  readonly bandStats = new Map<string, { frames: number; last: number; snrDb: number }>();
+
+  ingest(data: Uint8Array, snrDb?: number, band?: string): void {
     this.lastActivity = performance.now();
+    if (band) {
+      const s = this.bandStats.get(band) ?? { frames: 0, last: 0, snrDb: 0 };
+      s.frames++;
+      s.last = performance.now();
+      s.snrDb = snrDb ?? s.snrDb;
+      this.bandStats.set(band, s);
+    }
     void this.node?.receive(data, { snrDb });
+  }
+
+  get captureRate(): number | null {
+    return (this.externalListening ? this.externalMic?.captureRate : this.mic?.captureRate) ?? null;
   }
 
   noteActivity(): void {
@@ -287,7 +301,7 @@ export class PlatformRuntime {
       onFile: (f, acceptSecure) => void this.onFile(f, acceptSecure),
       onError: (m) => { this.ownError = m; this.emit(); },
       onAudioState: (h) => { this.health = h; this.emit(); },
-      onApp: (d, snr) => this.ingest(d, snr),
+      onApp: (d, snr, band) => this.ingest(d, snr, band),
       onQ6Sync: () => this.noteActivity(),
     });
     try {

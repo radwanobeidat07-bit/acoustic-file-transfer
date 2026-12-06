@@ -3,7 +3,7 @@ import { platform, type PlatformRuntime } from './runtime';
 
 /** Re-render on any platform change; initialises the runtime on first use. */
 export function usePlatform(): PlatformRuntime {
-  useSyncExternalStore((l) => platform.subscribe(l), () => platform.snapshotVersion);
+  useSyncExternalStore((l) => platform.subscribe(l), () => platform.snapshotVersion, () => platform.snapshotVersion);
   useEffect(() => {
     void platform.init();
   }, []);

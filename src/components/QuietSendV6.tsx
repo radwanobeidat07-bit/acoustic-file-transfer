@@ -8,6 +8,8 @@ import { RepairSender, type RepairSenderSnapshot } from '../v71/repairSender';
 import { describePlan } from '../v71/strategy';
 import { copyText, micLine, micProcessingOn, senderReport } from '../v71/report';
 import { noteFirstPass, recentObservation, speedShouldSuggestAutomatic, type ChannelObservation } from '../v71/channelMemory';
+import { learnedObservation, recordOutcome } from '../platform/profiles';
+import { platform } from '../platform/runtime';
 import { APP_VERSION } from '../version';
 import { encodeWav } from '../audio/wav';
 import { analyzeWaveform, type WaveformAnalysis } from '../modem/quiet/spectrum';
@@ -107,7 +109,12 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
   }, [file, peer?.id]);
 
   // V7.2: evidence from the last transfer on this channel (memory only, this page session).
-  const [observation, setObservation] = useState<ChannelObservation | null>(() => recentObservation(performance.now()));
+  // V27: in-memory V7.2 evidence first; otherwise this device's learned profile for the recipient.
+  const [observation, setObservation] = useState<ChannelObservation | null>(() => recentObservation(performance.now()) ?? learnedObservation('any', Date.now(), performance.now()));
+  useEffect(() => {
+    if (recentObservation(performance.now())) return;
+    setObservation(learnedObservation(peer?.id ?? 'any', Date.now(), performance.now()));
+  }, [peer?.id]);
   const sendSize = peer ? sealed?.envelope.length : file?.size;
   const resolved = q71SendDecision(settings, sendSize, 48000, observation);
   const decision = resolved.decision;
@@ -186,6 +193,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     setOneWayPlayback(null);
     setProgress(null);
     setStatus('playing');
+    platform.noteSent(plan.info.tid, plan.info.sha256, file?.name ?? plan.info.name);
     const bursts = plan.bursts(packets);
     try {
       await (playerRef.current ??= new AcousticPlayer()).playStream({
@@ -216,6 +224,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     let first = true;
     let terminalReported = false;
     sentRef.current = { plan, originalBytes: file?.size ?? plan.info.originalSize, preference: settings.v3.preference, peerName: sealedPeer?.name };
+    platform.noteSent(plan.info.tid, plan.info.sha256, file?.name ?? plan.info.name);
     const sender = new RepairSender({
       plan,
       pressedAt,
@@ -252,6 +261,10 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
             const o = { t: performance.now(), modeId: plan.profile.mode.id, loss: snap.firstPassLoss };
             noteFirstPass(o);
             setObservation(o);
+          }
+          // V27: remember the outcome for this recipient (multi-packet transfers only carry loss evidence).
+          if (snap.state === 'confirmed' || snap.state === 'unconfirmed') {
+            recordOutcome({ peer: sealedPeer?.id ?? 'any', modeId: plan.profile.mode.id, firstPassLoss: snap.firstPassLoss, result: snap.state, durationMs: snap.timing.confirmedMs, now: Date.now() });
           }
           if (snap.state !== 'cancelled') { setStatus('finished'); setPasses((n) => n + 1); }
         }
@@ -363,7 +376,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
           <option value="">Not encrypted (anyone nearby could decode it)</option>
           {security.trusted.map((d) => <option key={d.id} value={d.id}>🔒 Encrypt for {d.name}</option>)}
         </select>
-        {security.trusted.length === 0 && <span className="muted"> — pair a device under “Secure devices” to encrypt</span>}
+        {security.trusted.length === 0 && <span className="muted"> — pair a device under Nearby → Trusted devices to encrypt</span>}
       </label>
       {peer && file && !sealed && <p className="small muted">Encrypting…</p>}
       {peer && sealed && (

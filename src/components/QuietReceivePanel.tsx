@@ -22,6 +22,7 @@ import { Notice, Progress, Stat } from './ui';
 import { copyText, receiverReport } from '../v71/report';
 import { APP_VERSION } from '../version';
 import { bandEdges, getQ6Profile, Q6_BANDS } from '../modem/quiet6/params';
+import { platform } from '../platform/runtime';
 import type { Q6Snapshot } from '../transfer/engine';
 
 const db = (x: number | null | undefined, d = 1) => (x == null || !Number.isFinite(x) ? '—' : `${x.toFixed(d)} dB`);
@@ -150,8 +151,11 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
 
   const callbacks: SessionCallbacks = useMemo(
     () => ({
-      onSnapshot: (s) => setSnap(s),
+      onSnapshot: (s) => { setSnap(s); platform.noteTransfers(s.transfers); if (s.sync !== 'searching') platform.noteActivity(); },
       onLogs: () => {},
+      // V9: messages, presence, games and ranging frames heard while receiving files.
+      onApp: (d, snr, band) => platform.ingest(d, snr, band),
+      onQ6Sync: () => platform.noteActivity(),
       onFile: (f, acceptSecure) => {
         const add = (e: ReceivedEntry) => {
           setFiles((list) => (list.some((x) => x.transferId === e.transferId) ? list : [e, ...list]));
@@ -170,7 +174,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           try {
             const store = securityStore();
             const me = await store.peekIdentity();
-            if (!me) throw new OpenError('unknown-sender', 'An encrypted file arrived, but this device has never been paired. Pair the devices under “Secure devices”, then ask the sender to send again.');
+            if (!me) throw new OpenError('unknown-sender', 'An encrypted file arrived, but this device has never been paired. Pair the devices under Nearby → Trusted devices, then ask the sender to send again.');
             const o = await openFile(me, await store.trusted(), f.bytes, new ReplayGuard(securityKv()), { maxSize: maxSizeRef.current });
             const url = urls.current.get(String(f.transferId), () => new Blob([o.bytes.buffer as ArrayBuffer], { type: o.mime || 'application/octet-stream' }));
             acceptSecure?.();
@@ -197,6 +201,8 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
     receiverRef.current?.setControlKeys(Object.fromEntries(security.trusted.map((d) => [d.id, d.controlKey])));
   }, [security.trusted]);
   useEffect(() => onBusy(listening || importing), [listening, importing, onBusy]);
+  useEffect(() => { platform.setExternal(receiverRef.current, listening && source === 'mic'); }, [listening, source]);
+  useEffect(() => () => platform.setExternal(null, false), []);
 
   const v6 = settings.v6.modem === 'v6';
   // V7: the automatic receiver (default) also decodes audible V1/V2 one-way signals,
@@ -222,6 +228,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           ...(v6 ? { quiet6: Q6_BANDS, mfskPrefilterHz: settings.v6.v5Prefilter ? 16000 : null, q6Threshold: settings.v6.threshold, q6Stages: { blanking: settings.v6.blanking, notch: settings.v6.notch } } : {}),
           ...(auto ? { profiles: [...PROFILES, ...listen.profiles], audibleGate: {} } : {}),
           ...(v6 && settings.v7.answerRepairs ? { repairAnswers: { amplitude: quietAmplitude(settings), turnaroundMs: 250 } } : {}),
+          ...(v6 ? { ranging: true, platform: true } : {}),
         }
       : null;
 
@@ -231,6 +238,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
     setError(null);
     setMicErr(null);
     setStarting(true);
+    platform.yieldMicrophone(); // never two capture streams: Chats/Nearby listening hands over
     try {
       const info = await receiverRef.current!.start(cfg);
       setMic(info);

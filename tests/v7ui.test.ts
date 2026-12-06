@@ -39,12 +39,29 @@ describe('V7 interface (server-rendered App, default settings)', () => {
     const html = await render('#receive');
     expect(html).toContain('Receive (automatic: quiet and audible)');
     expect(html).toContain('Start listening');
-    expect(html).toContain('Original V6 receiver only');
+    // The receiver choice moved with the other engineering settings to Lab → Engineering (V9).
+    const { EngineeringPanel } = await import('../src/components/lab/EngineeringPanel');
+    const { loadSettings } = await import('../src/settings');
+    const eng = renderToStaticMarkup(createElement(EngineeringPanel, { settings: loadSettings(), onSettings: () => {}, onBusy: () => {}, busy: false }));
+    expect(eng).toContain('Original V6 receiver only');
+    expect(eng).toContain('Advanced engineering settings');
   });
 
-  it('Nearby devices: quiet mode follows the Quiet transmission toggle', async () => {
-    const html = await render('#nearby');
+  it('Nearby devices (V4 panel, now under Lab → Engineering): quiet mode follows the Quiet transmission toggle', async () => {
+    const { NearbyPanel } = await import('../src/components/NearbyPanel');
+    const { loadSettings } = await import('../src/settings');
+    const html = renderToStaticMarkup(createElement(NearbyPanel, { settings: loadSettings(), onSettings: () => {}, onBusy: () => {} }));
     expect(html).toContain('Mode: <strong>quiet</strong>');
     expect(html).toContain('Find devices');
+  });
+
+  it('V9 shell: five sections; Home keeps the direct sender as the first screen', async () => {
+    const html = await render('');
+    for (const l of ['Home', 'Chats', 'Nearby', 'Lab', 'Settings']) expect(html).toContain(`<span>${l}</span>`);
+    expect(html.indexOf('Send quietly')).toBeGreaterThan(-1);
+    // Nearby needs the browser runtime (identity keys); on the server it renders a placeholder, not fake devices.
+    const nearby = await render('#nearby');
+    expect(nearby).toContain('aria-current="page"><svg');
+    expect(nearby).not.toContain('Devices heard');
   });
 });
