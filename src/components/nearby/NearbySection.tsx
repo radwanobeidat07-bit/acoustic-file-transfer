@@ -22,6 +22,7 @@ export function NearbySection({ settings, onBusy, navigate }: { settings: AppSet
   const [name, setName] = useState(deviceName());
   const [roomName, setRoomName] = useState('');
   const [roomBand, setRoomBand] = useState(0);
+  const [privateMembers, setPrivateMembers] = useState<Set<number>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!node) return <div className="section-pad muted">Preparing…</div>;
@@ -112,7 +113,7 @@ export function NearbySection({ settings, onBusy, navigate }: { settings: AppSet
 
       <section className="card">
         <h3>Rooms</h3>
-        <p className="small muted">A room is a shared conversation on a chosen sound channel. Rooms are not private: anyone in range can hear them.</p>
+        <p className="small muted">A room is a shared conversation on a chosen sound channel. Ordinary rooms are not private: anyone in range can hear them.</p>
         <div className="row wrap">
           <label className="grow">Room name<input value={roomName} maxLength={32} onChange={(e) => setRoomName(e.target.value)} placeholder="e.g. Study group" /></label>
           <label>
@@ -123,18 +124,49 @@ export function NearbySection({ settings, onBusy, navigate }: { settings: AppSet
           </label>
           <button type="button" className="primary" disabled={!!busy || !roomName.trim()} onClick={() => void run('room', async () => { const r = await node.createRoom(roomName, roomBand); setRoomName(''); navigate({ section: 'chats', conversation: `r:${r.id}` }); })}>Create room</button>
         </div>
+        {(() => {
+          const pairedHeard = peers.filter((d) => trusted.has(d.id));
+          return (
+            <details className="private-room">
+              <summary>Private room with paired devices (experimental)</summary>
+              <p className="small muted">
+                This device creates a random room key and sends it to each chosen paired device over that pair’s encrypted connection. Only devices
+                with the key can read or post. Inside the room, members are not told apart cryptographically: any member could post under another
+                member’s name. The key is kept in memory only; after a reload, open the room here and resend the key. The room is not announced.
+              </p>
+              {pairedHeard.length === 0 ? <p className="small">No paired device heard yet.</p> : (
+                <>
+                  {pairedHeard.map((d) => (
+                    <label key={d.id} className="check"><input type="checkbox" checked={privateMembers.has(d.id)} onChange={(e) => setPrivateMembers((x) => { const n = new Set(x); if (e.target.checked) n.add(d.id); else n.delete(d.id); return n; })} /> {d.name}</label>
+                  ))}
+                  <button type="button" disabled={!!busy || !roomName.trim() || !privateMembers.size || !p.listening} title={p.listening ? '' : 'Start listening first'} onClick={() => void run('private', async () => {
+                    const { room } = await node.createPrivateRoom(roomName, [...privateMembers], roomBand);
+                    setRoomName(''); setPrivateMembers(new Set());
+                    navigate({ section: 'chats', conversation: `r:${room.id}` });
+                  })}>Create private room</button>
+                </>
+              )}
+            </details>
+          );
+        })()}
         {rooms.length > 0 && (
           <ul className="device-list">
             {rooms.map((r) => (
               <li key={r.id} className="device-row">
                 <div className="grow">
-                  <div className="row-title">{r.name} {r.joined && <span className="tag">Joined</span>}</div>
+                  <div className="row-title">{r.name} {r.key && <span className="tag ok"><IconLock size={12} /> Private · experimental</span>} {r.joined && <span className="tag">Joined</span>}</div>
                   <div className="small muted">{PHYSICAL_CHANNELS[r.band]?.name} · host {node.peerName(r.host)} · {r.members.size} participant{r.members.size === 1 ? '' : 's'} heard</div>
                 </div>
                 <div className="buttons tight">
                   {r.joined ? (
                     <>
                       <button type="button" onClick={() => navigate({ section: 'chats', conversation: `r:${r.id}` })}>Open</button>
+                      {r.key && r.host === node.id && r.authorized && (
+                        <>
+                          <button type="button" disabled={!!busy || !p.listening} onClick={() => void run('grant', () => node.grantRoom(r.id))}>Resend key</button>
+                          {[...r.authorized].map((m) => <button key={m} type="button" disabled={!!busy || !p.listening} title="Remove and change the room key" onClick={() => void run('remove', () => node.removeRoomMember(r.id, m))}>Remove {node.peerName(m)}</button>)}
+                        </>
+                      )}
                       <button type="button" onClick={() => void run('leave', () => node.leaveRoom(r.id))}>Leave</button>
                     </>
                   ) : <button type="button" onClick={() => void run('join', () => node.joinRoom(r.id))}>Join</button>}

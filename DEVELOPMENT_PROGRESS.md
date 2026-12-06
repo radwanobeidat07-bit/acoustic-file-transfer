@@ -71,7 +71,7 @@ Resume rule: work items in this order; tick them here with the checkpoint commit
 | N5 | V25 multilateration from ≥ 3 measured distances, distance-sorted list | done, experimental (numerical tests; user-placed anchors) | committed |
 | N6 | V20 device configuration: schema, authenticated, explicit approval | done, experimental (whitelist; paired + encrypted; Apply/Reject); no-downgrade rule extended to games, config, read receipts | committed |
 | N7 | V22 third game | done: chess (chess.js rules, 2-byte moves, lazy chunk); protocol sim | committed |
-| N8 | Experimental secure rooms (group key delivered over pairwise encryption) | pending | |
+| N8 | Experimental private rooms (group key delivered over pairwise encryption) | done, experimental: grants, rotation on removal, no-downgrade; plus re-ACK of repeated acknowledged frames (V8.3-class reliability fix) | committed |
 | N9 | V14 full-duplex and V28 environment research benchmarks (simulation only) | pending | |
 | N10 | V10 Capacitor/Tauri project scaffolding (builds blocked: no JDK/Android SDK/Rust here) | pending | |
 | N11 | Docs, regression suite, build, handoff update | pending | |

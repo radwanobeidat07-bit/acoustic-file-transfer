@@ -24,7 +24,11 @@ function title(p: ReturnType<typeof usePlatform>, c: Conversation): string {
 
 function subtitle(p: ReturnType<typeof usePlatform>, c: Conversation): { text: string; secure: boolean } {
   if (c.kind === 'broadcast') return { text: 'Open broadcast — anyone in range can read it. No delivery confirmation.', secure: false };
-  if (c.kind === 'room') return { text: 'Room — not encrypted; anyone in range can read it. No per-member confirmation.', secure: false };
+  if (c.kind === 'room') {
+    const r = p.node?.rooms.get(c.room!);
+    if (r?.key) return { text: 'Private room (experimental) — encrypted with a room key shared by its members; members are not told apart. No per-member confirmation.', secure: true };
+    return { text: 'Room — not encrypted; anyone in range can read it. No per-member confirmation.', secure: false };
+  }
   const secure = !!p.node?.canEncryptTo(c.peer!);
   return secure
     ? { text: 'End-to-end encrypted with this paired device. Delivery is confirmed by an authenticated reply.', secure: true }

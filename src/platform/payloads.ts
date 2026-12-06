@@ -210,6 +210,17 @@ export interface RoomMsg {
   name: string;
 }
 export const encodeRoom = (m: RoomMsg) => new W().u8(m.op).u16(m.room).u8(m.band).str8(m.name, 32).done();
+/**
+ * V9.1 private room (experimental): the host grants the room key to one paired device, inside
+ * that pair's encrypted channel (APP SECURE + destination). op 4; V9.0 devices reject it.
+ */
+export interface RoomGrant extends RoomMsg {
+  epoch: number;
+  key: Uint8Array;
+}
+export const ROOM_KEY_BYTES = 32;
+export const encodeRoomGrant = (m: Omit<RoomGrant, 'op'>) => new W().u8(4).u16(m.room).u8(m.band).str8(m.name, 32).u8(m.epoch).bytes(m.key.slice(0, ROOM_KEY_BYTES)).done();
+export const decodeRoomGrant = (b: Uint8Array): RoomGrant | null => guard(() => { const r = new R(b); const m = { op: r.u8(), room: r.u16(), band: r.u8(), name: r.str8(32), epoch: r.u8(), key: r.bytes(ROOM_KEY_BYTES) }; return r.end && m.op === 4 && m.room > 0 ? m : null; });
 export const decodeRoom = (b: Uint8Array): RoomMsg | null => guard(() => { const r = new R(b); const m = { op: r.u8(), room: r.u16(), band: r.u8(), name: r.str8(32) }; return r.end && m.op >= 1 && m.op <= 3 && m.room > 0 ? m : null; });
 
 // ---------------------------------------------------------------- CONFIG

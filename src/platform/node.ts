@@ -21,7 +21,7 @@ import { appAirtimeMs } from './air';
 import {
   Cap, decodeAck, decodeConfig, decodeGame, decodeHello, decodeRange, decodeRead, decodeReceipt, decodeRoom, decodeText, encodeAck, encodeGame, encodeHello,
   encodeRange, encodeRead, encodeReceipt, encodeRoom, encodeText, fragmentText, HelloOp, RangeOp, ReceiptStatus, RoomOp,
-  decodeClockReport, encodeClockReport, encodeConfig, type ClockReport, type GameMsg, type Receipt,
+  decodeClockReport, encodeClockReport, encodeConfig, decodeRoomGrant, encodeRoomGrant, ROOM_KEY_BYTES, type ClockReport, type GameMsg, type Receipt,
 } from './payloads';
 import { captureInterval, combineEstimates, estimateDistance, type RangingCapture } from './ranging';
 import type { AppReplayGuard } from './replay';
@@ -73,6 +73,14 @@ export interface Room {
   members: Map<number, number>;
   joined: boolean;
   lastSeen: number;
+  /**
+   * V9.1 private room (experimental): random group key granted by the host to paired devices
+   * over their encrypted channels. Kept in memory only (after a reload the host re-sends it).
+   */
+  key?: Uint8Array;
+  epoch?: number;
+  /** Host only: devices the key was granted to. */
+  authorized?: Set<number>;
 }
 
 export interface Conversation {
@@ -348,8 +356,9 @@ export class PlatformNode {
   private async build(h: Omit<AppHeader, 'secure' | 'src'> & { secure?: boolean }, plaintext: Uint8Array): Promise<AppFrame> {
     const header: AppHeader = { ...h, src: this.id, secure: false };
     if (h.secure) {
-      const key = this.keyFor(h.dst);
-      if (!key) throw new Error('no key for this device: encryption unavailable');
+      // Direct frames: the pair key. Room frames (to everyone, on a room's logical channel): the room key.
+      const key = h.dst === BROADCAST ? (h.chan ? this.rooms.get(h.chan)?.key ?? null : null) : this.keyFor(h.dst);
+      if (!key) throw new Error(h.dst === BROADCAST ? 'no key for this room: encryption unavailable' : 'no key for this device: encryption unavailable');
       return sealApp(header, plaintext, key);
     }
     return { ...header, payload: plaintext };
@@ -418,7 +427,7 @@ export class PlatformNode {
     const dst = direct ? (to as number) >>> 0 : BROADCAST;
     const chan = room ? room.id : 0;
     const channel = room ? room.band : 0;
-    const secure = direct && this.canEncryptTo(dst);
+    const secure = direct ? this.canEncryptTo(dst) : !!room?.key;
     const sentAt = this.io.wallClock();
     const msg: ChatMessage = { key: `${this.id}:${id}`, id, from: this.id, to: dst, chan, text: t, sentAt, at: sentAt, outgoing: true, state: 'queued', secure, replyTo: o.replyTo };
     const conv = direct ? this.directConversation(dst) : room ? this.roomConversation(room.id) : this.conversations.get(CONV_BROADCAST)!;
@@ -725,9 +734,91 @@ export class PlatformNode {
     await this.enqueue(f, PRIO.room).catch(() => undefined);
   }
 
-  private onRoom(f: AppFrame, plain: Uint8Array): void {
+  /**
+   * V9.1 (experimental): create a private room and grant its key to paired devices. Membership is
+   * authenticated (only holders of the key can read or post), individual senders inside the room
+   * are not: any member could post under another member's id. Not announced publicly.
+   */
+  async createPrivateRoom(name: string, members: number[], band = 0): Promise<{ room: Room; grants: Array<{ peer: number; state: MsgState }> }> {
+    const ok = members.filter((m) => this.canEncryptTo(m));
+    if (!ok.length) throw new Error('a private room needs at least one paired device with encryption on');
+    let id = 0;
+    while (!id || this.rooms.has(id)) id = 1 + Math.floor(this.io.random() * 0xfffe);
+    const room: Room = {
+      id, name: name.trim().slice(0, 32) || 'Private room', band, host: this.id, members: new Map([[this.id, this.io.now()]]), joined: true, lastSeen: this.io.now(),
+      key: crypto.getRandomValues(new Uint8Array(ROOM_KEY_BYTES)), epoch: 1, authorized: new Set(ok),
+    };
+    this.rooms.set(id, room);
+    this.roomConversation(id);
+    this.changed();
+    return { room, grants: await this.grantRoom(id) };
+  }
+
+  /** Host: (re)send the current room key to every authorized member (after a reload, or a lost grant). */
+  async grantRoom(id: number, only?: number[]): Promise<Array<{ peer: number; state: MsgState }>> {
+    const r = this.rooms.get(id);
+    if (!r?.key || r.host !== this.id || !r.authorized) throw new Error('only the host of a private room can grant its key');
+    const out: Array<{ peer: number; state: MsgState }> = [];
+    for (const peer of only ?? [...r.authorized]) {
+      if (!this.canEncryptTo(peer)) { out.push({ peer, state: 'failed' }); continue; }
+      const state = await this.sendReliable(AppKind.Room, peer, encodeRoomGrant({ room: r.id, band: r.band, name: r.name, epoch: r.epoch!, key: r.key }));
+      out.push({ peer, state });
+    }
+    this.ev(`room key for ${r.name} (epoch ${r.epoch}) sent to ${out.filter((x) => x.state === 'delivered').length} of ${out.length} device(s)`);
+    return out;
+  }
+
+  /** Host: remove a member and rotate the key; the removed device cannot read later messages. */
+  async removeRoomMember(id: number, peer: number): Promise<Array<{ peer: number; state: MsgState }>> {
+    const r = this.rooms.get(id);
+    if (!r?.key || r.host !== this.id || !r.authorized) throw new Error('only the host of a private room can remove members');
+    r.authorized.delete(peer >>> 0);
+    r.members.delete(peer >>> 0);
+    r.key = crypto.getRandomValues(new Uint8Array(ROOM_KEY_BYTES));
+    r.epoch = ((r.epoch ?? 1) % 255) + 1;
+    this.changed();
+    return r.authorized.size ? this.grantRoom(id) : [];
+  }
+
+  private onRoomGrant(f: AppFrame, g: { room: number; band: number; name: string; epoch: number; key: Uint8Array }, secure: boolean): void {
+    // Only inside a paired device's encrypted channel, addressed to us.
+    if (!secure || f.dst !== this.id) { this.stats.authFailures++; return this.ev(`room key from ${this.peerName(f.src)} ignored: not encrypted for this device`); }
+    void this.sendAck(f.src, f.id, 1, true, 0);
+    const cur = this.rooms.get(g.room);
+    if (cur?.key && (cur.host !== f.src || g.epoch === cur.epoch)) {
+      if (cur.host !== f.src) this.ev(`room key for ${cur.name} from a device that is not its host ignored`);
+      return;
+    }
+    if (!cur && this.rooms.size >= 32) return;
+    const r: Room = cur ?? { id: g.room, name: '', band: 0, host: f.src, members: new Map(), joined: true, lastSeen: this.io.now() };
+    r.name = g.name.replace(/[\u0000-\u001f\u007f]/g, '') || 'Private room';
+    r.band = Math.min(3, g.band);
+    r.host = f.src;
+    r.key = g.key;
+    r.epoch = g.epoch;
+    r.joined = true;
+    r.lastSeen = this.io.now();
+    r.members.set(f.src, this.io.now());
+    r.members.set(this.id, this.io.now());
+    this.rooms.set(r.id, r);
+    this.roomConversation(r.id);
+    this.ev(`joined private room ${r.name} (key from ${this.peerName(f.src)}, epoch ${g.epoch})`);
+    this.changed();
+  }
+
+  private onRoom(f: AppFrame, plain: Uint8Array, secure = false): void {
+    const g = decodeRoomGrant(plain);
+    if (g) return this.onRoomGrant(f, g, secure);
     const m = decodeRoom(plain);
     if (!m) return void this.stats.malformed++;
+    // Announcements cannot turn a private room public or change its host.
+    if (this.rooms.get(m.room)?.key) {
+      const pr = this.rooms.get(m.room)!;
+      if (m.op === RoomOp.Join && pr.authorized?.has(f.src)) pr.members.set(f.src, this.io.now());
+      else if (m.op === RoomOp.Leave) pr.members.delete(f.src);
+      this.changed();
+      return;
+    }
     let r = this.rooms.get(m.room);
     if (!r) {
       if (m.op === RoomOp.Leave) return;
@@ -1011,7 +1102,15 @@ export class PlatformNode {
     // duplicates are meaningful (text re-acknowledges); other kinds dedupe here.
     if (f.kind !== AppKind.Text) {
       const k = `${f.src}:${f.id}:${f.kind}`;
-      if (!this.remember(k)) { this.stats.duplicates++; return; }
+      if (!this.remember(k)) {
+        this.stats.duplicates++;
+        // V9.1: an acknowledged frame repeated by its sender means our acknowledgement was lost:
+        // acknowledge again (same protection as the original), without processing it twice.
+        if (f.dst === this.id && (f.kind === AppKind.Game || f.kind === AppKind.Config || f.kind === AppKind.Room) && f.secure === this.canEncryptTo(f.src)) {
+          void this.sendAck(f.src, f.id, 1, f.secure, 0);
+        }
+        return;
+      }
     }
     let plain = f.payload;
     let secure = false;
@@ -1025,7 +1124,7 @@ export class PlatformNode {
         this.ev(`encrypted frame from ${this.peerName(f.src)} was already accepted in an earlier session (replay): dropped`);
         return;
       }
-      const key = this.keyFor(f.src);
+      const key = f.dst === BROADCAST ? (f.chan ? this.rooms.get(f.chan)?.key ?? null : null) : this.keyFor(f.src);
       const opened = key ? await openApp(d, key) : null;
       if (!opened) {
         this.stats.authFailures++;
@@ -1035,6 +1134,12 @@ export class PlatformNode {
       guard?.accept(f.src, nonce);
       plain = opened;
       secure = true;
+    }
+    // Private room: once we hold its key, plain text on that room is not accepted.
+    if (!secure && f.dst === BROADCAST && f.chan && this.rooms.get(f.chan)?.key && f.kind === AppKind.Text) {
+      this.stats.authFailures++;
+      this.ev(`unencrypted message in private room ${this.rooms.get(f.chan)!.name} dropped`);
+      return;
     }
     // No downgrade (V9.1, extends the V9.0 rule for text): game moves, configuration proposals
     // and read receipts addressed to us by a paired device must be authenticated.
@@ -1047,7 +1152,7 @@ export class PlatformNode {
       case AppKind.Text: return this.onText(f, plain, secure, meta.snrDb);
       case AppKind.Ack: return this.onAck(f, plain, secure);
       case AppKind.Hello: return this.onHello(f, plain, meta.snrDb);
-      case AppKind.Room: return this.onRoom(f, plain);
+      case AppKind.Room: return this.onRoom(f, plain, secure);
       case AppKind.Receipt: return this.onReceipt(f, plain, meta.snrDb);
       case AppKind.Range: return this.onRange(f, plain);
       case AppKind.Read: {
