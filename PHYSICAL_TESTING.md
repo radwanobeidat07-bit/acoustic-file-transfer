@@ -1,14 +1,38 @@
-# Physical testing guide (V9.0)
+# Physical testing guide (V9.2)
 
 Nothing in V9 has been tested on physical devices yet. This guide lists the tests that would turn simulation results into evidence, in priority order. The earlier V8.2 procedure (docs/V8.2.md, "Physical validation") still applies to file transfers.
 
 ## Setup (every session)
 
 1. Build and serve: `npm run build`, then `npm run preview` (localhost), or `npm run dev:lan` (HTTPS on the local network, needed for phones). Load the app once on each device; after that the network can be turned off. All communication between devices is acoustic.
-2. On each device, check the version badge reads **V9**.
+2. On each device, check the badge at the top of the screen reads **v9.2 · <build>**, the same build on both devices (Settings → About this version shows the details).
 3. Record: device models, OS and browser versions, distance (tape measure), device volume, room (size, furnishings), background noise (silent / speech / music / machinery), and whether the devices face each other.
 4. Phones: turn off Bluetooth audio and headphones. Keep both apps in the foreground.
 5. For every failure, copy the reports: the receiver report and microphone report (Home → Receive), the sender report (Home → Send, after a transfer), and the platform event log (Lab → Diagnostics). Where possible, record the transmission with another recorder and decode it later with Home → Receive → Import WAV. Keep failed trials; don't discard them.
+
+## 0. V9.2 connectivity procedure (do this first)
+
+Same laptop and phone as in the failing report. Open Lab → Diagnostics on the **receiving** device for every step. If a step fails, press "Copy diagnostic report" on **both** devices, and note the first stage marked "no activity".
+
+Before starting: both devices show the same `v9.2 · <build>` badge. If either shows a "newer version is available" bar, reload it first.
+
+1. **Live microphone activity on both devices:** Start listening, then speak. Ladder stages 1–4 must show live values, and the waveform must move.
+2. **Laptop → phone known quiet test frame:** laptop: "Send test frame". Phone: stage 5 increases and "Test frames received" lists it as intact. Also try "Play quiet test tones" and watch for peaks in the shaded band.
+3. **Phone → laptop known quiet test frame:** the same, in the other direction.
+4. **Laptop → phone direct file transfer:** Home → Send / Receive, 50 B, 5 trials. If it fails, turn on "V8.2 receiver (comparison)" and repeat.
+5. **Phone → laptop direct file transfer:** the same.
+6. **Laptop announcement detected by phone:** laptop: Nearby → Announce. Phone: the laptop appears in Devices heard.
+7. **Phone announcement detected by laptop:** the same, in reverse.
+8. **Verified two-way connection:** both devices list each other as **Connected**. Otherwise press "Check connection" and record the state shown (One-way, Discovered, …).
+9. **Ten messages laptop → phone:** Chats, direct conversation.
+10. **Ten messages phone → laptop.**
+11. **Genuine delivery acknowledgements:** count "Confirmed" ticks against messages actually received.
+12. **Public channel:** create a room and join it from the other device.
+13. **Private conversation:** pair the devices, then exchange encrypted messages.
+14. **Multiplayer game invitation:** Lab → Games.
+15. **Distance calibration:** Lab → Distance at a taped 1 m.
+
+Record k of n for each step. The physical regression counts as fixed only when steps 1–8 pass on the real devices.
 
 ## 1. Regression: direct file transfer (highest priority)
 

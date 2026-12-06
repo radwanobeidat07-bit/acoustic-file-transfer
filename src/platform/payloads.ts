@@ -103,8 +103,10 @@ export const decodeRead = (b: Uint8Array): number[] | null => guard(() => { cons
 
 // ---------------------------------------------------------------- HELLO (presence)
 
-export const HelloOp = { Announce: 0, Reply: 1 } as const;
-export const Cap = { Messaging: 1, Secure: 2, Games: 4, Ranging: 8, Relay: 16, Receipts: 32 } as const;
+/** Confirm and Check (V9.2) are sent only to devices advertising Cap.LinkCheck; V9.1 rejects them as malformed. */
+export const HelloOp = { Announce: 0, Reply: 1, Confirm: 2, Check: 3 } as const;
+/** LinkCheck (V9.2): understands HELLO Confirm and Check (two-way connection verification). */
+export const Cap = { Messaging: 1, Secure: 2, Games: 4, Ranging: 8, Relay: 16, Receipts: 32, LinkCheck: 64 } as const;
 export const MAX_NAME_BYTES = 24;
 
 export interface Hello {
@@ -125,13 +127,33 @@ export function decodeHello(b: Uint8Array): Hello | null {
   return guard(() => {
     const r = new R(b);
     const op = r.u8();
-    if (op > 1) return null;
+    if (op > HelloOp.Check) return null;
     const caps = r.u16();
     const name = r.str8(MAX_NAME_BYTES).replace(/[\u0000-\u001f\u007f]/g, '').trim();
     let deviceId: Uint8Array | null = null;
     if (!r.end) deviceId = r.bytes(8);
     return r.end ? { op, caps, name: name || 'Unnamed device', deviceId } : null;
   });
+}
+
+// ---------------------------------------------------------------- PROBE (V9.2 diagnostic test frame)
+
+/** Fixed content of every test frame: a receiver checks it byte for byte. */
+export const PROBE_PATTERN = new Uint8Array([0x41, 0x46, 0x54, 0x39, 0x32, 0x2d, 0x54, 0x45, 0x53, 0x54, 0x46, 0x52, 0x41, 0x4d, 0x45, 0x21]); // "AFT92-TESTFRAME!"
+
+export function encodeProbe(seq: number): Uint8Array {
+  const out = new Uint8Array(2 + PROBE_PATTERN.length);
+  out[0] = (seq >>> 8) & 0xff;
+  out[1] = seq & 0xff;
+  out.set(PROBE_PATTERN, 2);
+  return out;
+}
+
+export function decodeProbe(b: Uint8Array): { seq: number; intact: boolean } | null {
+  if (b.length < 2) return null;
+  const body = b.subarray(2);
+  const intact = body.length === PROBE_PATTERN.length && body.every((x, i) => x === PROBE_PATTERN[i]);
+  return { seq: (b[0] << 8) | b[1], intact };
 }
 
 // ---------------------------------------------------------------- RECEIPT (broadcast delivery)

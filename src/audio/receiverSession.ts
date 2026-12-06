@@ -4,6 +4,7 @@ import type { EngineSnapshot, LogEntry } from '../transfer/engine';
 import type { FromWorker, LinkCommand, RepairAnswerConfig, SessionInit, SpectrumRequest, ToWorker } from '../workers/messages';
 import { WaveformPlayer } from './waveformPlayer';
 import { audioSession } from './audioSession';
+import { decoderHealth, type DecoderState } from './pipelineHealth';
 import { acquireWakeLock, createAudioContext } from './environment';
 import { describeTrack, emptyDiagnostics, MicError, micErrorMessage, microphonePermission, openMicrophone, type MicDiagnostics } from './microphone';
 import { decodeWav } from './wav';
@@ -33,6 +34,8 @@ export interface SessionCallbacks {
   onAudioState?(h: AudioHealth): void;
   /** V9: an APP frame (messaging, presence, games, ranging…) was decoded. */
   onApp?(data: Uint8Array, snrDb: number, band: string): void;
+  /** V9.2: the decoder worker itself failed (script not loadable, uncaught error). */
+  onWorkerFailed?(message: string): void;
 }
 
 /**
@@ -105,7 +108,12 @@ function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Fl
     else if (m.type === 'file') cb.onFile(m, () => send(worker, { type: 'secure-verified', transferId: m.transferId, envelopeHash: m.sha256 }));
     else if (m.type === 'error') cb.onError(m.message);
   };
-  worker.onerror = (e) => cb.onError(`Decoder worker failed: ${e.message}`);
+  worker.onerror = (e) => {
+    // V9.2: a worker whose script cannot be fetched reports no message; say what that means.
+    const msg = `Decoder worker failed: ${e.message || 'its program file could not be loaded'}`;
+    cb.onWorkerFailed?.(msg);
+    cb.onError(msg);
+  };
   return worker;
 }
 
@@ -144,6 +152,29 @@ export class MicReceiver {
 
   constructor(private readonly cb: SessionCallbacks) {}
 
+  /** V9.2: decoder liveness for pipeline(): baseline and latest processed sample counts. */
+  private pipe: { startedAt: number; base: number; decoderSamples: number | null; lastSnapAt: number | null; workerError: string | null } = { startedAt: 0, base: 0, decoderSamples: null, lastSnapAt: null, workerError: null };
+
+  /**
+   * V9.2: whether the decoder really processes the microphone audio (null when not listening).
+   * Readiness must come from here, not from getUserMedia or the capture worklet alone.
+   */
+  pipeline(): (DecoderState & { micFrames: number; decoderSamples: number | null; sampleRate: number }) | null {
+    if (!this.ctx) return null;
+    const now = performance.now();
+    const micFrames = this.diag?.samplesReceived ?? 0;
+    const decoderSamples = this.pipe.lastSnapAt === null || this.pipe.decoderSamples === null ? null : Math.max(0, this.pipe.decoderSamples - this.pipe.base);
+    const h = decoderHealth({
+      sinceStartMs: now - this.pipe.startedAt,
+      micFrames,
+      sampleRate: this.ctx.sampleRate,
+      decoderSamples,
+      msSinceSnapshot: this.pipe.lastSnapAt === null ? null : now - this.pipe.lastSnapAt,
+      workerError: this.pipe.workerError,
+    });
+    return { ...h, micFrames, decoderSamples, sampleRate: this.ctx.sampleRate };
+  }
+
   private rangingWaiters = new Map<number, (r: Extract<FromWorker, { type: 'ranging' }>['result']) => void>();
 
   /** V24: record and analyse (see src/platform/ranging.ts). Needs a running worker started with ranging. */
@@ -161,6 +192,11 @@ export class MicReceiver {
       });
       send(w, { type: 'ranging-arm', id, futureSec, pastSec, role });
     });
+  }
+
+  /** V9.2: the selected audio input as the browser names it (null when not listening). */
+  get inputLabel(): string | null {
+    return this.stream?.getAudioTracks()[0]?.label || null;
   }
 
   /** Sample rate of the live capture context (null when not listening). */
@@ -257,9 +293,23 @@ export class MicReceiver {
     const key = `${JSON.stringify(cfg)}@${ctx.sampleRate}`;
     // Reuse the worker (and every packet it holds) unless the decoder configuration
     // changed — this is what makes Stop/Start listening resumable.
+    const reuse = !!this.worker && key === this.workerKey;
+    this.pipe = { startedAt: performance.now(), base: reuse ? this.pipe.decoderSamples ?? 0 : 0, decoderSamples: reuse ? this.pipe.decoderSamples : null, lastSnapAt: null, workerError: reuse ? this.pipe.workerError : null };
     if (!this.worker || key !== this.workerKey) {
       this.worker?.terminate();
-      this.worker = spawnWorker(this.cb, (id, samples, finishBy) => {
+      const cb: SessionCallbacks = {
+        ...this.cb,
+        onSnapshot: (s) => {
+          this.pipe.decoderSamples = s.streamSeconds * s.sampleRate;
+          this.pipe.lastSnapAt = performance.now();
+          this.cb.onSnapshot(s);
+        },
+        onWorkerFailed: (m) => {
+          this.pipe.workerError = m;
+          this.cb.onWorkerFailed?.(m);
+        },
+      };
+      this.worker = spawnWorker(cb, (id, samples, finishBy) => {
         const w = this.worker;
         if (!w) return;
         if (!this.player) { send(w, { type: 'tx-done', id, error: 'Speaker unavailable' }); return; }

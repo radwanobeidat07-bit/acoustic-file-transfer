@@ -9,6 +9,7 @@ import { clearProfiles } from '../../platform/profiles';
 import { describePrefs } from '../../platform/config';
 
 import { loadTheme, saveTheme, type Theme } from '../../theme';
+import { AboutCard } from './AboutCard';
 export { applyTheme, loadTheme, type Theme } from '../../theme';
 
 export function SettingsSection({ settings, onSettings, busy }: { settings: AppSettings; onSettings: (s: AppSettings) => void; busy: boolean }) {
@@ -87,6 +88,8 @@ export function SettingsSection({ settings, onSettings, busy }: { settings: AppS
           {(['system', 'light', 'dark'] as const).map((t) => <button key={t} type="button" role="radio" aria-checked={theme === t} className={theme === t ? 'active' : ''} onClick={() => setTheme(t)}>{t === 'system' ? 'System' : t === 'light' ? 'Light' : 'Dark'}</button>)}
         </div>
       </section>
+
+      <AboutCard />
 
       <section className="card">
         <h3>Advanced</h3>

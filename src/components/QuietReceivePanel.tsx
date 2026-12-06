@@ -20,9 +20,11 @@ import { formatBytes } from '../utils/bytes';
 import { AnalysisStats, QUIET_DESCRIPTION, QuietSafetyNote, SpectrumChart, TEST_TONES } from './QuietCommon';
 import { Notice, Progress, Stat } from './ui';
 import { copyText, receiverReport } from '../v71/report';
-import { APP_VERSION } from '../version';
+import { APP_VERSION, BUILD_ID, buildInfoText } from '../version';
 import { bandEdges, getQ6Profile, Q6_BANDS } from '../modem/quiet6/params';
 import { platform } from '../platform/runtime';
+import type { DecoderState } from '../audio/pipelineHealth';
+import { v82ReceiverMode } from '../diagFlags';
 import type { Q6Snapshot } from '../transfer/engine';
 
 const db = (x: number | null | undefined, d = 1) => (x == null || !Number.isFinite(x) ? '—' : `${x.toFixed(d)} dB`);
@@ -107,6 +109,8 @@ function receiverState(a: {
   t: TransferSnapshot | null;
   snap: EngineSnapshot | null;
   stalled: boolean;
+  /** V9.2: decoder liveness (MicReceiver.pipeline()). */
+  pipe?: DecoderState | null;
 }): { text: string; detail?: string; kind: 'ready' | 'problem' | 'busy' | 'idle' } {
   if (a.starting) return { text: 'Initializing microphone…', kind: 'busy' };
   if (a.micErr) return { text: a.micErr.kind === 'permission-denied' ? 'Microphone permission required' : 'Microphone could not start', kind: 'problem' };
@@ -114,13 +118,18 @@ function receiverState(a: {
   const h = a.health;
   if (!h || h.state === 'starting') return { text: 'Initializing microphone… (waiting for audio)', kind: 'busy' };
   if (h.state !== 'running') return { text: 'Microphone interrupted', detail: h.detail, kind: 'problem' };
+  // V9.2: samples at the microphone are not enough: the decoder must be processing them.
+  const pp = a.pipe;
+  if (pp && pp.state === 'starting') return { text: 'Starting the decoder…', detail: pp.detail, kind: 'busy' };
+  if (pp && (pp.state === 'failed' || pp.state === 'stalled')) return { text: 'Microphone works, but the decoder is not running', detail: pp.detail, kind: 'problem' };
   const active = a.t && a.t.status !== 'verified' ? a.t : null;
   if (active && a.snap) {
     const s = transferStatus(active, a.snap, a.stalled);
     return { text: s, kind: s.startsWith('Incomplete') ? 'problem' : 'busy' };
   }
   if (a.snap && a.snap.sync !== 'searching') return { text: 'Incoming transmission detected', kind: 'busy' };
-  return { text: 'Ready to receive', detail: 'The microphone is delivering audio and the decoder is running.', kind: 'ready' };
+  if (pp && pp.state === 'behind') return { text: 'Listening, but decoding is delayed', detail: pp.detail, kind: 'problem' };
+  return { text: 'Ready to receive', detail: pp ? 'The microphone is delivering audio and the decoder is processing it in real time.' : 'The microphone is delivering audio.', kind: 'ready' };
 }
 
 export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings; onBusy: (b: boolean) => void }) {
@@ -137,6 +146,13 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
   const [health, setHealth] = useState<AudioHealth | null>(null);
   const [micErr, setMicErr] = useState<MicError | null>(null);
   const [micDiag, setMicDiag] = useState<MicDiagnostics | null>(null);
+  // V9.2: re-evaluate decoder liveness every second while listening (a dead decoder sends nothing).
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!listening) return;
+    const id = window.setInterval(() => setTick((x) => x + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [listening]);
   const urls = useRef(new ObjectUrls());
   const [opening, setOpening] = useState(false);
   const [securityError, setSecurityError] = useState<string | null>(null);
@@ -151,7 +167,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
 
   const callbacks: SessionCallbacks = useMemo(
     () => ({
-      onSnapshot: (s) => { setSnap(s); platform.noteTransfers(s.transfers); if (s.sync !== 'searching') platform.noteActivity(); },
+      onSnapshot: (s) => { setSnap(s); platform.noteTransfers(s.transfers); platform.noteSnapshot(s); if (s.sync !== 'searching') platform.noteActivity(); },
       onLogs: () => {},
       // V9: messages, presence, games and ranging frames heard while receiving files.
       onApp: (d, snr, band) => platform.ingest(d, snr, band),
@@ -228,7 +244,8 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           ...(v6 ? { quiet6: Q6_BANDS, mfskPrefilterHz: settings.v6.v5Prefilter ? 16000 : null, q6Threshold: settings.v6.threshold, q6Stages: { blanking: settings.v6.blanking, notch: settings.v6.notch } } : {}),
           ...(auto ? { profiles: [...PROFILES, ...listen.profiles], audibleGate: {} } : {}),
           ...(v6 && settings.v7.answerRepairs ? { repairAnswers: { amplitude: quietAmplitude(settings), turnaroundMs: 250 } } : {}),
-          ...(v6 ? { ranging: true, platform: true } : {}),
+          // V9.2 diagnostic comparison: Lab → Diagnostics can start this receiver with exactly the V8.2 configuration.
+          ...(v6 && !v82ReceiverMode() ? { ranging: true, platform: true } : {}),
         }
       : null;
 
@@ -239,6 +256,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
     setMicErr(null);
     setStarting(true);
     platform.yieldMicrophone(); // never two capture streams: Chats/Nearby listening hands over
+    platform.ensurePlayer(); // V9.2: inside this tap, so automatic answers (announcement replies, acknowledgements) can play
     try {
       const info = await receiverRef.current!.start(cfg);
       setMic(info);
@@ -329,7 +347,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
         <input ref={wavInput} type="file" hidden accept=".wav,audio/wav,audio/x-wav" onChange={(e) => { void importWav(e.target.files?.[0]); e.target.value = ''; }} />
       </div>
       {(() => {
-        const st = opening ? { text: 'Decrypting and authenticating…', kind: 'busy' as const, detail: undefined } : receiverState({ starting, listening, health, micErr, t, snap, stalled });
+        const st = opening ? { text: 'Decrypting and authenticating…', kind: 'busy' as const, detail: undefined } : receiverState({ starting, listening, health, micErr, t, snap, stalled, pipe: receiverRef.current?.pipeline() ?? null });
         return (
           <>
             <p className={`receiver-state ${st.kind}`} role="status">{st.text}</p>
@@ -345,7 +363,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
         <details open={!!micErr}>
           <summary>Microphone and audio diagnostics</summary>
           <pre className="small diag-text">{micDiagnosticsText(receiverRef.current?.diagnostics ?? micDiag)}</pre>
-          <button onClick={() => void copyText(`Acoustic File Transfer ${APP_VERSION} — microphone report\n${micDiagnosticsText(receiverRef.current?.diagnostics ?? micDiag)}`).then((ok) => setCopied(ok ? 'Microphone report copied.' : 'Copying failed (clipboard not available).'))}>
+          <button onClick={() => void copyText(`${buildInfoText()}\n— microphone report —\n${micDiagnosticsText(receiverRef.current?.diagnostics ?? micDiag)}`).then((ok) => setCopied(ok ? 'Microphone report copied.' : 'Copying failed (clipboard not available).'))}>
             Copy microphone report
           </button>
         </details>
@@ -357,6 +375,18 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
         <Stat label="Listening for">{auto ? `every type: V6 + ${listen.profiles.length ? 'V5 quiet + ' : ''}V1/V2 audible (automatic)` : v6 ? `V6 (all profiles)${listen.profiles.length ? ` + ${listen.profiles.length} V5 profiles` : ''}` : listen.profiles.length === 1 ? listen.profiles[0].name : `${listen.profiles.length} quiet profiles`}</Stat>
         <Stat label="Signal">{!snap ? '—' : detecting ? `${snap.detected ? `${snap.detected.generation} ` : ''}signal: ${snap.sync}` : snap.frames.valid ? `idle (last: ${snap.detected?.generation ?? '—'} ${snap.detected?.modulation ?? ''})` : 'searching'}</Stat>
         <Stat label="Frames OK / failed">{snap ? `${snap.frames.valid} / ${snap.frames.corrupt}` : '—'}</Stat>
+        {listening && (() => {
+          // V9.2: measured, never estimated: samples at the microphone vs samples the decoder processed.
+          const pp = receiverRef.current?.pipeline();
+          if (!pp) return null;
+          return (
+            <Stat label="Decoder">
+              {pp.decoderSamples === null ? 'not reporting' : `${(pp.decoderSamples / pp.sampleRate).toFixed(1)} s processed of ${(pp.micFrames / pp.sampleRate).toFixed(1)} s captured`}
+              {pp.backlogSec !== null ? ` · ${pp.backlogSec.toFixed(1)} s behind` : ''}
+              {snap ? ` · CPU ${snap.processingLoad.toFixed(0)} % of real time` : ''}
+            </Stat>
+          );
+        })()}
         <Stat label="Last frame">{snap?.lastFrame ? `${snap.lastFrame.type} · tone contrast ${snap.lastFrame.contrastDb.toFixed(1)} dB · sync ${(snap.lastFrame.preambleScore * 100).toFixed(0)} %` : '—'}</Stat>
       </div>
       {v6 && snap?.quiet6 && <Q6Diagnostics q={snap.quiet6} />}
@@ -382,7 +412,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
               const t0 = Math.min(tr[0]?.t ?? Infinity, rp[0]?.t ?? Infinity);
               void copyText(
                 receiverReport({
-                  version: APP_VERSION,
+                  version: `${APP_VERSION} (build ${BUILD_ID})`,
                   t0: isFinite(t0) ? t0 : 0,
                   mic,
                   transfer: t ? `${t.name ?? '?'} · ${t.status} · ${t.packetCount ?? '?'} packets · missing ${t.missingRanges || 'none'}${t.erasure ? ` · ${t.erasure.sourceReceived} received, ${t.erasure.reconstructed} rebuilt, ${t.erasure.repairsHeld} recovery held, ${t.erasure.neededTotal} more needed` : ''}` : undefined,

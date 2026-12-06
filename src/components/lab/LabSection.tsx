@@ -4,6 +4,8 @@ import { maxFileSize } from '../../settings';
 import { CapsulePanel } from './CapsulePanel';
 import { EngineeringPanel } from './EngineeringPanel';
 import { GamesPanel } from './GamesPanel';
+import { DiagnosticLadder } from './DiagnosticLadder';
+import { V82ReceiverSwitch } from './V82ReceiverSwitch';
 import { ChannelsPanel, DeveloperPanel, DistancePanel, PlatformDiagnostics, SyncPanel } from './LabPanels';
 import { usePlatform } from '../../platform/usePlatform';
 import { formatBytes } from '../../utils/bytes';
@@ -58,7 +60,7 @@ export function LabSection({ settings, onSettings, onBusy, busy, initial, invite
         {tab === 'channels' && <ChannelsPanel />}
         {tab === 'engineering' && <EngineeringPanel settings={settings} onSettings={onSettings} onBusy={onBusy} busy={busy} />}
         {tab === 'developer' && <DeveloperPanel />}
-        {tab === 'diagnostics' && <PlatformDiagnostics />}
+        {tab === 'diagnostics' && <><DiagnosticLadder /><V82ReceiverSwitch /><PlatformDiagnostics /></>}
       </div>
     </div>
   );

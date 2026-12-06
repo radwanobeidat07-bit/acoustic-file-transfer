@@ -19,7 +19,7 @@
 import { AEAD_NONCE, AEAD_TAG, AppKind, BROADCAST, decodeApp, openApp, sealApp, type AppFrame, type AppHeader, type DecodedApp } from './appFrame';
 import { appAirtimeMs } from './air';
 import {
-  Cap, decodeAck, decodeConfig, decodeGame, decodeHello, decodeRange, decodeRead, decodeReceipt, decodeRoom, decodeText, encodeAck, encodeGame, encodeHello,
+  Cap, decodeProbe, encodeProbe, decodeAck, decodeConfig, decodeGame, decodeHello, decodeRange, decodeRead, decodeReceipt, decodeRoom, decodeText, encodeAck, encodeGame, encodeHello,
   encodeRange, encodeRead, encodeReceipt, encodeRoom, encodeText, fragmentText, HelloOp, RangeOp, ReceiptStatus, RoomOp,
   decodeClockReport, encodeClockReport, encodeConfig, decodeRoomGrant, encodeRoomGrant, ROOM_KEY_BYTES, type ClockReport, type GameMsg, type Receipt,
 } from './payloads';
@@ -63,7 +63,37 @@ export interface Peer {
   /** Heard directly (not only through a relay). */
   direct: boolean;
   distance?: { m: number | null; uncertaintyM: number; at: number; samples: number; reason?: string };
+  /**
+   * V9.2: last time this device had PROOF that the peer hears us: a HELLO reply or confirmation
+   * addressed to this device, or an acknowledgement of something this device sent. Hearing the
+   * peer proves only the direction peer -> us.
+   */
+  hearsUsAt?: number | null;
+  /** V9.2: the last explicit connection check. */
+  check?: { state: 'checking' | 'answered' | 'no-answer'; at: number } | null;
 }
+
+/** V9.2 link states shown in Nearby. "Connected" requires proof in BOTH directions. */
+export type LinkStateKind = 'discovered' | 'checking' | 'connected' | 'one-way' | 'unavailable';
+export interface LinkState {
+  state: LinkStateKind;
+  label: string;
+  detail: string;
+}
+/** V9.2: a transmission not finished within its air time plus this margin is abandoned. */
+export const TX_WATCHDOG_MARGIN_MS = 4000;
+/** A proof older than this no longer counts (devices move, rooms change). */
+export const LINK_FRESH_MS = 10 * 60_000;
+/** Announce: wait this long for replies (reply delay 0.3–1.8 s, a robust HELLO, listen-before-talk). */
+export const ANNOUNCE_WINDOW_MS = 3500;
+/** Announce: at most this many transmissions per user action (the second one only if nobody answered). */
+export const ANNOUNCE_ATTEMPTS = 2;
+/** Check: a directed request is answered after this turnaround (no random spread: only one device answers). */
+export const CHECK_TURNAROUND_MS = 250;
+export const CHECK_WINDOW_MS = 2500;
+export const CHECK_ATTEMPTS = 3;
+/** Do not answer the same device's announcements more often than this. */
+export const HELLO_REPLY_LIMIT_MS = 3000;
 
 export interface Room {
   id: number;
@@ -245,7 +275,7 @@ export class PlatformNode {
   receipts: ReceiptSummary | null = null;
   ranging: RangingRun | null = null;
   clock: ClockRun | null = null;
-  stats = { framesIn: 0, framesOut: 0, authFailures: 0, malformed: 0, duplicates: 0, replays: 0, relayed: 0, airtimeMs: 0 };
+  stats = { framesIn: 0, framesOut: 0, authFailures: 0, malformed: 0, duplicates: 0, replays: 0, relayed: 0, airtimeMs: 0, hellosIn: 0, hellosOut: 0 };
 
   private readonly io: PlatformIO;
   private o: PlatformOptions;
@@ -389,21 +419,35 @@ export class PlatformNode {
     }
     this.txq.shift();
     this.txBusy = true;
-    this.stats.framesOut++;
-    this.stats.airtimeMs += appAirtimeMs(item.frame, { channel: item.channel, robust: item.robust });
-    this.io.transmit(item.frame, { channel: item.channel, robust: item.robust, tail: item.tail }).then(
-      () => {
-        this.txBusy = false;
-        item.resolve();
-        this.pump();
-      },
-      (e: Error) => {
-        this.txBusy = false;
+    const air = appAirtimeMs(item.frame, { channel: item.channel, robust: item.robust });
+    this.stats.airtimeMs += air;
+    // V9.2 watchdog: a playback that never finishes (paused audio output, a lost callback) must not
+    // hold the queue forever. Up to V9.1 one stuck playback silenced every later answer, message
+    // acknowledgement and announcement of this device without any error.
+    let settled = false;
+    const finish = (e?: Error) => {
+      if (settled) return;
+      settled = true;
+      this.io.clearTimer(watchdog);
+      this.txBusy = false;
+      if (e) {
+        this.txError = { at: this.io.now(), message: e.message };
+        this.ev(`transmission failed: ${e.message}`);
+        this.changed();
         item.reject(e);
-        this.pump();
-      },
-    );
+      } else {
+        this.stats.framesOut++;
+        if (this.txError) { this.txError = null; this.changed(); }
+        item.resolve();
+      }
+      this.pump();
+    };
+    const watchdog = this.io.setTimer(air + TX_WATCHDOG_MARGIN_MS, () => finish(new Error('the sound did not finish playing (audio output paused or blocked)')));
+    this.io.transmit(item.frame, { channel: item.channel, robust: item.robust, tail: item.tail }).then(() => finish(), (e: Error) => finish(e));
   }
+
+  /** V9.2: the last transmission failure, cleared by the next success (shown in the interface). */
+  txError: { at: number; message: string } | null = null;
 
   /** Transmissions waiting (diagnostics). */
   get queueLength(): number {
@@ -512,6 +556,7 @@ export class PlatformNode {
     if (f.src !== g.dst) return this.ev(`acknowledgement for ${a.acked} from an unexpected device ignored`);
     // An encrypted message is confirmed only by an authenticated acknowledgement.
     if (g.secure && !secure) return this.ev(`unauthenticated acknowledgement for encrypted message ${a.acked} ignored`);
+    if (!f.relay) this.markHearsUs(f.src, 'it acknowledged a message');
     g.acked |= a.bitmap & g.full;
     if (g.acked === g.full) return g.finish?.('delivered');
     // Partial: resend only what is missing (counts as a retry).
@@ -658,14 +703,107 @@ export class PlatformNode {
   }
 
   private caps(): number {
-    return Cap.Messaging | Cap.Games | Cap.Receipts | (this.o.keyFor ? Cap.Secure : 0) | (this.io.armRanging ? Cap.Ranging : 0) | (this.o.relay ? Cap.Relay : 0);
+    return Cap.Messaging | Cap.Games | Cap.Receipts | Cap.LinkCheck | (this.o.keyFor ? Cap.Secure : 0) | (this.io.armRanging ? Cap.Ranging : 0) | (this.o.relay ? Cap.Relay : 0);
   }
 
-  /** Announce this device once (explicit user action). Devices in range that are discoverable reply. */
-  async announce(): Promise<void> {
-    const f = await this.build({ kind: AppKind.Hello, dst: 0, chan: 0, id: this.newId() }, encodeHello({ op: HelloOp.Announce, caps: this.caps(), name: this.name, deviceId: this.o.deviceId ?? null }));
-    this.ev('announced this device');
+  private wait(ms: number): Promise<void> {
+    return new Promise((r) => this.io.setTimer(ms, () => r()));
+  }
+
+  private async sendHello(op: number, dst: number): Promise<void> {
+    const f = await this.build({ kind: AppKind.Hello, dst, chan: 0, id: this.newId() }, encodeHello({ op, caps: this.caps(), name: this.name, deviceId: this.o.deviceId ?? null }));
+    this.stats.hellosOut++;
     await this.enqueue(f, PRIO.hello);
+  }
+
+  /** Peers with proof that they heard us since `t`. */
+  private answeredSince(t: number): number[] {
+    return [...this.peers.values()].filter((p) => (p.hearsUsAt ?? -Infinity) >= t).map((p) => p.id);
+  }
+
+  /**
+   * Announce this device (explicit user action; never periodic). Discoverable devices in range
+   * reply after a random 0.3–1.8 s. If nobody answered, announce ONCE more after a random
+   * 0.3–1.2 s back-off: two devices announcing at the same moment cannot hear each other
+   * (half duplex), and the random back-off separates them. Resolves with the devices that
+   * answered this device (each answer proves the link works in both directions).
+   */
+  async announce(): Promise<{ answered: number[]; attempts: number }> {
+    const t0 = this.io.now();
+    let attempts = 0;
+    while (attempts < ANNOUNCE_ATTEMPTS) {
+      attempts++;
+      this.ev(attempts === 1 ? 'announced this device' : 'nobody answered: announced again after a random back-off');
+      await this.sendHello(HelloOp.Announce, BROADCAST);
+      await this.wait(ANNOUNCE_WINDOW_MS);
+      if (this.answeredSince(t0).length || this.disposed) break;
+      if (attempts < ANNOUNCE_ATTEMPTS) await this.wait(300 + Math.floor(this.io.random() * 900));
+    }
+    const answered = this.answeredSince(t0);
+    this.ev(answered.length ? `${answered.length} device(s) answered the announcement` : `no device answered (${attempts} announcement(s))`);
+    return { answered, attempts };
+  }
+
+  /** V9.2 diagnostic ladder: test frames received (newest last). */
+  readonly probes: Array<{ from: number; seq: number; at: number; snrDb: number | null; intact: boolean }> = [];
+  private probeSeq = 0;
+
+  /** V9.2: send one known test frame (broadcast, most robust mode). Resolves after it was played. */
+  async sendProbe(): Promise<number> {
+    const seq = ++this.probeSeq & 0xffff;
+    const f = await this.build({ kind: AppKind.Probe, dst: BROADCAST, chan: 0, id: this.newId() }, encodeProbe(seq));
+    this.ev(`test frame #${seq} sent`);
+    await this.enqueue(f, PRIO.hello, 0, { robust: true });
+    return seq;
+  }
+
+  /** V9.2: record proof that `src` hears this device. */
+  private markHearsUs(src: number, why: string): void {
+    // The proof itself was heard directly from `src`: it is a heard device.
+    const p = this.touchPeer(src, undefined, true);
+    const first = !p.hearsUsAt || this.io.now() - p.hearsUsAt > LINK_FRESH_MS;
+    p.hearsUsAt = this.io.now();
+    if (first) this.ev(`two-way link with ${p.name} confirmed (${why})`);
+    this.changed();
+  }
+
+  /** V9.2: what this device can honestly say about the link with a peer. */
+  linkState(id: number): LinkState {
+    const p = this.peers.get(id);
+    const now = this.io.now();
+    if (!p) return { state: 'unavailable', label: 'Unavailable', detail: 'Not heard by this device.' };
+    if (p.check?.state === 'checking') return { state: 'checking', label: 'Checking return connection…', detail: 'Asking the device to answer this device.' };
+    if (now - p.lastSeen > LINK_FRESH_MS) return { state: 'unavailable', label: 'Unavailable', detail: `Not heard for ${Math.round((now - p.lastSeen) / 60_000)} min.` };
+    if (p.hearsUsAt != null && now - p.hearsUsAt < LINK_FRESH_MS) return { state: 'connected', label: 'Connected', detail: 'Two-way: this device hears it, and it answered this device.' };
+    if (p.check?.state === 'no-answer' && now - p.check.at < LINK_FRESH_MS) {
+      return { state: 'one-way', label: 'One-way: return link unavailable', detail: (p.caps & Cap.LinkCheck) ? 'This device hears it, but it did not answer: it may not hear this device (try moving closer or raising this device’s volume).' : 'This device hears it, but it did not answer the announcement. It runs an older version (V9.2 needed for a full check) or does not answer announcements.' };
+    }
+    return { state: 'discovered', label: 'Discovered', detail: 'Heard by this device. Whether it hears this device has not been checked yet.' };
+  }
+
+  /**
+   * V9.2: verify both directions with one device. V9.2 peers get a directed Check (answered
+   * after a short fixed turnaround, up to 3 attempts); older peers get one announcement.
+   */
+  async checkConnection(id: number): Promise<LinkState> {
+    const p = this.peers.get(id);
+    if (!p) return this.linkState(id);
+    if (p.check?.state === 'checking') return this.linkState(id);
+    const t0 = this.io.now();
+    p.check = { state: 'checking', at: t0 };
+    this.changed();
+    const modern = !!(p.caps & Cap.LinkCheck);
+    const attempts = modern ? CHECK_ATTEMPTS : 1;
+    for (let i = 0; i < attempts && !this.disposed; i++) {
+      await this.sendHello(modern ? HelloOp.Check : HelloOp.Announce, modern ? id : BROADCAST);
+      await this.wait(modern ? CHECK_WINDOW_MS : ANNOUNCE_WINDOW_MS);
+      if ((p.hearsUsAt ?? -Infinity) >= t0) break;
+    }
+    const ok = (p.hearsUsAt ?? -Infinity) >= t0;
+    p.check = { state: ok ? 'answered' : 'no-answer', at: this.io.now() };
+    this.ev(ok ? `${p.name} answered: two-way link works` : `${p.name} did not answer the connection check`);
+    this.changed();
+    return this.linkState(id);
   }
 
   private onHello(f: AppFrame, plain: Uint8Array, snrDb?: number): void {
@@ -675,17 +813,33 @@ export class PlatformNode {
     p.name = h.name;
     p.caps = h.caps;
     p.deviceId = h.deviceId ? [...h.deviceId].map((x) => x.toString(16).padStart(2, '0')).join('') : null;
+    this.stats.hellosIn++;
     this.changed();
+    const toMe = f.dst === this.id && !f.relay;
+    // V9.2: a reply or confirmation addressed to us proves the peer hears this device.
+    if (toMe && (h.op === HelloOp.Reply || h.op === HelloOp.Confirm)) {
+      this.markHearsUs(f.src, h.op === HelloOp.Reply ? 'it answered' : 'it confirmed our answer');
+      // Tell a V9.2 peer that its answer arrived, so it knows the link works both ways too.
+      if (h.op === HelloOp.Reply && (h.caps & Cap.LinkCheck)) void this.sendHello(HelloOp.Confirm, f.src).catch(() => undefined);
+      return;
+    }
+    const mayAnswer = this.o.discoverable || !!this.o.keyFor?.(f.src);
+    if (toMe && h.op === HelloOp.Check) {
+      if (!mayAnswer) return;
+      const last = this.helloReplied.get(f.src) ?? -Infinity;
+      if (this.io.now() - last < 1000) return;
+      this.helloReplied.set(f.src, this.io.now());
+      // Only the addressed device answers: a short fixed turnaround, no random spread needed.
+      this.io.setTimer(CHECK_TURNAROUND_MS, () => void this.sendHello(HelloOp.Reply, f.src).catch(() => undefined));
+      return;
+    }
     if (h.op !== HelloOp.Announce || !this.o.discoverable) return;
     const last = this.helloReplied.get(f.src) ?? -Infinity;
-    if (this.io.now() - last < 10_000) return;
+    if (this.io.now() - last < HELLO_REPLY_LIMIT_MS) return;
     this.helloReplied.set(f.src, this.io.now());
     // Spread replies so several devices answering one announcement rarely collide.
     const wait = HELLO_REPLY_MIN_MS + Math.floor(this.io.random() * HELLO_REPLY_SPREAD_MS);
-    this.io.setTimer(wait, () => {
-      void this.build({ kind: AppKind.Hello, dst: f.src, chan: 0, id: this.newId() }, encodeHello({ op: HelloOp.Reply, caps: this.caps(), name: this.name, deviceId: this.o.deviceId ?? null }))
-        .then((r) => this.enqueue(r, PRIO.hello)).catch(() => undefined);
-    });
+    this.io.setTimer(wait, () => void this.sendHello(HelloOp.Reply, f.src).catch(() => undefined));
   }
 
   forgetPeer(id: number): void {
@@ -1152,6 +1306,15 @@ export class PlatformNode {
       case AppKind.Text: return this.onText(f, plain, secure, meta.snrDb);
       case AppKind.Ack: return this.onAck(f, plain, secure);
       case AppKind.Hello: return this.onHello(f, plain, meta.snrDb);
+      case AppKind.Probe: {
+        const pr = decodeProbe(plain);
+        if (!pr) return void this.stats.malformed++;
+        this.probes.push({ from: f.src, seq: pr.seq, at: this.io.now(), snrDb: meta.snrDb ?? null, intact: pr.intact });
+        if (this.probes.length > 20) this.probes.shift();
+        this.ev(`test frame #${pr.seq} from ${this.peerName(f.src)} ${pr.intact ? 'received intact' : 'received with wrong content'}`);
+        this.changed();
+        return;
+      }
       case AppKind.Room: return this.onRoom(f, plain, secure);
       case AppKind.Receipt: return this.onReceipt(f, plain, meta.snrDb);
       case AppKind.Range: return this.onRange(f, plain);

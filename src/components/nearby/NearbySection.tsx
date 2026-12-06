@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Cap } from '../../platform/payloads';
 import type { AppSettings } from '../../settings';
 import { PHYSICAL_CHANNELS } from '../../platform/channels';
 import { formatDistance } from '../../platform/ranging';
@@ -29,6 +30,7 @@ export function NearbySection({ settings, onBusy, navigate }: { settings: AppSet
   const peers = [...node.peers.values()].sort((a, b) => b.lastSeen - a.lastSeen);
   const rooms = [...node.rooms.values()].sort((a, b) => b.lastSeen - a.lastSeen);
   const trusted = p.trustedShortIds();
+  const [announced, setAnnounced] = useState<string | null>(null);
   const run = async (label: string, f: () => Promise<unknown>) => {
     p.ensurePlayer();
     setBusy(label);
@@ -36,6 +38,13 @@ export function NearbySection({ settings, onBusy, navigate }: { settings: AppSet
     try { await f(); } catch (e) { setError((e as Error).message); } finally { setBusy(null); }
   };
   const ranging = node.ranging;
+  const announce = () => run('announce', async () => {
+    setAnnounced(null);
+    const r = await node.announce();
+    setAnnounced(r.answered.length
+      ? `${r.answered.map((id) => node.peerName(id)).join(', ')} answered: two-way connection confirmed.`
+      : `No device answered (${r.attempts} announcement${r.attempts === 1 ? '' : 's'}).${p.listening ? ' Devices that heard it but whose answer did not reach this device appear as “Discovered”.' : ' This device is not listening, so it could not hear answers: start listening first.'}`);
+  });
 
   return (
     <div className="section-pad nearby">
@@ -58,11 +67,13 @@ export function NearbySection({ settings, onBusy, navigate }: { settings: AppSet
           </label>
         </div>
         <div className="buttons">
-          <button type="button" className="primary" disabled={!!busy} onClick={() => void run('announce', () => node.announce())}>Announce this device</button>
+          <button type="button" className="primary" disabled={!!busy} onClick={() => void announce()}>{busy === 'announce' ? 'Announcing… (waiting for answers)' : 'Announce this device'}</button>
         </div>
+        {announced && <p className="small" role="status">{announced}</p>}
         <p className="small muted">
           Announcing plays one short quiet sound. Listening devices that answer announcements reply once, at a random moment within two seconds.
-          Nothing is sent automatically or periodically.
+          If nobody answers, this device announces once more after a random pause (two devices announcing at the same moment cannot hear
+          each other). Nothing is sent automatically or periodically.
         </p>
       </section>
 
@@ -81,12 +92,17 @@ export function NearbySection({ settings, onBusy, navigate }: { settings: AppSet
         })()}
         {peers.length === 0 ? <p className="small">No device heard yet. Announce this device, or ask the other device to announce.</p> : (
           <ul className="device-list">
-            {peers.map((d) => (
+            {peers.map((d) => {
+              const link = node.linkState(d.id);
+              return (
               <li key={d.id} className="device-row">
                 <div className="grow">
                   <div className="row-title">
-                    {d.name} {trusted.has(d.id) && <span className="tag ok"><IconLock size={12} /> Paired</span>} {!d.direct && <span className="tag">via relay</span>}
+                    {d.name} <span className={`tag ${link.state === 'connected' ? 'ok' : link.state === 'one-way' || link.state === 'unavailable' ? 'warn' : ''}`} title={link.detail}>{link.label}</span>
+                    {trusted.has(d.id) && <span className="tag ok"><IconLock size={12} /> Trusted</span>} {!d.direct && <span className="tag">via relay</span>}
                   </div>
+                  <div className="small muted">{link.detail}</div>
+                  {d.caps !== 0 && !(d.caps & Cap.LinkCheck) && <div className="small">Runs an older version (V9.0 or V9.1): update it to V9.2 for the two-way connection check.</div>}
                   <div className="small muted">
                     Heard {agoLabel(performance.now() - d.lastSeen)}
                     {d.snrDb !== null && ` · signal ${d.snrDb.toFixed(0)} dB SNR`}
@@ -94,13 +110,15 @@ export function NearbySection({ settings, onBusy, navigate }: { settings: AppSet
                   </div>
                 </div>
                 <div className="buttons tight">
+                  <button type="button" disabled={!!busy || !p.listening || link.state === 'checking'} title={p.listening ? 'Ask this device to answer: verifies both directions' : 'Start listening first'} onClick={() => void run('check', () => node.checkConnection(d.id))}>{link.state === 'checking' ? 'Checking…' : 'Check connection'}</button>
                   <button type="button" onClick={() => navigate({ section: 'chats', conversation: node.directConversation(d.id).key })}>Message</button>
                   <button type="button" onClick={() => navigate({ section: 'lab', lab: 'games', invitePeer: d.id })}>Play</button>
                   <button type="button" disabled={!!busy || !p.listening} title={p.listening ? 'Two-way acoustic time-of-flight measurement (experimental)' : 'Start listening first'} onClick={() => void run('range', () => node.measureDistance(d.id, 3))}>Measure distance</button>
                   <button type="button" className="link" onClick={() => node.forgetPeer(d.id)}>Forget</button>
                 </div>
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
         {ranging && (

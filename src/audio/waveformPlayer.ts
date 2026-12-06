@@ -8,6 +8,9 @@ import { createAudioContext } from './environment';
  * when the browser allows it, otherwise resamples to the device rate.
  * Must be constructed from a user gesture.
  */
+/** V9.2: longest wait for the browser to resume a paused output context. */
+export const RESUME_TIMEOUT_MS = 1500;
+
 export class WaveformPlayer {
   private readonly ctx: AudioContext;
   private queueEnd = 0;
@@ -35,7 +38,15 @@ export class WaveformPlayer {
   /** Schedule samples (48 kHz) after anything already queued; resolves when they have played. */
   async play(samples48k: Float32Array, finishBy?: number, rate = 48000): Promise<{ start: number; end: number }> {
     if (finishBy !== undefined && this.ctx.state !== 'running') throw new Error('Reply audio context is paused');
-    await this.ctx.resume();
+    if (this.ctx.state !== 'running') {
+      // V9.2: resume() stays pending forever when the browser requires a tap first (an audio context
+      // created outside a user gesture, or after backgrounding). Never wait for it unboundedly.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        this.ctx.resume(),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('The browser kept the speaker paused: tap the screen (for example Start listening or Announce) so it allows sound, then try again.')), RESUME_TIMEOUT_MS); }),
+      ]).finally(() => clearTimeout(timer));
+    }
     if (this.closed) throw new Error('Reply player was closed');
     let samples = samples48k;
     if (rate !== this.ctx.sampleRate && rate !== 48000) throw new Error(`cannot play ${rate} Hz audio on a ${this.ctx.sampleRate} Hz context`);

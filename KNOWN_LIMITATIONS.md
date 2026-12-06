@@ -1,6 +1,15 @@
-# Known limitations (V9.1)
+# Known limitations (V9.2)
 
 This list is deliberately blunt. "Simulation" means automated tests with modelled channels. No V9 or V9.1 feature has been tested on physical devices yet.
+
+## V9.2 connectivity release
+
+- **The phone's 0 / 0 symptom was not reproduced** on the development PC and is not confirmed fixed. 9.2 makes the failing stage visible (Lab → Diagnostics) instead of guessing.
+- **iPhone audio session:** only the output-creation timing changed. Routing to the receiver speaker, the silent switch, and Safari's handling of a paused output were not tested.
+- **Two-way verification** needs V9.2 on both devices. With a V9.0 or V9.1 device, the link can at best show "One-way" with an explanation.
+- **The update check** needs network access to the deployed site. Offline, the app keeps running its installed build and says that the check failed.
+- **The diagnostic waveform and spectrum** come from the receiver's analyser: they show what the browser delivers after any OS processing, not the raw transducer signal.
+- **Half duplex is assumed:** a device cannot hear while it plays. Simultaneous transmissions are resolved by back-off, not avoided.
 
 ## Validation
 

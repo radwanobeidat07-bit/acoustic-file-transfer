@@ -1,7 +1,7 @@
 {
   "name": "acoustic-file-transfer",
   "private": true,
-  "version": "9.1.0",
+  "version": "9.2.0",
   "description": "Proof-of-concept acoustic modem: transfer arbitrary files between devices using only speakers and microphones.",
   "type": "module",
   "scripts": {
@@ -33,7 +33,9 @@
     "bench:v81": "vitest run --config vitest.bench.config.ts tests/benchmark-v81.bench.ts",
     "native:sync": "npm run build && npx cap sync",
     "native:android": "npm run native:sync && npx cap open android",
-    "native:ios": "npm run native:sync && npx cap open ios"
+    "native:ios": "npm run native:sync && npx cap open ios",
+    "e2e:rx-wav": "vitest run --config vitest.bench.config.ts tests/e2e/makeWav.bench.ts",
+    "e2e:rx": "node tools/rx-e2e.mjs test-results/e2e/rx-0.1.wav home && node tools/rx-e2e.mjs test-results/e2e/rx-0.1.wav ladder"
   },
   "dependencies": {
     "@capacitor/android": "^9.1.0",
@@ -53,6 +55,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-basic-ssl": "^2.3.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "playwright-core": "^1.65.2",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"

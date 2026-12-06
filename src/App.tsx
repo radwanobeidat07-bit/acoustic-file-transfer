@@ -16,7 +16,8 @@ import { IconChat, IconHome, IconLab, IconNearby, IconSettings } from './compone
 import { usePlatform } from './platform/usePlatform';
 import { platform } from './platform/runtime';
 import { loadSettings, maxFileSize, quietAmplitude, saveSettings, type AppSettings } from './settings';
-import { APP_GENERATION, APP_VERSION_LABEL } from './version';
+import { APP_VERSION_LABEL, HEADER_VERSION, SHORT_VERSION } from './version';
+import { applyUpdate, onUpdateState, updateState } from './swUpdate';
 
 // Lab (engineering panels, capsules, sync, games) is loaded on first use: the Home transfer path stays light.
 const LabSection = lazy(() => import('./components/lab/LabSection').then((m) => ({ default: m.LabSection })));
@@ -75,6 +76,8 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
   const p = usePlatform();
+  const [upd, setUpd] = useState(updateState);
+  useEffect(() => onUpdateState(setUpd), []);
 
   useEffect(() => saveSettings(settings), [settings]);
   useEffect(() => {
@@ -82,7 +85,7 @@ export function App() {
     platform.maxFileSize = maxFileSize(settings);
     platform.detectionThreshold = settings.v5.detectionThreshold;
   }, [settings]);
-  useEffect(() => { document.title = `Acoustic ${APP_GENERATION}`; }, []);
+  useEffect(() => { document.title = `Acoustic ${SHORT_VERSION}`; }, []);
   useEffect(() => { history.replaceState(null, '', `#${section === 'home' ? homeMode : section}`); }, [section, homeMode]);
   useEffect(() => {
     const up = () => setOnline(navigator.onLine);
@@ -101,7 +104,7 @@ export function App() {
         <div className="brand">
           <span className="brand-mark" aria-hidden="true" />
           <span className="brand-name">Acoustic</span>
-          <span className="version-badge" title={APP_VERSION_LABEL}>{APP_GENERATION}</span>
+          <span className="version-badge" title={APP_VERSION_LABEL}>{HEADER_VERSION}</span>
         </div>
         <nav>
           {SECTIONS.map((s) => (
@@ -117,7 +120,23 @@ export function App() {
           <div className="muted">{online ? 'Network online — not used for transfers' : 'Offline'}</div>
         </div>
       </aside>
+      {/* V9.2: always visible on phones (the sidebar is hidden there): name, version, build, microphone. */}
+      <header className="topbar" aria-label="Application">
+        <span className="brand-mark" aria-hidden="true" />
+        <span className="brand-name">Acoustic</span>
+        <span className="version-badge" title={APP_VERSION_LABEL}>{HEADER_VERSION}</span>
+        <span className="topbar-status small"><span className={`status-dot ${listening ? 'status-on' : 'status-off'}`} aria-hidden="true" /> {listening ? 'Listening' : 'Mic off'}</span>
+      </header>
       <main className="content">
+        {upd.available && (
+          <div className="update-bar" role="status">
+            <span>
+              A newer version is available{upd.version ? ` (${upd.version}${upd.build ? `, build ${upd.build}` : ''})` : ''}. This screen runs {HEADER_VERSION}.
+              {busy ? ' Finish the current transfer first.' : ' Reloading keeps settings, messages and trusted devices; received files you have not saved are cleared from the screen.'}
+            </span>
+            <button type="button" className="primary" disabled={busy} onClick={applyUpdate}>Reload to update</button>
+          </div>
+        )}
         <div hidden={section !== 'home'}><Home settings={settings} setSettings={setSettings} busy={busy} onBusy={onBusy} mode={homeMode} setMode={setHomeMode} /></div>
         {section === 'chats' && <ChatsSection openConversation={nav.section === 'chats' ? nav.conversation ?? null : null} />}
         {section === 'nearby' && <NearbySection settings={settings} onBusy={onBusy} navigate={navigate} />}

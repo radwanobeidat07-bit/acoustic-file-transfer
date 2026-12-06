@@ -10,7 +10,7 @@ import { copyText, micLine, micProcessingOn, senderReport } from '../v71/report'
 import { noteFirstPass, recentObservation, speedShouldSuggestAutomatic, type ChannelObservation } from '../v71/channelMemory';
 import { learnedObservation, recordOutcome } from '../platform/profiles';
 import { platform } from '../platform/runtime';
-import { APP_VERSION } from '../version';
+import { APP_VERSION, BUILD_ID } from '../version';
 import { encodeWav } from '../audio/wav';
 import { analyzeWaveform, type WaveformAnalysis } from '../modem/quiet/spectrum';
 import { bandEdges, infoBitrate, rawBitrate } from '../modem/quiet6/params';
@@ -440,7 +440,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
               onClick={() =>
                 void copyText(
                   senderReport({
-                    version: APP_VERSION,
+                    version: `${APP_VERSION} (build ${BUILD_ID})`,
                     file: { name: sent.plan.info.name, size: sent.plan.info.originalSize, sha256: toHex(sent.plan.info.sha256), packets: sent.plan.packetCount, repairs: sent.plan.repairCount, packetSize: sent.plan.info.packetSize, groups: sent.plan.layout?.G ?? 0 },
                     profile: sent.plan.profile.name,
                     preference: sent.preference,

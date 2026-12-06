@@ -76,6 +76,22 @@ Resume rule: work items in this order; tick them here with the checkpoint commit
 | N10 | V10 native project scaffolding | done (scaffolding only): Capacitor 9 Android + iOS projects, mic permissions, no INTERNET on Android; nothing built (no JDK/SDK/Xcode); docs/NATIVE.md | committed |
 | N11 | Docs, regression suite, build, handoff update | done: 593/593 tests, build OK, version 9.1.0 | final V9.1 commit |
 
+## V9.2 critical connectivity release (2026-12-06)
+
+Unrelated features frozen. Phases from the V9.2 brief:
+
+| Phase | Item | Status |
+|---|---|---|
+| 1 | Repository inspection, checkpoint (`pre-v9.2-checkpoint`), visible version | done |
+| 2 | Regression against V8.2 | modem, decoder and capture unchanged; V9 causes found: stuck-playback queue block, invisible version; service-worker update design (older) |
+| 3 | Microphone capture and playback | decoder liveness and backlog; bounded resume; transmit watchdog. **Phone: pending** |
+| 4 | Direct quiet file transmission | browser fake-mic reception at two levels; V8.2 benchmark unchanged. **Physical: pending** |
+| 5 | Known test frames both ways | PROBE frame and ladder; browser test intact. **Physical: pending** |
+| 6 | Discovery announcements and responses | Announce/Reply/Confirm/Check; simulation incl. half duplex and waveform. **Physical: pending** |
+| 7 | Reliable bidirectional connections | link states, Check connection, asymmetric/lossy tests. **Physical: pending** |
+| 8 | Messaging, channels, games, ranging | existing suites pass; nothing new. **Physical: pending** |
+| 9 | Tests, typecheck, build | 614/614, tsc clean, build OK |
+
 ## Test status at the final checkpoint
 
 See HANDOFF.md §6–7 for the exact counts from the last full run.

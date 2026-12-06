@@ -13,3 +13,33 @@ export const APP_GENERATION = (() => {
 })();
 /** e.g. "V2 (2.0.0, build b4681e2, 2026-12-03)" */
 export const APP_VERSION_LABEL = `${APP_GENERATION} (${APP_VERSION}, build ${BUILD_ID}, ${BUILD_DATE})`;
+
+/**
+ * V9.2: one place for everything a user or a diagnostic report needs to tell builds apart.
+ * The APPLICATION release (9.2.0) is not a modem version: modems keep their own historical
+ * names (V1 MFSK, V2 OFDM, V5/V6 quiet), and the APP frame protocol has its own version.
+ */
+export const SHORT_VERSION = `v${APP_VERSION.split('.').slice(0, 2).join('.')}`;
+/** Header text shown on every screen, e.g. "v9.2 · a1b2c3d". */
+export const HEADER_VERSION = `${SHORT_VERSION} · ${BUILD_ID}`;
+/** APP frame protocol (V6 frame type 7): header layout version. */
+export const APP_PROTOCOL_VERSION = 1;
+/** Feature level advertised to peers through the HELLO capability bit Cap.LinkCheck (V9.2). */
+export const PLATFORM_FEATURE_LEVEL = '9.2';
+export const SUPPORTED_MODEMS = [
+  'V1 MFSK (audible, receive)',
+  'V2 OFDM (audible, receive)',
+  'V5 quiet (receive)',
+  'V6 quiet modem, file transfer V7.1–V8.2 (send and receive)',
+  'APP frames over V6 (messaging, discovery, receipts, games, ranging)',
+];
+
+/** Plain-text build block for every exported diagnostic report. */
+export function buildInfoText(): string {
+  return [
+    `Application: Acoustic ${APP_VERSION} (${SHORT_VERSION}), build ${BUILD_ID}, ${BUILD_DATE}`,
+    `APP frame protocol: ${APP_PROTOCOL_VERSION} · platform feature level ${PLATFORM_FEATURE_LEVEL}`,
+    `Modems: ${SUPPORTED_MODEMS.join('; ')}`,
+    `Page loaded: ${new Date(performance.timeOrigin).toISOString()} · service worker: ${typeof navigator !== 'undefined' && navigator.serviceWorker?.controller ? 'controlling this page' : 'not controlling this page'}`,
+  ].join('\n');
+}

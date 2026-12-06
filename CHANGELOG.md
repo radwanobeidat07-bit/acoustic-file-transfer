@@ -2,6 +2,32 @@
 
 Earlier versions (V1–V8.2) are described in README.md and in docs/V3.md … docs/V8.2.md.
 
+## 9.2.0 (2026-12-06), critical connectivity release, not physically tested
+
+Bug-fix release after reports that a phone showed 0 / 0 frames and the devices did not discover each other. Unrelated features were frozen. The modem, decoder and file transfer layer are unchanged since V8.2. The symptom was not reproduced on the development PC, so the physical fix is unconfirmed (HANDOFF.md §1).
+
+### Fixed
+- **"Ready to receive" with a dead decoder:** the receiver now measures decoder liveness and backlog. It reports "Microphone works, but the decoder is not running" (with the reason, for example a missing worker file after an update) or "decoding N s late" instead of claiming readiness.
+- **A stuck playback silenced a device:** a paused audio output could hold the transmit queue forever, so announcements, replies and acknowledgements stopped without any error. Output is now created inside the listening tap, resume waits at most 1.5 s, a watchdog abandons playbacks that overrun, and the failure is shown.
+- **Updates broke open pages:** the service worker took over and deleted old caches immediately. It now waits until the user presses "Reload to update" (disabled during transfers), and then removes only old application caches. Stored data is never touched.
+- **Version invisible on phones:** `v9.2 · <build>` is now on every screen.
+
+### Discovery
+- **Handshake:** Announce → Reply (random 0.3–1.8 s) → Confirm, plus directed Check (×3) for an explicit "Check connection".
+- **Link states:** Discovered, Checking, Connected, One-way — return link unavailable, Unavailable, plus the Trusted tag. An acknowledged message also proves the return direction.
+- **Collisions and limits:** one bounded announcement retry with random back-off. Reply and check answers are rate-limited. Older peers (no `LinkCheck` capability) are explained, not counted as failures.
+
+### Diagnostics
+- **Lab → Diagnostics, diagnostic ladder:** 9 live stages (microphone → samples → decoder → levels → preambles → headers → frames → APP frames → announcements) with the first stage without activity. Unmeasurable values show "unavailable".
+- **Tests:** live waveform and spectrum, quiet test tones, a known test frame (APP kind 10, ignored by older versions) and an announce test.
+- **Report:** copyable, without keys or message contents.
+- **V8.2 receiver switch:** for comparison.
+- **Settings → About this version:** build, protocol level, modems, offline-copy and update state. Every report includes the build block. `dist/version.json` holds the deployed build.
+
+### Tests and tooling
+- **New suites:** `v92discovery` (10) and `v92pipeline` (11). The simulator gains half duplex and per-direction loss. Total: 614 tests.
+- **Browser receive harness:** `tools/rx-e2e.mjs`, Chromium with a generated WAV as microphone (`npm run e2e:rx-wav`, `npm run e2e:rx`), and phone screenshots with `tools/mobile-shots.mjs`.
+
 ## 9.1.0 (2026-12-06), simulation-validated, not physically tested
 
 Continuation of the V9 sprint. File transfers, the APP frame header and all V9.0 frames are unchanged; every addition below needs V9.1 on both devices and is ignored safely by V9.0 and V8.2.

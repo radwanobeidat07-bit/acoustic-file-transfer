@@ -20,6 +20,8 @@ function offlineShell(): Plugin {
       outDir = c.build.outDir;
     },
     closeBundle() {
+      // V9.2: identity of this build, fetched uncached by running pages to detect a newer deployment.
+      writeFileSync(join(outDir, 'version.json'), JSON.stringify({ version: pkg.version, build: buildId(), date: new Date().toISOString().slice(0, 10) }) + '\n');
       const files: string[] = [];
       const walk = (dir: string) => {
         for (const name of readdirSync(dir)) {
@@ -30,7 +32,7 @@ function offlineShell(): Plugin {
       };
       walk(outDir);
       // legacy/ holds the frozen V1/V2 apps, which cache themselves with their own service workers.
-      const assets = files.filter((f) => f !== 'sw.js' && !f.endsWith('.map') && !f.startsWith('legacy/'));
+      const assets = files.filter((f) => f !== 'sw.js' && f !== 'version.json' && !f.endsWith('.map') && !f.startsWith('legacy/'));
       const hash = createHash('sha256');
       for (const f of assets.sort()) hash.update(f).update(readFileSync(join(outDir, f)));
       const version = hash.digest('hex').slice(0, 12);

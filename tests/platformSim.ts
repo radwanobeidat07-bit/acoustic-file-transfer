@@ -116,6 +116,14 @@ export class AcousticMedium {
   loss = 0;
   /** Blocked pairs (e.g. a wall). */
   blocked = new Set<string>();
+  /**
+   * V9.2: half duplex. A device cannot decode while its own speaker plays (its microphone is
+   * saturated by its own sound): a reception overlapping the receiver's own transmission is lost.
+   * Off by default so earlier benchmark figures stay comparable.
+   */
+  halfDuplex = false;
+  /** V9.2: extra loss per DIRECTED link "from>to" (asymmetric links: a weak phone speaker, say). */
+  directedLoss = new Map<string, number>();
   phy: 'protocol' | 'waveform' = 'protocol';
   /** Chirps emitted (global ms) for the chirp model. */
   readonly chirps: Array<{ from: number; kind: 'up' | 'down'; at: number }> = [];
@@ -206,8 +214,10 @@ export class AcousticMedium {
   private async deliver(tx: Tx, to: number, node: PlatformNode): Promise<void> {
     const all = [...this.onAir, ...this.finished];
     const collided = all.some((o) => o !== tx && o.from !== to && this.hears(o.from, to) && channelsOverlap(o.channel, tx.channel) && o.start < tx.end && tx.start < o.end);
-    const lost = collided || this.rand() < this.loss;
-    this.delivered.push({ from: tx.from, to, id: tx.frame.id, kind: tx.frame.kind, lost, reason: collided ? 'collision' : lost ? 'loss' : undefined });
+    const deaf = this.halfDuplex && all.some((o) => o.from === to && o.start < tx.end && tx.start < o.end);
+    const dl = this.directedLoss.get(`${tx.from}>${to}`);
+    const lost = collided || deaf || this.rand() < this.loss || (dl !== undefined && this.rand() < dl);
+    this.delivered.push({ from: tx.from, to, id: tx.frame.id, kind: tx.frame.kind, lost, reason: collided ? 'collision' : deaf ? 'receiver was transmitting' : lost ? 'loss' : undefined });
     if (lost) return;
     let bytes = (await import('../src/platform/appFrame')).encodeApp(tx.frame);
     if (this.phy === 'waveform') {

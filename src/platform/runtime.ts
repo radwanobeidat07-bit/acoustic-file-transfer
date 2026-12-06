@@ -11,6 +11,7 @@
  * Every acoustic transmission is the consequence of a user action or of a frame addressed to
  * this device (see src/platform/node.ts). The runtime adds no beacon or background traffic.
  */
+import type { EngineSnapshot } from '../transfer/engine';
 import { MicReceiver, type AudioHealth, type ReceivedFile } from '../audio/receiverSession';
 import { WaveformPlayer } from '../audio/waveformPlayer';
 import { Q6_BANDS } from '../modem/quiet6/params';
@@ -311,6 +312,23 @@ export class PlatformRuntime {
     return { status: 'incomplete', deficit: t.erasure ? t.erasure.neededTotal : (t.missing ?? 0) };
   }
 
+  /** V9.2: the receiver that is listening (Home → Receive or this runtime's own), for diagnostics. */
+  activeReceiver(): MicReceiver | null {
+    return this.externalListening ? this.externalMic : this.ownListening ? this.mic : null;
+  }
+
+  /** V9.2: decoder liveness of whichever receiver is listening (null when none). */
+  pipeline() {
+    return (this.externalListening ? this.externalMic : this.ownListening ? this.mic : null)?.pipeline() ?? null;
+  }
+
+  /** V9.2: the latest engine snapshot from whichever receiver is listening (diagnostics). */
+  lastSnapshot: EngineSnapshot | null = null;
+
+  noteSnapshot(s: EngineSnapshot): void {
+    this.lastSnapshot = s;
+  }
+
   /** Home → Receive tells the runtime whether it is listening (and with which receiver). */
   setExternal(mic: MicReceiver | null, listening: boolean): void {
     this.externalMic = mic;
@@ -334,7 +352,7 @@ export class PlatformRuntime {
     this.ownError = null;
     this.emit();
     this.mic ??= new MicReceiver({
-      onSnapshot: (s) => { this.transfers = s.transfers; if (s.sync !== 'searching') this.lastActivity = performance.now(); },
+      onSnapshot: (s) => { this.transfers = s.transfers; this.lastSnapshot = s; if (s.sync !== 'searching') this.lastActivity = performance.now(); },
       onLogs: () => {},
       onFile: (f, acceptSecure) => void this.onFile(f, acceptSecure),
       onError: (m) => { this.ownError = m; this.emit(); },
