@@ -152,15 +152,29 @@ No independent audit has been done. The V8 status statement above applies unchan
 
 - **Key separation:** `HKDF-SHA-256(controlKey, salt "AFT9", info "AFT9 app frame v1")` → AES-256-GCM. The APP key is distinct from the V8 control-HMAC key, although both come from the same pairing.
 - **Per frame:** 12-byte random nonce. AAD = the transmitted header with the mutable relay fields removed and the relay flag cleared. A tampered header, payload, source or destination fails authentication, and the frame is dropped and counted.
-- **No downgrade:** when encryption is on and a pair key exists for the claimed sender, a plain direct message, plain acknowledgement or plain game move claiming to come from that device is dropped. An attacker in range cannot inject unencrypted text into an encrypted conversation or fake a "delivered" tick. Tested in `tests/v18platform.test.ts`.
+- **No downgrade:** when encryption is on and a pair key exists for the claimed sender, a plain direct message, plain acknowledgement, plain game move, plain configuration proposal or plain read receipt (the last three since V9.1) claiming to come from that device is dropped. An attacker in range cannot inject unencrypted text into an encrypted conversation or fake a "delivered" tick. Tested in `tests/v18platform.test.ts`.
 - **Visible to a listener:** source and destination short ids, kind, message id, channel, length and timing. Message contents, game moves and ranging reports are hidden.
-- **No replay window state across sessions:** duplicates are suppressed by (src, id) for the session. A recorded encrypted message replayed later shows up as a duplicate within the session; after the history is cleared, a replay would appear as a new copy of an old authentic message from that device. This limitation is documented in KNOWN_LIMITATIONS.md.
+- **Replay guard (V9.1):** after a frame authenticates, the first 8 bytes of its random nonce are stored per paired device (ring of 1024, localStorage `aft9-replay:`). A SECURE frame whose nonce was accepted in an earlier session is dropped before decryption and counted (`replays`). Within a session, repeats are ordinary retransmissions and follow duplicate suppression (and are re-acknowledged). Only authenticated frames are stored, so forged frames cannot poison the store. Limits: older than the last 1024 frames, or after the user clears site storage, a replay is not detected. Tested in `tests/v91replay.test.ts`.
+
+## Private rooms (V9.1, experimental)
+
+- The host draws a 32-byte room key from `crypto.getRandomValues` and sends it to each chosen paired device in a ROOM Grant, a direct, acknowledged frame sealed under that pair's APP key. Room frames are then sealed with AES-256-GCM under a key derived from the room key by the same HKDF as pair frames.
+- A Grant is accepted only if it authenticated for this device; for a room already held, only from the same host and with a new epoch. Plain grants and grants from other devices are dropped. Plain text on a private room is dropped. Public announcements cannot change a private room.
+- **Membership authentication only:** every member holds the same key, so a member can impersonate another member inside the room. Outsiders, including devices in range that are not members, cannot read or inject.
+- Removing a member draws a new key and epoch and re-grants it to the rest; the removed device keeps what it already received.
+- The room key is kept in memory only, never stored. Tested in `tests/v91rooms.test.ts`.
+
+## Device configuration proposals (V9.1, experimental)
+
+- CONFIG frames are sent only to paired devices, always encrypted (the sender refuses otherwise); the receiver drops plain ones.
+- The receiver validates the body against a fixed whitelist (name, theme, discoverability, receipts, read receipts). Any unknown key or invalid value rejects the whole proposal; names with control or bidirectional-override characters are rejected.
+- **Nothing is applied automatically.** Valid proposals wait (at most 5, for 10 minutes) until the user taps Apply or Reject in Settings, which shows every change. There is no field for code, URLs, files or commands. Tested in `tests/v91config.test.ts`.
 
 ## Unencrypted features (by design, labelled in the UI)
 
 - Broadcasts ("Everyone nearby"), rooms and presence announcements are plain. Anyone in range can read them, and anyone can forge a name. Short ids and names identify nothing.
 - Broadcast receipts are plain. A receipt shows only that some device claims to have heard the file.
-- Ranging requests and reports are encrypted only between paired devices. An attacker can disturb a measurement by playing chirps. Results are labelled experimental.
+- Ranging requests and reports are encrypted only between paired devices. An attacker can disturb a measurement (and the V9.1 clock estimate and position) by playing chirps. Results are labelled experimental.
 
 ## Privacy
 

@@ -66,6 +66,18 @@ Goal: confirm that V9 kept V8.2 behaviour on real hardware.
 - Interrupt with a phone call or by switching apps during listening: the state must change to interrupted or stopped, not stay "Listening".
 - Airplane mode after loading: everything above must still work.
 
+## 10. V9.1 additions
+
+- **Broadcast receipt rounds:** with 3+ receivers, ask for confirmations and note how many rounds were used and which devices answered in which round.
+- **Long range:** Lab → Engineering, quiet profile "V9.1 Long range … (experimental)". Send 64 B at increasing distances (2, 4, 6, 8 m, and further if it still works) with Reliability and with Long range. Record the farthest distance with 5/5 successes for each.
+- **Replay guard:** pair two devices, record an encrypted message as audio on a third device, reload the receiver, play the recording back. The message must not reappear (Lab → Diagnostics counts replays).
+- **Clock estimate:** Lab → Distance → Estimate clock offset, 5 times at 1 m. Report offset spread and drift. There is no external reference; a consistent drift across runs is the useful signal.
+- **Position:** place 3 anchor devices at measured positions (tape), enter them in Lab → Distance, measure distances, compare the estimate with the true position.
+- **Device configuration:** propose a theme change from a paired device; it must not change until Apply.
+- **Chess:** play one full game; try a promotion.
+- **Private room:** host + 2 members + 1 non-member listening. The non-member must see nothing; remove a member and confirm it no longer receives new messages.
+- **Native (optional):** build the Android project (docs/NATIVE.md) and repeat §1 inside the app.
+
 ## Reporting template
 
 | Date | Test | Devices (A → B) | Distance | Room / noise | Trials | Success | Median time | Notes / diagnostics file |

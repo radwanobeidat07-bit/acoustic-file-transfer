@@ -2,6 +2,32 @@
 
 Earlier versions (V1–V8.2) are described in README.md and in docs/V3.md … docs/V8.2.md.
 
+## 9.1.0 (2026-12-06), simulation-validated, not physically tested
+
+Continuation of the V9 sprint. File transfers, the APP frame header and all V9.0 frames are unchanged; every addition below needs V9.1 on both devices and is ignored safely by V9.0 and V8.2.
+
+### Security and reliability
+- **Persistent replay guard:** encrypted APP frames whose nonce was accepted in an earlier session are dropped before decryption (1024 nonces per paired device, local storage). A recorded encrypted message can no longer reappear after a reload or history clear. Forged frames never enter the store.
+- **No downgrade extended:** plain game moves, configuration proposals and read receipts claiming to come from a paired device are dropped, like plain text and acknowledgements in V9.0.
+- **Re-acknowledgement fix:** a game move, configuration proposal or room key repeated because its acknowledgement was lost is now acknowledged again (it was silently dropped as a duplicate, so the sender ended "unconfirmed"). At 30 % simulated frame loss, 10+ of 12 game messages end confirmed against 8 before.
+
+### Features
+- **Broadcast receipt rounds (V9):** up to 3 rounds; later requests list devices already heard, which stay silent. 8 receivers: 6.2 → 8.0 receipts at 0 % loss, 4.9 → 7.8 at 15 % (protocol simulation).
+- **Long-range profile (V12, experimental):** new burst modes 4/5 (DBPSK r1/2 with 2×/4× repetition) and the manual profile `q6-range` in Lab → Engineering. About 3 dB more noise margin than Reliability at 2–3× the time (waveform simulation).
+- **Clock offset and drift (V29, experimental):** NTP-style four-timestamp exchange on microphone sample clocks via ranging chirps; drift by least squares; echo-locked exchanges rejected. Lab → Distance.
+- **Position from anchors (V25, experimental):** distance-sorted device list; this device's position from ≥ 3 user-placed anchors by least-squares trilateration with GDOP-based uncertainty. Refuses collinear anchors; flags inconsistent distances. Never shows directions.
+- **Device configuration (V20, experimental):** a paired device can propose name, theme, discoverability and receipt settings over an encrypted frame; nothing changes until the user taps Apply (Settings). Whitelist schema; any unknown key rejects the proposal.
+- **Chess (V22):** third game, rules from chess.js (BSD-2-Clause) loaded on demand in a separate 36 kB chunk; 2-byte moves; promotion choice.
+- **Private rooms (V17, experimental):** a random room key sent to each chosen paired device inside its encrypted pair channel; removing a member rotates the key. Members are not distinguished cryptographically. Nearby → Rooms.
+- **Native scaffolding (V10):** Capacitor 9 Android and iOS projects with microphone permissions (no INTERNET permission on Android). **Nothing was built or run natively**; see docs/NATIVE.md.
+
+### Research (simulation only, nothing enabled)
+- **Full duplex (V14):** adjacent-band reception fails at ≥ 10 dB self-interference without cancellation; ideal known-waveform subtraction reaches 20–30 dB with speaker distortion. Full duplex stays off. docs/bench-v9/v14-duplex.md.
+- **Environments (V28):** six modelled rooms × four profiles; strong reverberation is the hardest case. Guidance table only. docs/bench-v9/v28-environments.md.
+
+### Docs
+- docs/PROTOCOL_SPEC.md updated to V9.1 (burst modes, replay guard, ROOM Grant, receipt exclude list, ClockRequest/ClockReport, chess moves, CONFIG schema).
+
 ## 9.0.0 (2026-12-06), simulation-validated, not physically tested
 
 ### Protocol

@@ -1,4 +1,11 @@
-# Acoustic File Transfer — V9
+# Acoustic File Transfer — V9.1
+
+> **V9.1** adds, still sound-only and still simulation-validated: a persistent replay guard for
+> encrypted messages, broadcast-receipt retry rounds, an experimental long-range profile, clock
+> offset/drift estimation, position from user-placed anchors, device configuration proposals that
+> wait for your approval, chess, experimental private rooms, and native (Capacitor) project
+> scaffolding that has not been built. Research notes on full duplex and room environments are in
+> [docs/bench-v9/](docs/bench-v9/). Details: [CHANGELOG.md](CHANGELOG.md) · [HANDOFF.md](HANDOFF.md).
 
 > **V9** turns the quiet file transfer into a small communication platform. **Every byte between
 > devices still travels as sound**, with no Wi-Fi, Bluetooth or internet. The direct V8.2 file
@@ -328,7 +335,8 @@ transfers. Compression gains are reported separately and never counted as modem 
 - [HANDOFF.md](HANDOFF.md), [DEVELOPMENT_PROGRESS.md](DEVELOPMENT_PROGRESS.md) (feature matrix), [CHANGELOG.md](CHANGELOG.md), [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md), [PHYSICAL_TESTING.md](PHYSICAL_TESTING.md): V9 status and handoff
 - [docs/PROTOCOL_SPEC.md](docs/PROTOCOL_SPEC.md): V9 APP frames, channels, messaging, receipts, games, ranging, relay, containers
 - [docs/SDK.md](docs/SDK.md): offline SDK, live client, CLI
-- [docs/bench-v9/v9.md](docs/bench-v9/v9.md), [docs/bench-v9/v16-fdm.md](docs/bench-v9/v16-fdm.md): V9 simulation benchmarks
+- [docs/bench-v9/v9.md](docs/bench-v9/v9.md), [docs/bench-v9/v16-fdm.md](docs/bench-v9/v16-fdm.md): V9 simulation benchmarks; [v12-range](docs/bench-v9/v12-range.md), [v14-duplex](docs/bench-v9/v14-duplex.md), [v28-environments](docs/bench-v9/v28-environments.md): V9.1
+- [docs/NATIVE.md](docs/NATIVE.md): native project scaffolding (V9.1, not built)
 - [docs/V8.2.md](docs/V8.2.md): V8.2 coordination, timing definitions, Speed decisions, physical procedures
 
 - [docs/V8.1.md](docs/V8.1.md) — V8.1 diagnosis of the V8 physical report, absorbing completion, checkpoint, answer combining, Speed r⅔, results, physical procedures ([benchmark](docs/benchmark-v81-results.md))

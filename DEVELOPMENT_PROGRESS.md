@@ -31,31 +31,31 @@ Physical testing: none of the V9 rows has been tested on physical devices.
 | V8.3 | Completion sync, statistics, Speed | Reviewed. No change needed in V8.2 sender. | 240 adversarial schedules; small-file regression guard | not re-tested | Home (unchanged) | needs paired physical logs | Physical runs per PHYSICAL_TESTING §1 |
 | V9 | Multi-device broadcast (file to all listeners) | Implemented (the quiet direct path is a broadcast) | V8.2 suite | historical only | Home | one-way, no per-receiver repair | — |
 | V9 | Presence / discovery | Implemented | protocol + waveform sim | none | Nearby | names self-declared; no beaconing by design | physical test |
-| V9 | Broadcast receipts | Implemented | protocol sim (10 trials) | none | Nearby → Broadcast confirmations | slot collisions (6.2/8 at 0 % loss); no retry round | retry round for missing answers |
+| V9 | Broadcast receipts | Implemented; V9.1 retry rounds (up to 3, exclude list) | protocol sim (10 trials) | none | Nearby → Broadcast confirmations | 8.0/8 at 0 % loss, 7.8/8 at 15 % (≈ 20 s) | physical 3+ device test |
 | V10 | PWA / offline | Implemented (from earlier versions) | build check | earlier | install from browser | iOS background audio | — |
-| V10 | Native apps (iOS/Android/desktop) | Not started | — | — | — | needs Xcode/macOS, Android SDK, signing | Capacitor/Tauri wrappers |
+| V10 | Native apps (iOS/Android/desktop) | Scaffolding only (V9.1): Capacitor 9 Android + iOS projects | none (nothing built) | — | `npm run native:android` / `native:ios` | no JDK/SDK/Xcode here; default icons; no desktop wrapper | build and test on devices (docs/NATIVE.md) |
 | V11 | Professional UI (5 sections, themes, mobile) | Implemented | SSR shell test, headless screenshots | none | everywhere | no live-session screenshots | usability test |
-| V12 | Long-range profile | Not started | — | — | — | Reliability (DBPSK r1/2) is the most robust existing option | design + physical range tests |
+| V12 | Long-range profile | Experimental (V9.1): burst modes 4/5, profile `q6-range` | waveform sim (≈ 3 dB over Reliability) | none | Lab → Engineering (manual) | 2–3× slower; DBPSK limit | coherent detection; physical range tests |
 | V13 | Relay / mesh | Experimental (opt-in, TTL 2) | protocol sim incl. hidden terminal | none | Settings → Relay | no routing; collisions | physical multi-hop test |
-| V14 | Full duplex | Not started | — | — | — | needs self-interference measurements | — |
+| V14 | Full duplex | Feasibility study only (V9.1) | waveform sim | none | no | fails ≥ 10 dB self-interference without cancellation | echo cancellation on real hardware |
 | V15 | SDK | Implemented | unit tests | n/a | `src/sdk/` | not published (by instruction) | — |
 | V15 | CLI | Implemented | manual end-to-end round trips | n/a | `tools/acoustic-cli.mjs` | local files only | — |
 | V16 | Throughput: two-channel FDM | Prototype | waveform-sim benchmark (1.56× at 20 dB) | none | no | lost 1/3 under fading; hardware must pass 17.5–20 kHz | physical band check, then integration |
 | V16 | 24 kbit/s target | Not reached | — | — | — | needs a different PHY or bandwidth | research |
-| V17 | Logical channels (rooms) | Implemented | protocol sim | none | Nearby → Rooms, Chats | not private | — |
+| V17 | Logical channels (rooms) | Implemented; V9.1 experimental private rooms (group key over pair encryption) | protocol sim | none | Nearby → Rooms, Chats | ordinary rooms not private; private-room members not distinguished; key in memory | per-member signatures |
 | V17 | Physical channels (FDM) | Implemented for messaging/rooms | simultaneous A+B decode test | none | room channel picker, Lab → Channels | C needs 48 kHz + capable hardware | — |
 | V18 | Offline messaging | Implemented | protocol + waveform sim, loss, Unicode, encryption, forgery, downgrade | none | Chats | half duplex; LBT needs mic on | physical test |
 | V19 | Delta sync | Implemented (3 manual steps) | unit tests, benchmark | none | Lab → File sync | no automatic folder sync | automation |
-| V20 | Device configuration | Prototype (frame kind only) | codec bound | — | no | needs a trust design | design |
+| V20 | Device configuration | Experimental (V9.1): whitelist schema, paired + encrypted, explicit Apply | unit + protocol sim | none | Lab → Developer (propose), Settings (approve) | five preferences only | — |
 | V21 | Speaker-system broadcast | Partial: audible capsule mode | lossy-chain waveform sim | none | Lab → Data capsules | audible; no live speaker-band messaging | PA / codec physical tests |
-| V22 | Games | Implemented (2 games) | rules + protocol sim | none | Lab → Games | turn-based, 2 players | — |
+| V22 | Games | Implemented (3 games: + chess in V9.1, chess.js rules) | rules + protocol sim | none | Lab → Games | turn-based, 2 players; chess resync ≤ 127 moves | — |
 | V23 | Data capsules | Implemented | unit + waveform sim | none | Lab → Data capsules, CLI | quiet needs lossless audio | — |
 | V24 | Distance measurement | Experimental | waveform-level sim (mm in ideal model) | none | Nearby → Measure distance, Lab → Distance | real accuracy unknown | calibration study |
-| V25 | Spatial discovery | Not started | — | — | — | — | — |
+| V25 | Spatial discovery | Experimental (V9.1): distance-sorted list; position from ≥ 3 user-placed anchors | numerical tests | none | Nearby, Lab → Distance | no directions; anchors entered by hand | physical anchor test |
 | V26 | Machine learning | Not started | — | — | — | — | — |
 | V27 | Self-optimising hardware profiles | Partial: learns Automatic start per recipient | unit tests, benchmark table | none | automatic (Settings → reset) | one decision only | packet size / band choice |
-| V28 | Alternative environments | Not started | — | — | — | — | — |
-| V29 | Clock synchronisation | Not started (ranging cancels offsets, does not estimate them) | — | — | — | — | — |
+| V28 | Alternative environments | Study only (V9.1): 6 modelled rooms × 4 profiles | waveform sim | none | no (guidance table) | models, first pass; no underwater/solids | room measurements |
+| V29 | Clock synchronisation | Experimental (V9.1): offset + drift of microphone sample clocks via chirps | unit + protocol sim (< 0.25 ms) | none | Lab → Distance | not wall clocks; hardware accuracy unknown | physical test |
 | V30 | Protocol specification | Implemented | spec checked against code | n/a | docs/PROTOCOL_SPEC.md | — | keep in sync |
 
 ## V9.1 continuation sprint (started 2026-12-06, after 9.0.0 was pushed and deployed)
@@ -74,7 +74,7 @@ Resume rule: work items in this order; tick them here with the checkpoint commit
 | N8 | Experimental private rooms (group key delivered over pairwise encryption) | done, experimental: grants, rotation on removal, no-downgrade; plus re-ACK of repeated acknowledged frames (V8.3-class reliability fix) | committed |
 | N9 | V14 full-duplex and V28 environment research benchmarks (simulation only) | done (waveform simulation): docs/bench-v9/v14-duplex.md, v28-environments.md; full duplex stays off; no automatic environment switching (recommendation table only) | committed |
 | N10 | V10 native project scaffolding | done (scaffolding only): Capacitor 9 Android + iOS projects, mic permissions, no INTERNET on Android; nothing built (no JDK/SDK/Xcode); docs/NATIVE.md | committed |
-| N11 | Docs, regression suite, build, handoff update | pending | |
+| N11 | Docs, regression suite, build, handoff update | done: 593/593 tests, build OK, version 9.1.0 | final V9.1 commit |
 
 ## Test status at the final checkpoint
 

@@ -1,136 +1,158 @@
-# V9 handoff
+# V9.1 handoff
 
-State at the final checkpoint: version 9.0.0. Typecheck clean, production build succeeds, **551 of 551 automated tests pass** (32 files). **No V9 feature has been tested on physical devices.** Everything below that is not marked "historical" comes from automated tests or simulation on one development PC.
+State at the final checkpoint: version **9.1.0**. Typecheck clean, production build succeeds, **593 of 593 automated tests pass** (39 files). **No V9 or V9.1 feature has been tested on physical devices.** Anything below not marked "historical" comes from automated tests or simulation on one development PC. V9.0.0 was pushed and deployed earlier (`a1e868e`); **V9.1 is committed locally and has not been pushed or deployed.**
 
 ## 1. What was completed
 
-- **Protocol:** V6 frame type 7 (APP) for compact application frames beside the file-transfer frames. Optional AES-256-GCM per paired device, four physical channels and a speech band. Specified in docs/PROTOCOL_SPEC.md.
-- **Messaging (Chats):** direct messages with acknowledgements, selective retries and truthful states; broadcast and rooms; replies, read receipts (opt-in), history (keep / session / clear), attachments via the quiet file path.
-- **Nearby:** announce on demand, a list of devices actually heard, rooms on chosen channels, broadcast-file receipts, trusted devices (V8 pairing), experimental distance measurement.
-- **Lab:** tic-tac-toe and Connect Four; data capsules (quiet or audible, optional password); three-step delta file sync; received files; distance calibration; channel inspector; developer inspector; diagnostics; all earlier engineering panels.
-- **Settings:** transmission preference, device name, discovery, receipts and relay toggles, encryption, read receipts, history, reset learned settings, theme.
-- **New interface:** five sections, sidebar or bottom navigation, light and dark themes, first-run explanation.
-- **V27 learned link profiles** feeding the existing V8.2 decisions.
-- **SDK** (`src/sdk/`) and **CLI** (`tools/acoustic-cli.mjs`).
-- **V8.3 review**, plus a regression guard for the V8.2 small-file path.
-- **Docs:** README, CHANGELOG, DEVELOPMENT_PROGRESS (feature matrix), KNOWN_LIMITATIONS, PHYSICAL_TESTING, docs/PROTOCOL_SPEC, docs/SDK, and V9 sections in docs/SECURITY, docs/ARCHITECTURE and docs/BENCHMARKS.
-- **Screenshots** in `docs/screenshots/v9/`. These are genuine app screens in a headless browser with no second device, so they show truthful empty states.
+**V9.0** (unchanged, see CHANGELOG): the APP frame protocol; messaging, presence, rooms and receipts; games; capsules; delta sync; experimental ranging and relay; V27 learned profiles; SDK and CLI; the five-section interface.
+
+**V9.1 continuation sprint** (DEVELOPMENT_PROGRESS.md, N1–N11):
+
+| Item | State |
+|---|---|
+| Persistent replay guard for encrypted frames | done |
+| Broadcast receipt retry rounds | done |
+| V12 long-range profile (`q6-range`, burst modes 4/5) | experimental |
+| V29 clock offset and drift (microphone sample clocks) | experimental |
+| V25 distance-sorted list, position from ≥ 3 user-placed anchors | experimental |
+| V20 device configuration with explicit approval | experimental |
+| V22 chess | done |
+| V17 private rooms (group key over pair encryption) | experimental |
+| Re-acknowledgement of repeated acknowledged frames | done (bug fix) |
+| V14 full duplex, V28 environments | simulation studies only; nothing enabled |
+| V10 native projects (Capacitor Android + iOS) | scaffolding only, **not built** |
+| Docs | PROTOCOL_SPEC to V9.1, CHANGELOG, SECURITY, BENCHMARKS, KNOWN_LIMITATIONS, PHYSICAL_TESTING §10, README, NATIVE.md, feature matrix |
 
 ## 2. What improved
 
-- One app now covers files, messages, presence, games, capsules and sync. All of it is acoustic, and the V8.2 transfer is still one tap from the first screen.
-- Encrypted messaging cannot be downgraded: forged plain messages and acknowledgements from a paired device are dropped. This is tested.
-- Main bundle 838 kB → 625 kB, because the Lab section is lazy-loaded.
-- Fixed during the sprint:
-  - the receiver crashed on bands without a quiet profile;
-  - the acknowledgement timeout ignored the longer encrypted ACK;
-  - a simulator artifact made encrypted messages look 2.5× slower.
+- **Security:** a recorded encrypted message can no longer be replayed after a reload. The no-downgrade rule now also covers game moves, configuration proposals and read receipts.
+- **Reliability:** a game move, configuration proposal or room key whose acknowledgement was lost is acknowledged again instead of being dropped. At 30 % simulated loss, game messages confirmed went from 8/12 to at least 10/12. The private-room tests exposed this pre-existing V9.0 bug.
+- **Broadcast receipts:** 8 receivers returned 6.2 → 8.0 receipts at 0 % loss and 4.9 → 7.8 at 15 %, at the cost of about 10 s more.
+- **Range margin:** `q6-range` decodes 64 B at 1 dB in-band SNR (7/8) where Reliability gives 0/8 (waveform simulation).
+- **New capabilities:** clock estimation, anchor positioning, approved remote preferences, chess, private rooms.
+- **Bundle size:** chess.js is loaded on demand. The main bundle grew only 625 → 647 kB, from the new features.
 
 ## 3. What remains experimental
 
-- Distance measurement: real accuracy is unknown.
-- Relay / mesh: off by default.
-- Channel C (20–21 kHz).
-- Two-channel FDM transfer: a prototype benchmark only, not wired into the app.
-- Audible speaker-compatible capsules: tested in simulation only.
+Distance measurement, clock estimation, anchor positioning, the long-range profile, private rooms, device configuration, relay, channel C, two-channel FDM (benchmark only), audible capsules. All are labelled in the UI.
 
 ## 4. What could not be completed
 
-- Native apps (V10), long-range profile (V12), full duplex (V14), device configuration (V20; frame kind only), spatial discovery (V25), machine learning (V26), alternative environments (V28) and clock synchronisation (V29).
-- A retry round for missing broadcast receipts.
-- Screenshots of live two-device sessions: a successful reception, a chat, a game in progress.
+- **Native builds** (V10): projects were generated but no APK or iOS app was built or run.
+- **Full duplex** (V14): not implemented. The study shows it needs echo cancellation that only real hardware can validate.
+- **V26 machine learning** beyond V27; **V28 alternative media** (underwater, through solids); remaining **V30** ecosystem items.
+- Coherent (pilot-aided) detection for longer range.
+- Per-member authentication in private rooms; persistent room keys.
+- Screenshots of live two-device sessions.
 
 ## 5. Why
 
-- **No physical acoustic path or second device in this session.** This blocks physical validation, live screenshots, and anything that needs hardware measurements (full duplex, long range, ranging calibration).
-- **Native builds** need Xcode/macOS, the Android SDK and signing identities, none of which were available. I also did not want a half-working wrapper.
-- **Time:** the remaining time went to correctness (the V8.3 review, the downgrade fix, the ACK timing fix) and to honest benchmarks rather than speculative research items.
+- **No physical acoustic path or second device** in this session. That blocks physical validation, live screenshots, and real measurements for full duplex, range, ranging, clock and positioning.
+- **No JDK, Android SDK, Gradle, Xcode or macOS** on this machine, so native projects could be generated but not built.
+- **Scope discipline:** full duplex, coherent detection and per-member room signatures each need design work and physical data. Shipping guesses would break the "no fabricated results" rule. They are documented as next steps.
 
 ## 6. Which tests passed
 
-Everything in `npm test`: 551 tests in 32 files. That covers the V1–V8.2 suites plus the new files:
-- `v9appframe` (13): frames, crypto, FDM decode, babble, APP frames between file bursts.
-- `v18platform` (18): messaging, loss, Unicode, encryption, forgery, downgrade, relay, rooms, receipts, waveform channel.
-- `v22games` (8), `v24ranging` (10), `v19v23` (8; delta, capsules, lossy-codec chain), `v27profiles` (5), `v15sdk` (3).
-- `v83sender` (4 × 60 adversarial schedules), `v9baseline` (V8.2 timings), `v7ui` (4; shell).
+All of `npm test`: **593 tests in 39 files**, including the V1–V8.2 suites, the V8.2 timing regression guard (`v9baseline`) and the V9.0 files. New in V9.1:
+- `v91replay` (9): replay guard across reloads, forged frames, receipt rounds;
+- `v91range` (3): repetition modes, byte-exact long-range transfer, decoding below Reliability's limit;
+- `v91clock` (6): offset/drift recovery, echo rejection, two-device estimate;
+- `v91spatial` (5): trilateration, uncertainty, refusals;
+- `v91config` (6): whitelist, approval inbox, encrypted delivery, downgrade drops;
+- `v91chess` (4): rules, 2-byte moves, resync, size limit;
+- `v91rooms` (5): member-only reading, key rotation, forged grants, re-ACK.
 
-Benchmarks: `tests/benchmark-v9.bench.ts` and `tests/v16fdm.bench.ts` both passed and wrote docs/bench-v9/.
+Benchmarks (`vitest.bench.config.ts`) all completed and wrote their reports to docs/bench-v9/:
+- `benchmark-v9` (receipt rounds);
+- `v12range`;
+- `v14duplex`;
+- `v28env`.
 
 ## 7. Which tests failed
 
-None at the final checkpoint. During the sprint:
-- 3 `v7ui` assertions failed after the shell change. Two were fixed in code (the server snapshot for SSR); one was rewritten because the V4 panel moved to Lab → Engineering.
-- The capsule lossy-channel test initially passed for a bad reason (a too-gentle low-pass filter) and was tightened.
-- The V9 benchmark exposed the simulator and ACK-timing issues listed in §2.
+None at the final checkpoint. Failures fixed during V9.1:
+- **v6quiet registry assertion:** updated for the new profile 68.
+- **Range test:** an SNR formula was corrected.
+- **Clock test:** the expected delay now includes the self-path.
+- **Re-ACK fix:** the loss test was verified to fail with the fix disabled (8/12) before it was kept.
 
 ## 8. Physical tests to perform
 
-Follow PHYSICAL_TESTING.md. In priority order:
-1. **Direct transfer regression:** 50 B × 10 in each direction, plus multi-packet Speed and Reliability. Confirms that V9 kept V8.2.
-2. **Two-device messaging** at 0.5–4 m, plain and encrypted, quiet and with speech.
-3. **Coexistence** of listening in Chats with file reception.
-4. **Hardware band check** (test tones 17.5–21 kHz). Decides whether FDM and channel C are worth pursuing.
-5. **Distance at known distances, with calibration.**
-6. Games, capsules through real speakers and codecs, 3+ device broadcast and receipts.
+PHYSICAL_TESTING.md, in order:
+1. **§1 direct-transfer regression:** 50 B × 10 each way. Confirms that V9.x kept V8.2.
+2. **§2 two-device messaging.**
+3. **§3 coexistence** with file transfers.
+4. **§8 hardware band check.**
+5. **§5 distance with calibration:** this decides whether clock estimation and positioning are useful.
+6. **§10 V9.1:** long range vs Reliability by distance, replay guard, receipt rounds, private rooms, chess, configuration approval.
 
 ## 9. How to launch
 
 ```
 npm install
-npm run dev          # http://localhost:5173 on this computer
+npm run dev          # http://localhost:5173
 npm run dev:lan      # https://<LAN-IP>:5173 for phones (accept the certificate)
-npm run build && npm run preview   # production build (offline service worker)
+npm run build && npm run preview   # production build with offline service worker
 ```
-Load the app once on each device, then it works offline. Both devices need V9 for messaging; file transfers also work with V8.2 devices.
+Both devices need V9.1 for the V9.1 features. File transfers still work with V8.2 devices, and V9.0 features with V9.0.
 
 ## 10. How to access the new features
 
-- **Home:** send or receive a file, unchanged.
-- **Chats:** press Start listening, then New to pick a heard device or "Everyone nearby".
-- **Nearby:** Announce this device; then Message / Play / Measure distance / Forget per heard device; rooms; broadcast confirmations after a Home send; Trusted devices (pairing).
-- **Lab:** tabs for Games, Data capsules, File sync, Received files, Distance, Channels, Engineering (every earlier version and setting), Developer and Diagnostics.
-- **Settings:** privacy, discovery, relay, receipts, history, theme.
-- **CLI:** run `npm run build:sdk`, then `node tools/acoustic-cli.mjs --help`.
+- **Nearby → Rooms:** "Private room with paired devices (experimental)". The host also gets "Resend key" and "Remove …" buttons. Devices with a measured distance are listed by distance.
+- **Nearby → Broadcast confirmations:** retry rounds are automatic.
+- **Lab → Games:** Chess.
+- **Lab → Distance:** clock offset estimate; position from anchors.
+- **Lab → Developer:** propose settings to a paired device.
+- **Settings:** "Settings proposed by paired devices", with Apply and Reject.
+- **Lab → Engineering:** quiet profile "V9.1 Long range … (experimental)".
+- **Lab → Diagnostics:** replay count.
 
 ## 11. Native targets
 
-None are supported yet. The app is an installable PWA, with an offline service worker generated at build time. A future native wrapper (Capacitor for iOS/Android, Tauri for desktop) must keep microphone permission prompts and play-and-record audio-session handling. The V8 iOS audio-session manager (`src/audio/`) is the place to start.
+- **Android and iOS:** Capacitor 9 projects exist in `android/` and `ios/`, with microphone permissions; the Android manifest has no INTERNET permission. Build with `npm run native:android` or `npm run native:ios`. **Untested:** docs/NATIVE.md lists what to verify on a device.
+- **Desktop:** install the PWA from Chrome or Edge.
+- **Still the supported app:** the PWA.
 
 ## 12. How to resume development
 
-Read `DEVELOPMENT_PROGRESS.md` (milestones, feature matrix), then this file, then `KNOWN_LIMITATIONS.md`.
-- Protocol logic is in `src/platform/node.ts` (pure, tested with `tests/platformSim.ts`). The UI is in `src/components/{chats,nearby,lab,settings,shell}/`.
-- Run `npm test` (about 1 min) and `npm run build` before each checkpoint.
-- Benchmarks:
+Read DEVELOPMENT_PROGRESS.md (milestones, feature matrix), then this file, then KNOWN_LIMITATIONS.md.
+- **Protocol logic:** `src/platform/node.ts` (pure; tested with `tests/platformSim.ts`, where `clock.run(t)` takes an *absolute* virtual time).
+- **New modules:** `replay.ts`, `clockSync.ts`, `spatial.ts`, `config.ts`, `games/chess.ts`.
+- **Before each checkpoint:** run `npm test` (about 1–2 min) and `npm run build`.
+- **Benchmarks:**
 
   ```
-  npx vitest run --config vitest.bench.config.ts tests/benchmark-v9.bench.ts
-  npx vitest run --config vitest.bench.config.ts tests/v16fdm.bench.ts
+  npx vitest run --config vitest.bench.config.ts tests/<name>.bench.ts
   ```
+
+  where `<name>` is benchmark-v9, v16fdm, v12range, v14duplex or v28env.
 
 ## 13. Stable checkpoints
 
 | Commit | Content |
 |---|---|
 | `f4a8749` | V8.2 baseline (protected) |
-| `aa27a9e` | APP frame, routing, channels, ranging DSP |
-| `37902ba` | Platform node and simulator |
-| `ff84141` | Runtime, games, capsules, delta, speech band |
-| `ab773d9` | New interface, Lab, V27 (9.0.0) |
-| `6356df3` | SDK, CLI, V8.3 invariants, baseline guard |
-| `758ddae` | Benchmarks, spec, downgrade and ACK fixes |
-| final commit after `758ddae` | Handoff docs, screenshots (this state) |
+| `a1e868e` | V9.0.0, pushed and deployed |
+| `dde4386` | Replay guard, receipt rounds |
+| `02239f5` | Long range, clock estimation |
+| `236ac5a` | Spatial |
+| `e8e2145` | Device configuration, extended no-downgrade |
+| `838f16d` | Chess |
+| `f361528` | Private rooms, re-ACK fix |
+| `70e1913` | Native scaffolding, full-duplex study |
+| `70b229f` | Environment study, protocol spec V9.1 |
+| final commit after `70b229f` | Docs, 9.1.0 (this state) |
 
 ## 14. Was V8.2 performance preserved?
 
-**In simulation, yes, exactly.** `tests/v9baseline.test.ts` uses the V8.2 benchmark harness and seeds:
-- 50 B Speed: 1.73 s waveform, verified at 1.82 s, identical to docs/V8.2.md.
-- 100 B Speed: 2.40 s / 2.42 s.
+**In simulation, yes, exactly.** `tests/v9baseline.test.ts` still passes with the V8.2 harness and seeds: 50 B Speed takes 1.73 s of waveform and is verified at 1.82 s.
 
-The direct path changed in only two additive ways: early routing of type-7 frames, and learned evidence that is consulted only when a recipient has a recorded lossy history. With no history, the decisions are identical to V8.2. **Physically: unknown until test §8.1 is run.** Historical user reports were about 2 s for 50 B on V8.x.
+V9.1 did not change the direct path. The new burst modes are used only by the manual `q6-range` profile, and older receivers reject them through the CRC-checked header. Automatic profile selection is unchanged. **Physically:** unknown until PHYSICAL_TESTING §1 is run; historical user reports were about 2 s for 50 B.
 
 ## 15. What to prioritise next
 
-1. **Physical validation:** PHYSICAL_TESTING §1–4, starting with the direct-transfer regression and two-device messaging. Every V9 claim rests on simulation until then.
-2. Then, depending on the hardware band check, either integrate **two-channel FDM** into Home transfers (the largest measured throughput gain, ≈ 1.5× in simulation) or drop it.
-3. A **persistent replay guard** for encrypted messages, and a **retry round for broadcast receipts**.
+1. **Physical validation:** PHYSICAL_TESTING §1–5, then §10.
+2. **Native:** build the Android project on a machine with Android Studio. Check microphone capture in the WebView, then repeat §1 in the app.
+3. **Depending on the band check and range results:** integrate two-channel FDM into Home, or pursue pilot-aided coherent detection for range.
+4. **Private rooms:** per-member signatures, and persistent keys with explicit user consent.
+5. **Full duplex:** only after measuring self-interference and OS echo cancellation on real phones.

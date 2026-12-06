@@ -308,7 +308,7 @@ export function PlatformDiagnostics() {
           <tr><th>This device</th><td>{n.name} · short id {formatShortId(n.id)}</td></tr>
           <tr><th>Listening</th><td>{p.externalListening ? 'through Home → Receive' : p.ownListening ? `own microphone (${p.health?.state ?? 'starting'})` : 'off'}</td></tr>
           <tr><th>Frames in / out</th><td>{n.stats.framesIn} / {n.stats.framesOut} · estimated own air time {(n.stats.airtimeMs / 1000).toFixed(1)} s</td></tr>
-          <tr><th>Rejected</th><td>{n.stats.malformed} malformed · {n.stats.authFailures} failed authentication · {n.stats.duplicates} duplicates</td></tr>
+          <tr><th>Rejected</th><td>{n.stats.malformed} malformed · {n.stats.authFailures} failed authentication · {n.stats.duplicates} duplicates · {n.stats.replays} replays from an earlier session</td></tr>
           <tr><th>Relayed</th><td>{n.stats.relayed} (relaying is {p.settings.relay ? 'on' : 'off'})</td></tr>
           <tr><th>Transmit queue</th><td>{n.queueLength}</td></tr>
         </tbody>

@@ -232,8 +232,20 @@ Full tables: [bench-v9/v9.md](bench-v9/v9.md) (platform), [bench-v9/v16-fdm.md](
 | Delta sync | A 200 kB file with two small edits needs a 9.4 kB manifest plus a 0.7 kB delta, versus 200 kB for the whole file. Compute 10 ms, apply 2 ms. |
 | Learned profiles | A DQPSK r1/2 history with learned loss above 30 % makes Automatic start in Reliability. Evidence decays with a 2-day half-life. |
 
+## V9.1 additions (all simulation)
+
+| Area | Result | Report |
+|---|---|---|
+| Broadcast receipts, up to 3 rounds | 8 receivers: 8.0 of 8 at 0 % loss (19.5 s), 7.8 of 8 at 15 % (21.2 s); V9.0 one round: 6.2 / 4.9 | docs/bench-v9/v9.md |
+| Long-range profile `q6-range` | 64 B: 8/8 at 3 dB in-band SNR and 7/8 at 1 dB, where Reliability gives 6/8 and 0/8; 6.4 s vs 1.9 s | docs/bench-v9/v12-range.md |
+| Clock offset (protocol simulation, 2 m, 55 ppm) | offset error < 0.25 ms, drift within 15 ppm of truth, from 4 exchanges | tests/v91clock.test.ts |
+| Re-acknowledgement fix | 30 % frame loss: game messages confirmed 8/12 before, ≥ 10/12 after | tests/v91rooms.test.ts |
+| Full duplex (adjacent bands) | without cancellation fails at ≥ 10 dB self-interference; ideal subtraction tolerates 40 dB (linear speaker), 30 dB (mild distortion), 20 dB (strong) | docs/bench-v9/v14-duplex.md |
+| Environments | strong reverberation (RT60 1.5 s) defeats every profile on the first pass (`q6-range` 2/5); crowd and machinery need `q6-robust` for 1 KB | docs/bench-v9/v28-environments.md |
+
 ## Findings fixed during benchmarking
 
 - The simulator let virtual time pass while WebCrypto work was in flight, which made encrypted messages look 2.5× slower than plain ones. Fixed: the simulated clock now waits for in-flight crypto.
 - The acknowledgement timeout assumed a 900 ms ACK, while encrypted ACKs are longer. It is now computed from the real ACK air time.
+- V9.1: a game move, configuration proposal or room key repeated after a lost acknowledgement was dropped as a duplicate without a new acknowledgement. Found while writing the private-room tests; fixed and measured (above).
 - A single trial per broadcast configuration happened to show no loss. The benchmark now runs 10 trials per configuration and reports means.
