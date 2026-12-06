@@ -1,0 +1,67 @@
+# V9–V11 sprint progress and feature matrix
+
+Baseline: V8.2 at `f4a8749`. Current: 9.0.0. **To resume, read this file, then HANDOFF.md.**
+
+## Milestones
+
+| # | Milestone | Status | Checkpoint |
+|---|---|---|---|
+| M0 | Baseline, plan, tracking | done | DEVELOPMENT_PLAN.md |
+| M1 | V8.3 completion / timer review | done: randomised state-machine invariants, no defect found; ACK-timing fix for the new messaging layer | `6356df3`, `758ddae` |
+| M2 | APP frame, engine routing, renderer, waveform tests | done | `aa27a9e` |
+| M3 | PlatformNode: messaging, presence, rooms, secure messages, relay | done | `37902ba` |
+| M4 | Browser runtime, five-section shell, theme | done | `ff84141`, `ab773d9` |
+| M5 | Broadcast receipts | done (simulation) | `37902ba` |
+| M6 | Two-way ranging | done (simulation) | `aa27a9e`, `37902ba` |
+| M7 | Games | done (simulation) | `ff84141` |
+| M8 | Capsules, delta sync, speaker band | done (simulation) | `ff84141` |
+| M9 | Learned link profiles | done (unit tests) | `ab773d9` |
+| M10 | Channels inspector, FDM experiment | done (simulation); long-range profile **not done** | `ab773d9`, `758ddae` |
+| M11 | SDK and CLI | done | `6356df3` |
+| M12 | Docs, protocol spec, benchmarks, handoff | done | final checkpoint |
+
+## Feature completion matrix
+
+Status words: **Implemented**: works end to end in the app. **Partial**: a usable subset. **Experimental**: works, off by default or clearly labelled, limited evidence. **Prototype**: code and tests, not wired into the app. **Not started**.
+
+Physical testing: none of the V9 rows has been tested on physical devices.
+
+| Version | Feature | Implementation | Automated tests | Physical | In the app | Known limitations | Remaining work |
+|---|---|---|---|---|---|---|---|
+| V8.3 | Completion sync, statistics, Speed | Reviewed. No change needed in V8.2 sender. | 240 adversarial schedules; small-file regression guard | not re-tested | Home (unchanged) | needs paired physical logs | Physical runs per PHYSICAL_TESTING §1 |
+| V9 | Multi-device broadcast (file to all listeners) | Implemented (the quiet direct path is a broadcast) | V8.2 suite | historical only | Home | one-way, no per-receiver repair | — |
+| V9 | Presence / discovery | Implemented | protocol + waveform sim | none | Nearby | names self-declared; no beaconing by design | physical test |
+| V9 | Broadcast receipts | Implemented | protocol sim (10 trials) | none | Nearby → Broadcast confirmations | slot collisions (6.2/8 at 0 % loss); no retry round | retry round for missing answers |
+| V10 | PWA / offline | Implemented (from earlier versions) | build check | earlier | install from browser | iOS background audio | — |
+| V10 | Native apps (iOS/Android/desktop) | Not started | — | — | — | needs Xcode/macOS, Android SDK, signing | Capacitor/Tauri wrappers |
+| V11 | Professional UI (5 sections, themes, mobile) | Implemented | SSR shell test, headless screenshots | none | everywhere | no live-session screenshots | usability test |
+| V12 | Long-range profile | Not started | — | — | — | Reliability (DBPSK r1/2) is the most robust existing option | design + physical range tests |
+| V13 | Relay / mesh | Experimental (opt-in, TTL 2) | protocol sim incl. hidden terminal | none | Settings → Relay | no routing; collisions | physical multi-hop test |
+| V14 | Full duplex | Not started | — | — | — | needs self-interference measurements | — |
+| V15 | SDK | Implemented | unit tests | n/a | `src/sdk/` | not published (by instruction) | — |
+| V15 | CLI | Implemented | manual end-to-end round trips | n/a | `tools/acoustic-cli.mjs` | local files only | — |
+| V16 | Throughput: two-channel FDM | Prototype | waveform-sim benchmark (1.56× at 20 dB) | none | no | lost 1/3 under fading; hardware must pass 17.5–20 kHz | physical band check, then integration |
+| V16 | 24 kbit/s target | Not reached | — | — | — | needs a different PHY or bandwidth | research |
+| V17 | Logical channels (rooms) | Implemented | protocol sim | none | Nearby → Rooms, Chats | not private | — |
+| V17 | Physical channels (FDM) | Implemented for messaging/rooms | simultaneous A+B decode test | none | room channel picker, Lab → Channels | C needs 48 kHz + capable hardware | — |
+| V18 | Offline messaging | Implemented | protocol + waveform sim, loss, Unicode, encryption, forgery, downgrade | none | Chats | half duplex; LBT needs mic on | physical test |
+| V19 | Delta sync | Implemented (3 manual steps) | unit tests, benchmark | none | Lab → File sync | no automatic folder sync | automation |
+| V20 | Device configuration | Prototype (frame kind only) | codec bound | — | no | needs a trust design | design |
+| V21 | Speaker-system broadcast | Partial: audible capsule mode | lossy-chain waveform sim | none | Lab → Data capsules | audible; no live speaker-band messaging | PA / codec physical tests |
+| V22 | Games | Implemented (2 games) | rules + protocol sim | none | Lab → Games | turn-based, 2 players | — |
+| V23 | Data capsules | Implemented | unit + waveform sim | none | Lab → Data capsules, CLI | quiet needs lossless audio | — |
+| V24 | Distance measurement | Experimental | waveform-level sim (mm in ideal model) | none | Nearby → Measure distance, Lab → Distance | real accuracy unknown | calibration study |
+| V25 | Spatial discovery | Not started | — | — | — | — | — |
+| V26 | Machine learning | Not started | — | — | — | — | — |
+| V27 | Self-optimising hardware profiles | Partial: learns Automatic start per recipient | unit tests, benchmark table | none | automatic (Settings → reset) | one decision only | packet size / band choice |
+| V28 | Alternative environments | Not started | — | — | — | — | — |
+| V29 | Clock synchronisation | Not started (ranging cancels offsets, does not estimate them) | — | — | — | — | — |
+| V30 | Protocol specification | Implemented | spec checked against code | n/a | docs/PROTOCOL_SPEC.md | — | keep in sync |
+
+## Test status at the final checkpoint
+
+See HANDOFF.md §6–7 for the exact counts from the last full run.
+
+## Relevant source files
+
+`src/platform/` (appFrame, payloads, node, runtime, channels, air, ranging, capsule, delta, profiles, games/), `src/sdk/`, `src/components/{chats,nearby,lab,settings,shell}/`, `src/App.tsx`, `src/styles.css`; engine and worker routing in `src/transfer/engine.ts`, `src/workers/decoder.worker.ts`, `src/audio/receiverSession.ts`.

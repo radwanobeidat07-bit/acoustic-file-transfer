@@ -1,4 +1,25 @@
-# Acoustic File Transfer — V8.2
+# Acoustic File Transfer — V9
+
+> **V9** turns the quiet file transfer into a small communication platform. **Every byte between
+> devices still travels as sound**, with no Wi-Fi, Bluetooth or internet. The direct V8.2 file
+> transfer is unchanged and remains the first screen.
+> - **New interface:** Home (send / receive a file), Chats, Nearby, Lab and Settings, with a
+>   sidebar on desktop and bottom navigation on phones, plus light and dark themes.
+> - **Messages:** direct (acknowledged, retried, encrypted between paired devices), to
+>   everyone nearby, or in rooms on chosen sound channels. Truthful states: Sending · Sent ·
+>   Confirmed · Not confirmed.
+> - **Nearby:** announce on demand (never automatically), a list of devices actually heard,
+>   broadcast-file confirmations, and experimental distance measurement.
+> - **Lab:** two-player games, password-encrypted **data capsules** (WAV files, including an
+>   audible speaker-compatible mode), **file sync** that sends only changes, received files,
+>   a channel inspector, developer tools, diagnostics, and every earlier engineering panel.
+> - **Developers:** an SDK (`src/sdk/`) and an offline CLI (`tools/acoustic-cli.mjs`).
+>
+> **Simulation only; no V9 feature has been tested on physical devices.** The V8.2 small-file
+> timings are pinned by a regression test (50 B: 1.73 s waveform, verified at 1.82 s).
+> Start here: [HANDOFF.md](HANDOFF.md) · [protocol](docs/PROTOCOL_SPEC.md) · [SDK](docs/SDK.md) ·
+> [benchmarks](docs/bench-v9/v9.md) · [limitations](KNOWN_LIMITATIONS.md) · [physical tests](PHYSICAL_TESTING.md).
+
 
 > **V8.2** schedules scoped quiet feedback windows and limits a missing reply to a status poll.
 > Secure delivery confirmation follows authenticated file opening. The sender reports estimated
@@ -222,7 +243,10 @@ Requires Node.js 20+ (developed on Node 26).
 
 ```bash
 npm install
-npm test            # automated test suite (V1–V7, 331 tests)
+npm test            # automated test suite (V1–V9)
+npm run build:sdk   # V9: bundle the offline SDK for Node / the CLI (dist-sdk/)
+npm run cli -- encode file.pdf -o file.wav   # V9 CLI (see docs/SDK.md)
+npx vitest run --config vitest.bench.config.ts tests/benchmark-v9.bench.ts   # V9 benchmark -> docs/bench-v9/
 npm run e2e:built   # real-time V3 session between the two built worker bundles
 npm run e2e:v4      # real-time V4 discovery/connect/offer/transfer between built workers
 npm run bench:v4    # V4 simulated benchmark -> docs/benchmark-v4-results.md
@@ -300,6 +324,12 @@ transfers. Compression gains are reported separately and never counted as modem 
   mathematically, with reset to defaults.
 
 ## Documentation
+
+- [HANDOFF.md](HANDOFF.md), [DEVELOPMENT_PROGRESS.md](DEVELOPMENT_PROGRESS.md) (feature matrix), [CHANGELOG.md](CHANGELOG.md), [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md), [PHYSICAL_TESTING.md](PHYSICAL_TESTING.md): V9 status and handoff
+- [docs/PROTOCOL_SPEC.md](docs/PROTOCOL_SPEC.md): V9 APP frames, channels, messaging, receipts, games, ranging, relay, containers
+- [docs/SDK.md](docs/SDK.md): offline SDK, live client, CLI
+- [docs/bench-v9/v9.md](docs/bench-v9/v9.md), [docs/bench-v9/v16-fdm.md](docs/bench-v9/v16-fdm.md): V9 simulation benchmarks
+- [docs/V8.2.md](docs/V8.2.md): V8.2 coordination, timing definitions, Speed decisions, physical procedures
 
 - [docs/V8.1.md](docs/V8.1.md) — V8.1 diagnosis of the V8 physical report, absorbing completion, checkpoint, answer combining, Speed r⅔, results, physical procedures ([benchmark](docs/benchmark-v81-results.md))
 - [docs/V8.md](docs/V8.md) — V8 iPhone microphone diagnosis and fix, receiver/sender states, performance baseline and ablation, engineering report, physical procedures ([benchmark](docs/benchmark-v8-results.md))

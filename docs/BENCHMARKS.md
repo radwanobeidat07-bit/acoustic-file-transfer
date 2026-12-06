@@ -198,3 +198,42 @@ sizes 50 B – 1 MiB (streamed), file types, and the quiet connected workflow (d
 connection, confirmed delivery, session reuse, recovery). Summary: [V7.md](V7.md) §7.
 Historical V1–V5 rows are not re-run by this benchmark; their results remain in the earlier
 reports. Physical results: unavailable.
+
+---
+
+# V9 benchmark report
+
+Full tables: [bench-v9/v9.md](bench-v9/v9.md) (platform), [bench-v9/v16-fdm.md](bench-v9/v16-fdm.md) (two-channel experiment). Raw data in the matching `.json` files. Commands: `npx vitest run --config vitest.bench.config.ts tests/benchmark-v9.bench.ts` and `… tests/v16fdm.bench.ts`. Direct-path guard: `npx vitest run tests/v9baseline.test.ts`.
+
+## Kinds of evidence
+
+| Kind | In this report |
+|---|---|
+| Historical physical results (user reports, earlier versions) | ≈ 2 s for a 50 B file; no audible sound on the tested devices; reception during nearby speech; V8.2 success at ≈ 10–13 s for the user's test file. Not controlled, not re-measured. |
+| New physical measurements | **None.** No second device or acoustic path was available in this session. |
+| Waveform simulation | The real renderer and real decoder with modelled noise, fading, echoes and resampling: direct transfer, FDM, per-frame messaging, capsules through a lossy chain. |
+| Protocol simulation | The real node logic, encoding and cryptography on a timing model with distance, loss, carrier sensing and collisions: messaging, broadcast, receipts. |
+| Offline processing | Wall-clock timings on the development PC (Node, one thread). |
+| Targets | The roadmap's 24 kbit/s target is not reached and is not reachable with the V6 PHY in a 1.5 kHz band. |
+
+## Headline results (all simulation)
+
+| Area | Result |
+|---|---|
+| Direct transfer (V8.2 path, unchanged) | 50 B Speed: 1.73 s waveform, verified at 1.82 s. 100 B Speed: 2.40 s / 2.42 s. Identical to the V8.2 report. |
+| Short message, send → acknowledged | 1.95 s plain, 1.89 s encrypted (median of 20; waveform at 1–2 m: 1.84–1.89 s). |
+| 600 B message (4 fragments) | 7.0 s. |
+| Message under frame loss | Delivered 20/20 at 10 % loss, 18/20 at 20 %, 15/20 at 40 %. The rest were "unconfirmed"; none were silently lost. |
+| Broadcast to 8 receivers | 15 % loss: 6.9 of 8 received on average. Receipts: 6.2 of 8 at 0 % loss and 4.9 of 8 at 15 % (slot collisions), in a 9.4 s round. |
+| Encryption overhead | +28 B per frame. +0 to +190 ms air time, depending on whether the larger frame switches from DBPSK to DQPSK. Seal + open ≈ 0.11 ms on the PC. |
+| Two channels at once (A+B, equal total power) | 4 KiB in 17.2 s vs 26.9 s for Main Speed (≈ 1.56× goodput) at 20 dB. Under 3 dB fading, A+B delivered 2/3 against 3/3 for Main. |
+| Processing | Decoding all four quiet bands runs 50× faster than real time on the PC. |
+| Ranging | Valid in 144 of 144 simulated exchanges from 0.3 to 5 m. Constant 3 mm error from idealised geometry. Physical accuracy unknown. |
+| Delta sync | A 200 kB file with two small edits needs a 9.4 kB manifest plus a 0.7 kB delta, versus 200 kB for the whole file. Compute 10 ms, apply 2 ms. |
+| Learned profiles | A DQPSK r1/2 history with learned loss above 30 % makes Automatic start in Reliability. Evidence decays with a 2-day half-life. |
+
+## Findings fixed during benchmarking
+
+- The simulator let virtual time pass while WebCrypto work was in flight, which made encrypted messages look 2.5× slower than plain ones. Fixed: the simulated clock now waits for in-flight crypto.
+- The acknowledgement timeout assumed a 900 ms ACK, while encrypted ACKs are longer. It is now computed from the real ACK air time.
+- A single trial per broadcast configuration happened to show no loss. The benchmark now runs 10 trials per configuration and reports means.

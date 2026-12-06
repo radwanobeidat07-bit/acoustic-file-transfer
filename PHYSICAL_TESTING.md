@@ -1,0 +1,74 @@
+# Physical testing guide (V9.0)
+
+Nothing in V9 has been tested on physical devices yet. This guide lists the tests that would turn simulation results into evidence, in priority order. The earlier V8.2 procedure (docs/V8.2.md, "Physical validation") still applies to file transfers.
+
+## Setup (every session)
+
+1. Build and serve: `npm run build`, then `npm run preview` (localhost), or `npm run dev:lan` (HTTPS on the local network, needed for phones). Load the app once on each device; after that the network can be turned off. All communication between devices is acoustic.
+2. On each device, check the version badge reads **V9**.
+3. Record: device models, OS and browser versions, distance (tape measure), device volume, room (size, furnishings), background noise (silent / speech / music / machinery), and whether the devices face each other.
+4. Phones: turn off Bluetooth audio and headphones. Keep both apps in the foreground.
+5. For every failure, copy the reports: the receiver report and microphone report (Home → Receive), the sender report (Home → Send, after a transfer), and the platform event log (Lab → Diagnostics). Where possible, record the transmission with another recorder and decode it later with Home → Receive → Import WAV. Keep failed trials; don't discard them.
+
+## 1. Regression: direct file transfer (highest priority)
+
+Goal: confirm that V9 kept V8.2 behaviour on real hardware.
+
+- Send the 50-byte test file (Home → Send → "Use the 50-byte test file") 10 times laptop → phone and 10 times phone → laptop, with the defaults (Quiet on, Automatic).
+- Record the success card times (reception time on the receiver, confirmed delivery on the sender) and an external stopwatch time from pressing Send to the success card.
+- Expected from history (user reports for V8.x, not controlled): about 2 s for 50 B. Simulation for V9: 1.73 s waveform, verified at 1.82 s.
+- Repeat with one multi-packet file (5–10 KiB) in Speed and in Reliability, 5 times each.
+
+## 2. Messaging between two devices
+
+- Both devices: Chats → Start listening. Device A: Nearby → Announce. Device B should list A under "Devices heard", and the reverse once B announces.
+- A → B direct message: record send → "Confirmed" time. Simulation: about 1.9 s for a short message.
+- Repeat 20 times at 0.5 m, 1 m, 2 m and 4 m. Count Confirmed / Not confirmed and check the text on B.
+- Pair the devices (Nearby → Trusted devices). Repeat 10 times and confirm the lock icon and "Encrypted" label on both sides.
+- Long message (1000+ characters, including non-Latin text and emoji): it must arrive exactly.
+- With speech or music nearby: 10 messages.
+
+## 3. Coexistence with file transfer
+
+- While B listens in Chats, send a file from A (Home). B should still receive the file (Lab → Received files), and messaging should work afterwards.
+- Known limitation to observe, not to fix during testing: a message sent from A *while* A plays a file transfer will collide with it.
+
+## 4. Broadcast and receipts (3+ devices)
+
+- One sender, two or more receivers listening (Chats or Home → Receive). Send a file from Home on the sender; then Nearby → Broadcast confirmations → "Ask receivers to confirm".
+- Record which receivers report Verified / Incomplete / no answer, compared with what each receiver actually shows.
+- Broadcast message ("Everyone nearby" in Chats): count receivers that got it, over 10 messages.
+
+## 5. Distance measurement (experimental)
+
+- Two devices, both listening, line of sight. Measure with a tape measure at 0.5, 1, 2 and 3 m. At each distance run Nearby → Measure distance 5 times. Record every result, including failures.
+- Calibrate: at 1.00 m, set the offset (Lab → Distance) so the median reads 1.00 m, then re-measure the other distances without changing it.
+- Report median error and spread per distance. The simulation's millimetre accuracy is **not** expected on hardware; the purpose is to measure the real error.
+
+## 6. Games
+
+- Tic-tac-toe and Connect Four between two devices: play 3 full games each. Record every move that showed "not confirmed" or needed Resend, and confirm both boards always matched.
+
+## 7. Data capsules and speaker broadcasting
+
+- Quiet capsule: create one from a 1 KiB file (Lab → Data capsules), play the WAV from a laptop's speakers 1 m from a phone listening in Home → Receive. Then play it from a second device's media player.
+- Speaker-compatible capsule (audible): play through a Bluetooth speaker, a TV, and if available a PA system. Then upload the WAV to a messaging app, download it on another device and play it, to test lossy codecs.
+- Encrypted capsule: confirm that a wrong password is refused and the right one opens the file.
+
+## 8. Channels and hardware profiles
+
+- Hardware band check: on the receiver press Start listening, then Reset test results; on the sender press Play test tones (Home → Send, quiet tools). Record which tones each device pair passes between 17.5 and 21 kHz. This determines whether FDM (V16) and channel C are worth integrating.
+- V27: send 10 multi-packet transfers between one paired pair, then check that Automatic starts in Reliability after lossy runs and not after clean ones. Lab → Diagnostics shows activity; the learned values are in localStorage `aft9-link-profiles`.
+
+## 9. Robustness and permissions
+
+- Deny microphone permission: the app must say so and not claim to listen.
+- Interrupt with a phone call or by switching apps during listening: the state must change to interrupted or stopped, not stay "Listening".
+- Airplane mode after loading: everything above must still work.
+
+## Reporting template
+
+| Date | Test | Devices (A → B) | Distance | Room / noise | Trials | Success | Median time | Notes / diagnostics file |
+|---|---|---|---|---|---:|---:|---:|---|
+
+Report raw counts. With fewer than about 30 trials per condition, don't compute p95 or percentage reliability; report "k of n".
