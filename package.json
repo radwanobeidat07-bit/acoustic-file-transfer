@@ -9,6 +9,8 @@
     "dev:lan": "vite --host --mode lan",
     "build": "npm run typecheck && vite build",
     "build:legacy": "node tools/build-legacy.mjs",
+    "build:sdk": "vite build --config vite.sdk.config.ts",
+    "cli": "node tools/acoustic-cli.mjs",
     "preview": "vite preview --host",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
