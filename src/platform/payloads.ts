@@ -174,7 +174,7 @@ export const decodeGame = (b: Uint8Array): GameMsg | null => guard(() => {
 
 // ---------------------------------------------------------------- RANGE
 
-export const RangeOp = { Request: 1, Report: 2, Failed: 3 } as const;
+export const RangeOp = { Request: 1, Report: 2, Failed: 3, ClockRequest: 4, ClockReport: 5 } as const;
 export interface RangeMsg {
   op: number;
   session: number;
@@ -184,7 +184,18 @@ export interface RangeMsg {
   quality: number;
 }
 export const encodeRange = (m: RangeMsg) => new W().u8(m.op).u32(m.session).f64(m.interval).u16(Math.min(0xffff, Math.round(m.quality))).done();
-export const decodeRange = (b: Uint8Array): RangeMsg | null => guard(() => { const r = new R(b); const m = { op: r.u8(), session: r.u32(), interval: r.f64(), quality: r.u16() }; return r.end && m.op >= 1 && m.op <= 3 && Number.isFinite(m.interval) ? m : null; });
+export const decodeRange = (b: Uint8Array): RangeMsg | null => guard(() => { const r = new R(b); const m = { op: r.u8(), session: r.u32(), interval: r.f64(), quality: r.u16() }; return r.end && m.op >= 1 && m.op <= 4 && Number.isFinite(m.interval) ? m : null; });
+
+/**
+ * V29 (V9.1) clock report: a ranging report plus the responder's capture-clock time (s) at which
+ * it heard the initiator's chirp. Sent only in answer to ClockRequest (op 4), so V9.0 devices,
+ * which never send op 4, never receive it.
+ */
+export interface ClockReport extends RangeMsg {
+  heardAt: number;
+}
+export const encodeClockReport = (m: Omit<ClockReport, 'op'>) => new W().u8(RangeOp.ClockReport).u32(m.session).f64(m.interval).u16(Math.min(0xffff, Math.round(m.quality))).f64(m.heardAt).done();
+export const decodeClockReport = (b: Uint8Array): ClockReport | null => guard(() => { const r = new R(b); const m = { op: r.u8(), session: r.u32(), interval: r.f64(), quality: r.u16(), heardAt: r.f64() }; return r.end && m.op === RangeOp.ClockReport && Number.isFinite(m.interval) && Number.isFinite(m.heardAt) && m.heardAt >= 0 ? m : null; });
 
 // ---------------------------------------------------------------- ROOM
 

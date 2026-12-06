@@ -142,6 +142,8 @@ export interface RangingCapture {
   down: ChirpDetection;
   /** Capture length (samples). */
   length: number;
+  /** V29: capture-clock time (s since the microphone started) of the capture's first sample, when known. */
+  startSec?: number;
 }
 
 /** Seconds between the two chirps as heard by one device (responder − initiator). */
@@ -203,13 +205,15 @@ export class RangingRecorder {
   private ring: Float32Array;
   private pos = 0;
   private filled = 0;
-  private pending: { id: number; remaining: number; total: number; cb: (x: Float32Array, id: number) => void } | null = null;
+  /** Samples pushed since creation: the capture clock (V29). */
+  private pushed = 0;
+  private pending: { id: number; remaining: number; total: number; cb: (x: Float32Array, id: number, startSample: number) => void } | null = null;
 
   constructor(readonly sampleRate: number, readonly seconds = 4) {
     this.ring = new Float32Array(Math.round(sampleRate * seconds));
   }
 
-  arm(id: number, futureSec: number, pastSec: number, cb: (x: Float32Array, id: number) => void): void {
+  arm(id: number, futureSec: number, pastSec: number, cb: (x: Float32Array, id: number, startSample: number) => void): void {
     const total = Math.min(this.ring.length, Math.round((futureSec + pastSec) * this.sampleRate));
     this.pending = { id, remaining: Math.round(futureSec * this.sampleRate), total, cb };
   }
@@ -221,14 +225,21 @@ export class RangingRecorder {
       this.pos = (this.pos + 1) % ring.length;
     }
     this.filled = Math.min(ring.length, this.filled + x.length);
+    this.pushed += x.length;
     const p = this.pending;
     if (p) {
       p.remaining -= x.length;
       if (p.remaining <= 0) {
         this.pending = null;
-        p.cb(this.recent(p.total), p.id);
+        const start = this.startOfRecent(p.total);
+        p.cb(this.recent(p.total), p.id, start);
       }
     }
+  }
+
+  /** Capture-clock sample index of the first sample `recent(n)` returns. */
+  startOfRecent(n: number): number {
+    return this.pushed - Math.min(n, this.filled);
   }
 
   recent(n: number): Float32Array {

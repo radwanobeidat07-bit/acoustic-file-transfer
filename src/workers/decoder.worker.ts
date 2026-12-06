@@ -320,7 +320,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
     case 'ranging-arm': {
       if (!ranging) { post({ type: 'error', message: 'ranging is not enabled on this receiver' }); break; }
       const role = msg.role;
-      ranging.arm(msg.id, msg.futureSec, msg.pastSec, (x, id) => post({ type: 'ranging', result: analyseCapture(x, engineRate, id, role) }));
+      ranging.arm(msg.id, msg.futureSec, msg.pastSec, (x, id, start) => post({ type: 'ranging', result: { ...analyseCapture(x, engineRate, id, role), startSec: start / engineRate } }));
       break;
     }
     case 'control-keys':

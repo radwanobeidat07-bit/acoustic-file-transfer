@@ -58,6 +58,24 @@ Physical testing: none of the V9 rows has been tested on physical devices.
 | V29 | Clock synchronisation | Not started (ranging cancels offsets, does not estimate them) | — | — | — | — | — |
 | V30 | Protocol specification | Implemented | spec checked against code | n/a | docs/PROTOCOL_SPEC.md | — | keep in sync |
 
+## V9.1 continuation sprint (started 2026-12-06, after 9.0.0 was pushed and deployed)
+
+Resume rule: work items in this order; tick them here with the checkpoint commit.
+
+| # | Item | Status | Checkpoint |
+|---|---|---|---|
+| N1 | Persistent replay guard for encrypted APP frames (security gap from V9.0) | done (protocol sim, 7 tests) | `dde4386` |
+| N2 | Broadcast receipt retry rounds | done (protocol sim; 8 rx: 6.2 → 8.0 receipts) | `dde4386` |
+| N3 | V12 long-range profile (waveform sim at low SNR) | done, experimental: ≈ 3 dB more margin than Robust at 2–3× time; manual profile in Lab → Engineering | next commit |
+| N4 | V29 clock offset/drift estimation with uncertainty (simulation) | done, experimental: microphone sample clocks; Lab → Distance | next commit |
+| N5 | V25 multilateration from ≥ 3 measured distances, distance-sorted list | pending | |
+| N6 | V20 device configuration: schema, authenticated, explicit approval | pending | |
+| N7 | V22 third game (quiz or similar) | pending | |
+| N8 | Experimental secure rooms (group key delivered over pairwise encryption) | pending | |
+| N9 | V14 full-duplex and V28 environment research benchmarks (simulation only) | pending | |
+| N10 | V10 Capacitor/Tauri project scaffolding (builds blocked: no JDK/Android SDK/Rust here) | pending | |
+| N11 | Docs, regression suite, build, handoff update | pending | |
+
 ## Test status at the final checkpoint
 
 See HANDOFF.md §6–7 for the exact counts from the last full run.

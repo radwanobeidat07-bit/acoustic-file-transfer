@@ -3,6 +3,7 @@ import { APP_KIND_NAMES, decodeApp, formatShortId } from '../../platform/appFram
 import { channelInfo, PHYSICAL_CHANNELS, usableChannels } from '../../platform/channels';
 import { applyDelta, buildDelta, buildManifest, decodeManifest, DELTA_MIME, encodeManifest, isDelta, isManifest, MANIFEST_MIME } from '../../platform/delta';
 import { formatDistance } from '../../platform/ranging';
+import { formatClock } from '../../platform/clockSync';
 import { agoLabel, usePlatform } from '../../platform/usePlatform';
 import { decodeQ6Frame } from '../../modem/quiet6/frames';
 import { formatBytes } from '../../utils/bytes';
@@ -165,7 +166,46 @@ export function DistancePanel() {
         <table className="kv"><tbody>{measured.map((d) => <tr key={d.id}><th>{d.name}</th><td>{formatDistance(d.distance!.m, d.distance!.uncertaintyM)} · {d.distance!.samples} exchange(s)</td></tr>)}</tbody></table>
       )}
       {node?.ranging && <p className="small">Last run: {node.ranging.detail}</p>}
+      <ClockPanel />
     </div>
+  );
+}
+
+/** V29 (experimental): offset and drift between this device's and a peer's microphone sample clocks. */
+function ClockPanel() {
+  const p = usePlatform();
+  const node = p.node;
+  const peers = node ? [...node.peers.values()] : [];
+  const [peer, setPeer] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const target = peer ?? peers[0]?.id ?? null;
+  const run = node?.clock;
+  return (
+    <section className="card">
+      <h3>Clock offset (experimental)</h3>
+      <p className="small muted">
+        Uses the same two-way chirp exchange as distance measurement. Each device timestamps both chirps on its own microphone sample clock,
+        which gives the offset between the two sample clocks and, with several exchanges, how fast one drifts against the other (ppm).
+        This is the microphone clock only, not the device’s wall clock or playback timing. Both devices need V9.1 and must be listening.
+      </p>
+      <div className="row">
+        <select value={target ?? ''} onChange={(e) => setPeer(Number(e.target.value))} disabled={!peers.length} aria-label="Device">
+          {peers.length ? peers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>) : <option value="">No device heard yet</option>}
+        </select>
+        <button type="button" disabled={busy || target === null || !p.listening} title={p.listening ? '4 exchanges, about 30 s' : 'Start listening first'} onClick={() => {
+          if (!node || target === null) return;
+          setBusy(true); setErr(null);
+          node.estimateClockOffset(target, 4).catch((e: Error) => setErr(e.message)).finally(() => setBusy(false));
+        }}>{busy ? 'Measuring…' : 'Estimate clock offset'}</button>
+      </div>
+      {err && <p className="small error" role="alert">{err}</p>}
+      {run && (
+        <p className="small" role="status">
+          {run.state === 'measuring' ? run.detail : `${formatClock(run.result)} (${run.detail}).`}
+        </p>
+      )}
+    </section>
   );
 }
 

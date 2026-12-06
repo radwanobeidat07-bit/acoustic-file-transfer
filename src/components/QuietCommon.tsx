@@ -189,7 +189,8 @@ function Quiet6Settings({ settings, onSettings }: { settings: AppSettings; onSet
         <p className="small">
           {(e.lo / 1000).toFixed(2)}–{(e.hi / 1000).toFixed(2)} kHz · {p.band.hiK - p.band.loK + 1} carriers of 46.9 Hz · metadata {p.metaMode.label} · data {p.mode.label} ({rawBitrate(p.band, p.mode)} bit/s raw,{' '}
           {Math.round(infoBitrate(p.band, p.mode))} bit/s coded) · {bad48.length ? <strong>not usable at 48 kHz</strong> : bad44.length ? 'needs 48 kHz' : 'usable at 44.1 and 48 kHz'}
-          {p.experimental ? ' · experimental: many speakers and microphones do not reproduce 20–21 kHz' : ''}
+          {p.key === 'q6-ultra' ? ' · experimental: many speakers and microphones do not reproduce 20–21 kHz' : ''}
+          {p.key === 'q6-range' ? ' · experimental long range: the receiving device needs V9.1 or later (older versions ignore these bursts). In simulation it decodes with about 3 dB less signal than Robust, at 2–3× the transmission time. Not measured on real devices.' : ''}
         </p>
       )}
       <button type="button" onClick={() => set({ ...DEFAULT_V6 })}>Reset V6 settings</button>

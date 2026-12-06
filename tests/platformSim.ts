@@ -94,6 +94,13 @@ export interface SimNodeSpec {
   name: string;
   pos: [number, number];
   opts?: Partial<PlatformOptions>;
+  /**
+   * V24/V29 chirp model (protocol level): this device's microphone sample clock started at
+   * global `startSec` and runs `ppm` fast. Enables io.armRanging / io.chirp. Detections are
+   * ideal arrivals plus `jitterMs` Gaussian error; echoes and noise are not modelled here
+   * (tests/rangingSim.ts covers those at waveform level).
+   */
+  capture?: { startSec: number; ppm: number; jitterMs?: number; selfPathM?: number };
 }
 
 export class AcousticMedium {
@@ -101,7 +108,7 @@ export class AcousticMedium {
   readonly nodes = new Map<number, PlatformNode>();
   private pos = new Map<number, [number, number]>();
   private onAir: Tx[] = [];
-  private rand: () => number;
+  private readonly rand: () => number;
   readonly delivered: Array<{ from: number; to: number; id: number; kind: number; lost: boolean; reason?: string }> = [];
   /** Max distance (m) at which a frame is heard. */
   range = 6;
@@ -110,6 +117,8 @@ export class AcousticMedium {
   /** Blocked pairs (e.g. a wall). */
   blocked = new Set<string>();
   phy: 'protocol' | 'waveform' = 'protocol';
+  /** Chirps emitted (global ms) for the chirp model. */
+  readonly chirps: Array<{ from: number; kind: 'up' | 'down'; at: number }> = [];
   noiseRms = 0.004;
 
   constructor(seed = 1) {
@@ -124,9 +133,35 @@ export class AcousticMedium {
       setTimer: (ms, cb) => this.clock.setTimer(ms, cb),
       clearTimer: (id) => this.clock.clearTimer(id),
       random: () => this.rand(),
-      transmit: (frame, o) => this.transmit(spec.id, frame, o.channel, o.robust),
+      transmit: (frame, o) => this.transmit(spec.id, frame, o.channel, o.robust, o.tail),
       channelBusy: () => this.busyFor(spec.id),
     };
+    if (spec.capture) {
+      const cap = spec.capture;
+      const local = (gMs: number) => (gMs / 1000 - cap.startSec) * (1 + cap.ppm * 1e-6);
+      io.chirp = (kind) => {
+        this.chirps.push({ from: spec.id, kind, at: this.clock.t });
+        return new Promise((r) => this.clock.setTimer(40, r));
+      };
+      io.armRanging = (id, _role, futureSec, pastSec) => new Promise((resolve) => {
+        const from = this.clock.t - pastSec * 1000;
+        this.clock.setTimer(futureSec * 1000, () => {
+          const to = this.clock.t;
+          const sr = 48000;
+          const startSec = local(from);
+          const detect = (kind: 'up' | 'down') => {
+            const arrivals = this.chirps.filter((c) => c.kind === kind && (c.from === spec.id || this.hears(c.from, spec.id)))
+              .map((c) => c.at + ((c.from === spec.id ? cap.selfPathM ?? 0.05 : this.distance(c.from, spec.id)) / 343) * 1000)
+              .filter((t) => t >= from && t <= to);
+            if (!arrivals.length) return { sample: 0, quality: 0, valid: false };
+            const g = Math.sqrt(-2 * Math.log(this.rand() + 1e-12)) * Math.cos(2 * Math.PI * this.rand());
+            const tLocal = local(Math.min(...arrivals) + (cap.jitterMs ?? 0.01) * g);
+            return { sample: (tLocal - startSec) * sr, quality: 20, valid: true };
+          };
+          resolve({ id, sampleRate: sr, up: detect('up'), down: detect('down'), length: Math.round((to - from) / 1000 * sr), startSec });
+        });
+      });
+    }
     const node = new PlatformNode({ id: spec.id, name: spec.name, io, ...spec.opts });
     this.nodes.set(spec.id, node);
     return node;
@@ -146,12 +181,13 @@ export class AcousticMedium {
     return this.onAir.some((x) => x.from !== id && x.start + (this.distance(x.from, id) / 343) * 1000 <= t && t < x.end && this.hears(x.from, id));
   }
 
-  private transmit(from: number, frame: AppFrame, channel: number, robust?: boolean): Promise<void> {
+  private transmit(from: number, frame: AppFrame, channel: number, robust?: boolean, tail?: 'up' | 'down'): Promise<void> {
     const dur = appAirtimeMs(frame, { channel, robust });
     const tx: Tx = { from, frame, channel, start: this.clock.t, end: this.clock.t + dur };
     this.onAir.push(tx);
     return new Promise((resolve) => {
       this.clock.setTimer(dur, () => {
+        if (tail) this.chirps.push({ from, kind: tail, at: this.clock.t });
         this.onAir = this.onAir.filter((x) => x !== tx);
         this.finished.push(tx);
         if (this.finished.length > 64) this.finished.shift();

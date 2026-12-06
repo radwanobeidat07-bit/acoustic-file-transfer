@@ -21,10 +21,11 @@ import { appAirtimeMs } from './air';
 import {
   Cap, decodeAck, decodeConfig, decodeGame, decodeHello, decodeRange, decodeRead, decodeReceipt, decodeRoom, decodeText, encodeAck, encodeGame, encodeHello,
   encodeRange, encodeRead, encodeReceipt, encodeRoom, encodeText, fragmentText, HelloOp, RangeOp, ReceiptStatus, RoomOp,
-  type GameMsg, type Receipt,
+  decodeClockReport, encodeClockReport, type ClockReport, type GameMsg, type Receipt,
 } from './payloads';
 import { captureInterval, combineEstimates, estimateDistance, type RangingCapture } from './ranging';
 import type { AppReplayGuard } from './replay';
+import { estimateClock, formatClock, type ClockEstimate, type ClockExchange } from './clockSync';
 
 export type MsgState = 'queued' | 'transmitting' | 'sent' | 'delivered' | 'unconfirmed' | 'failed' | 'received';
 
@@ -217,6 +218,15 @@ export interface RangingRun {
   detail: string;
 }
 
+export interface ClockRun {
+  peer: number;
+  state: 'measuring' | 'done' | 'failed';
+  exchanges: ClockExchange[];
+  result: ClockEstimate | null;
+  attempts: number;
+  detail: string;
+}
+
 export class PlatformNode {
   readonly id: number;
   name: string;
@@ -226,6 +236,7 @@ export class PlatformNode {
   readonly log: Array<{ t: number; what: string }> = [];
   receipts: ReceiptSummary | null = null;
   ranging: RangingRun | null = null;
+  clock: ClockRun | null = null;
   stats = { framesIn: 0, framesOut: 0, authFailures: 0, malformed: 0, duplicates: 0, replays: 0, relayed: 0, airtimeMs: 0 };
 
   private readonly io: PlatformIO;
@@ -242,7 +253,7 @@ export class PlatformNode {
   private relayLast = new Map<string, number>();
   private helloReplied = new Map<number, number>();
   private receiptReq: { tid: number; tag: Uint8Array; until: number; summary: ReceiptSummary } | null = null;
-  private rangingWait = new Map<number, (m: { interval: number; quality: number } | null) => void>();
+  private rangingWait = new Map<number, (m: { interval: number; quality: number; heardAt?: number } | null) => void>();
   private nextId: number;
   private disposed = false;
 
@@ -860,19 +871,62 @@ export class PlatformNode {
     return run;
   }
 
+  /**
+   * V29 (experimental): estimate the offset and drift between this device's and a peer's
+   * microphone sample clocks from `repeats` two-way chirp exchanges (see clockSync.ts).
+   */
+  async estimateClockOffset(peer: number, repeats = 4): Promise<ClockRun> {
+    if (!this.io.armRanging) throw new Error('clock estimation needs ranging, which is not available on this device');
+    const run: ClockRun = { peer, state: 'measuring', exchanges: [], result: null, attempts: 0, detail: 'Starting' };
+    this.clock = run;
+    this.changed();
+    for (let k = 0; k < repeats; k++) {
+      run.attempts++;
+      run.detail = `Exchange ${k + 1} of ${repeats}`;
+      this.changed();
+      const session = this.newId();
+      try {
+        const capture = this.io.armRanging(session, 'initiator', 4.5, 0.2);
+        const reply = new Promise<{ interval: number; quality: number; heardAt?: number } | null>((resolve) => {
+          this.rangingWait.set(session, resolve);
+          this.io.setTimer(9000, () => { if (this.rangingWait.delete(session)) resolve(null); });
+        });
+        const req = await this.build({ kind: AppKind.Range, dst: peer, chan: 0, id: this.newId() }, encodeRange({ op: RangeOp.ClockRequest, session, interval: 0, quality: 0 }));
+        await this.enqueue(req, PRIO.range, 0, { robust: true, tail: 'up' });
+        const [mine, theirs] = await Promise.all([capture, reply]);
+        if (!theirs || theirs.heardAt === undefined) { this.ev(`clock exchange ${k + 1}: no clock report from the other device`); continue; }
+        if (!mine.up.valid || !mine.down.valid || mine.startSec === undefined) { this.ev(`clock exchange ${k + 1}: chirps or capture clock not available on this device`); continue; }
+        const t1 = mine.startSec + mine.up.sample / mine.sampleRate;
+        const t4 = mine.startSec + mine.down.sample / mine.sampleRate;
+        run.exchanges.push({ t1, t4, t2: theirs.heardAt, t3: theirs.heardAt + theirs.interval });
+      } catch (e) {
+        this.ev(`clock exchange ${k + 1} failed: ${(e as Error).message}`);
+      }
+    }
+    run.result = estimateClock(run.exchanges);
+    run.state = run.result ? 'done' : 'failed';
+    run.detail = run.result ? `${run.result.accepted} valid of ${run.attempts}${run.result.rejected ? `, ${run.result.rejected} rejected as inconsistent` : ''}` : 'No valid exchange';
+    this.ev(`clock estimate with ${this.peerName(peer)}: ${formatClock(run.result)}`);
+    this.changed();
+    return run;
+  }
+
   private onRange(f: AppFrame, plain: Uint8Array): void {
-    const m = decodeRange(plain);
+    const m = decodeRange(plain) ?? decodeClockReport(plain);
     if (!m) return void this.stats.malformed++;
     if (f.dst !== this.id) return;
-    if (m.op === RangeOp.Report || m.op === RangeOp.Failed) {
+    if (m.op === RangeOp.Report || m.op === RangeOp.Failed || m.op === RangeOp.ClockReport) {
       const w = this.rangingWait.get(m.session);
       if (!w) return;
       this.rangingWait.delete(m.session);
-      w(m.op === RangeOp.Report ? { interval: m.interval, quality: m.quality } : null);
+      w(m.op === RangeOp.Failed ? null : { interval: m.interval, quality: m.quality, heardAt: (m as ClockReport).heardAt });
       return;
     }
-    // Request: record (the initiator's chirp follows the request burst), answer with our chirp, report.
+    if (m.op === RangeOp.Report || m.op === RangeOp.Failed) return;
+    // Request / ClockRequest: record (the initiator's chirp follows the request burst), answer
+    // with our chirp, report (ClockRequest: plus the capture-clock time we heard the chirp).
     if (!this.io.armRanging || !this.io.chirp) return;
+    const clockMode = m.op === RangeOp.ClockRequest;
     const capture = this.io.armRanging(m.session, 'responder', 1.4, 1.8);
     this.io.setTimer(450, () => {
       void (async () => {
@@ -880,9 +934,12 @@ export class PlatformNode {
           await this.io.chirp!('down');
           const c = await capture;
           const iB = captureInterval(c);
-          const payload = iB === null
+          const quality = Math.min(c.up.quality, c.down.quality) * 10;
+          const payload = iB === null || (clockMode && c.startSec === undefined)
             ? encodeRange({ op: RangeOp.Failed, session: m.session, interval: 0, quality: 0 })
-            : encodeRange({ op: RangeOp.Report, session: m.session, interval: iB, quality: Math.min(c.up.quality, c.down.quality) * 10 });
+            : clockMode
+              ? encodeClockReport({ session: m.session, interval: iB, quality, heardAt: c.startSec! + c.up.sample / c.sampleRate })
+              : encodeRange({ op: RangeOp.Report, session: m.session, interval: iB, quality });
           const r = await this.build({ kind: AppKind.Range, dst: f.src, chan: 0, id: this.newId() }, payload);
           await this.enqueue(r, PRIO.range, 0, { robust: true });
         } catch (e) {

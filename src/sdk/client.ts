@@ -13,9 +13,9 @@
  * method is called; nothing is recorded unless startListening() is called.
  */
 import { platform, type PlatformRuntime } from '../platform/runtime';
-import type { ChatMessage, Peer, RangingRun, ReceiptSummary } from '../platform/node';
+import type { ChatMessage, ClockRun, Peer, RangingRun, ReceiptSummary } from '../platform/node';
 
-export type { ChatMessage, Peer, RangingRun, ReceiptSummary };
+export type { ChatMessage, ClockRun, Peer, RangingRun, ReceiptSummary };
 
 export interface ClientEvents {
   message: (m: ChatMessage) => void;
@@ -106,6 +106,11 @@ export class AcousticClient {
   /** Experimental two-way acoustic ranging with a device that has answered before. */
   async measureDistance(peer: number, repeats = 3): Promise<RangingRun> {
     return (await this.node()).measureDistance(peer, repeats);
+  }
+
+  /** V29 (experimental): offset and drift between this device's and a peer's microphone sample clocks. */
+  async estimateClockOffset(peer: number, repeats = 4): Promise<ClockRun> {
+    return (await this.node()).estimateClockOffset(peer, repeats);
   }
 
   close(): void {

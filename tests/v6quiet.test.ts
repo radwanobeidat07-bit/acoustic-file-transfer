@@ -8,8 +8,9 @@ import { Q6Demodulator, type Q6BurstInfo } from '../src/modem/quiet6/demodulator
 import { COMMON_MIME, decodeQ6Frame, encodeQ6Frame, toV1Frames, type Q6FileInfo } from '../src/modem/quiet6/frames';
 import { Q6Modulator } from '../src/modem/quiet6/modulator';
 import {
-  bandEdges, crc8, decodeBurstHeader, encodeBurstHeader, getQ6Profile, infoBitrate, preambleValues, Q6_BANDS, Q6_MODES, Q6_PROFILES, rawBitrate, validateBand,
+  bandEdges, bodySymbols, crc8, decodeBurstHeader, encodeBurstHeader, getQ6Profile, infoBitrate, preambleValues, Q6_BANDS, Q6_MODES, Q6_PROFILES, rawBitrate, validateBand,
 } from '../src/modem/quiet6/params';
+import { codedLength } from '../src/dsp/convolutional';
 import { Q6Plan, renderQ6ToSamples } from '../src/modem/quiet6/plan';
 import { analyzeWaveform } from '../src/modem/quiet/spectrum';
 import { createTransmitter } from '../src/modem/transmitter';
@@ -105,7 +106,13 @@ describe('V6 modem', () => {
     expect(validateBand(near, 44100)).toEqual([]);
     expect(validateBand(Q6_BANDS.find((b) => b.key === 'ultra')!, 44100)).toEqual([]);
     expect(validateBand(near, 32000).length).toBe(1);
-    expect(Q6_PROFILES.map((p) => p.id)).toEqual([60, 61, 62, 63, 64, 65, 66, 67]); // 67: V8.1 Speed (DQPSK r2/3)
+    expect(Q6_PROFILES.map((p) => p.id)).toEqual([60, 61, 62, 63, 64, 65, 66, 67, 68]); // 67: V8.1 Speed (DQPSK r2/3); 68: V9.1 long range
+    // V9.1 repetition modes: same raw rate, half / quarter the information rate, longer bursts.
+    expect(rawBitrate(near, Q6_MODES[4])).toBe(rawBitrate(near, Q6_MODES[0]));
+    expect(infoBitrate(near, Q6_MODES[4])).toBe(300);
+    expect(infoBitrate(near, Q6_MODES[5])).toBe(150);
+    expect(bodySymbols(near, Q6_MODES[4], 100)).toBe(Math.ceil((codedLength(800, 1) * 2) / 32));
+    expect(bodySymbols(near, Q6_MODES[5], 100)).toBe(Math.ceil((codedLength(800, 1) * 4) / 32));
   });
 
   it('burst header round trip and CRC-8 rejection', () => {

@@ -67,6 +67,14 @@ export interface Q6Mode {
   label: string;
   bits: 1 | 2;
   rate: Exclude<CodeRate, 0>;
+  /**
+   * V9.1 long range: every coded bit is sent `rep` times. The cyclic fill and the interleaver
+   * already place repeats on different carriers and symbols, and the demodulator already sums
+   * their soft values (the same path that combines the header repetition), so a repeat mode
+   * changes only the burst length. V8.2/V9.0 receivers reject the unknown mode id in the burst
+   * header (CRC-checked) and never misdecode it.
+   */
+  rep?: 1 | 2 | 4;
 }
 
 /** Body modulation/coding, signalled in each burst header (receivers need no configuration). */
@@ -75,6 +83,8 @@ export const Q6_MODES: Q6Mode[] = [
   { id: 1, label: 'DQPSK, rate 1/2', bits: 2, rate: 1 },
   { id: 2, label: 'DQPSK, rate 2/3', bits: 2, rate: 2 },
   { id: 3, label: 'DQPSK, rate 3/4', bits: 2, rate: 3 },
+  { id: 4, label: 'DBPSK, rate 1/2, 2× repetition (long range)', bits: 1, rate: 1, rep: 2 },
+  { id: 5, label: 'DBPSK, rate 1/2, 4× repetition (long range)', bits: 1, rate: 1, rep: 4 },
 ];
 
 export interface Q6Profile {
@@ -105,6 +115,8 @@ export const Q6_PROFILES: Q6Profile[] = [
   { id: 66, key: 'q6-ultra', name: 'V6 Ultrasonic · 20–21 kHz (experimental; metadata DBPSK, data DQPSK)', band: band('ultra'), metaMode: mode(0), mode: mode(1), packetSize: 200, experimental: true },
   // V8.1 Speed: V6 Fast with rate-2/3 data coding (physical V7.2 and V8 reports: r3/4 lost packets on the user's laptop → phone link).
   { id: 67, key: 'q6-speed', name: 'V8.1 Speed · 18.5–20 kHz · DQPSK r2/3', band: band('near'), metaMode: mode(1), mode: mode(2), packetSize: 240 },
+  // V9.1 long range (V12): repetition on top of Robust; receivers need V9.1. Benchmarked in docs/bench-v9/v12-range.md.
+  { id: 68, key: 'q6-range', name: 'V9.1 Long range · 18.5–20 kHz · DBPSK r1/2 ×2 (experimental; receivers need V9.1)', band: band('near'), metaMode: mode(5), mode: mode(4), packetSize: 120, experimental: true },
 ];
 export const DEFAULT_Q6_PROFILE = Q6_PROFILES[0];
 
@@ -127,7 +139,7 @@ export function headerSymbols(b: Q6Band): number {
 }
 
 export function bodySymbols(b: Q6Band, m: Q6Mode, bodyBytes: number): number {
-  return Math.ceil(codedLength(bodyBytes * 8, m.rate) / (carrierCount(b) * m.bits));
+  return Math.ceil((codedLength(bodyBytes * 8, m.rate) * (m.rep ?? 1)) / (carrierCount(b) * m.bits));
 }
 
 /** Baseband samples of a burst (without the trailing edge ramp). */
@@ -144,7 +156,7 @@ export function rawBitrate(b: Q6Band, m: Q6Mode): number {
 }
 
 export function infoBitrate(b: Q6Band, m: Q6Mode): number {
-  return rawBitrate(b, m) * [1, 1 / 2, 2 / 3, 3 / 4, 5 / 6][m.rate];
+  return (rawBitrate(b, m) * [1, 1 / 2, 2 / 3, 3 / 4, 5 / 6][m.rate]) / (m.rep ?? 1);
 }
 
 /** Problems with using a band at a sample rate (empty = usable). Never substitutes another band. */
