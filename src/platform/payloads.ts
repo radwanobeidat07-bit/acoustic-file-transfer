@@ -162,7 +162,9 @@ export interface GameMsg {
   /** Hash of the game state after this message (lets peers detect divergence). */
   hash: number;
 }
-export const encodeGame = (g: GameMsg) => new W().u8(g.game).u8(g.op).u32(g.gameId).u16(g.turn).u32(g.hash).u8(g.data.length).bytes(g.data).done();
+export const MAX_GAME_DATA = 255;
+export const encodeGame = (g: GameMsg) => { if (g.data.length > MAX_GAME_DATA) throw new Error('game data too long'); return encodeGameUnchecked(g); };
+const encodeGameUnchecked = (g: GameMsg) => new W().u8(g.game).u8(g.op).u32(g.gameId).u16(g.turn).u32(g.hash).u8(g.data.length).bytes(g.data).done();
 export const decodeGame = (b: Uint8Array): GameMsg | null => guard(() => {
   const r = new R(b);
   const g = { game: r.u8(), op: r.u8(), gameId: r.u32(), turn: r.u16(), hash: r.u32(), data: new Uint8Array() };

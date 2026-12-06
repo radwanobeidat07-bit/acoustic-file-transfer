@@ -181,6 +181,8 @@ export class PlatformRuntime {
       },
     });
     this.games = new GameManager(this.node, () => this.emit());
+    // Chess rules (chess.js) load in the background, outside the main bundle and the send path.
+    void import('./games/chess').catch(() => undefined);
     if (this.settings.history === 'persistent') {
       try {
         const h = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]');

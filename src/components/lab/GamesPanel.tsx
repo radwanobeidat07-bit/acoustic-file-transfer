@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { GameSession } from '../../platform/games/manager';
-import { C4_COLS, C4_ROWS, c4Board, GameType, rulesFor, tttBoard, type GameTypeValue } from '../../platform/games/rules';
+import { C4_COLS, C4_ROWS, c4Board, encodeChessMove, GameType, rulesFor, squareName, tttBoard, type GameTypeValue } from '../../platform/games/rules';
+import { chessPosition } from '../../platform/games/chess';
 import { usePlatform } from '../../platform/usePlatform';
 import { ListenControl } from '../shell/ListenControl';
 import { IconLock } from '../shell/icons';
@@ -32,6 +33,7 @@ function Board({ g, onPlay }: { g: GameSession; onPlay: (m: number) => void }) {
       </div>
     );
   }
+  if (g.type === GameType.Chess) return <ChessBoard g={g} mine={mine} onPlay={onPlay} />;
   const b = c4Board(g.moves);
   const r = rulesFor(g.type)!;
   return (
@@ -46,6 +48,61 @@ function Board({ g, onPlay }: { g: GameSession; onPlay: (m: number) => void }) {
           {b[row].map((p, c) => <span key={c} className={`disc ${p === null ? '' : `p${p}`} ${line.has(row * C4_COLS + c) ? 'win' : ''}`} aria-label={p === null ? 'empty' : p === 0 ? 'X' : 'O'} />)}
         </div>
       ))}
+    </div>
+  );
+}
+
+// Text presentation selector: keeps the chess symbols from being drawn as emoji.
+const GLYPH: Record<string, string> = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+const PIECE_NAME: Record<string, string> = { k: 'king', q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn' };
+
+/** V9.1 chess board: your pieces at the bottom; select a piece, then one of its highlighted squares. */
+function ChessBoard({ g, mine, onPlay }: { g: GameSession; mine: boolean; onPlay: (m: number) => void }) {
+  const [sel, setSel] = useState<string | null>(null);
+  const [promo, setPromo] = useState<'q' | 'r' | 'b' | 'n'>('q');
+  const pos = chessPosition(g.moves);
+  if (!pos) return <p className="small error">This game's move list is not valid.</p>;
+  const myColor = g.me === 0 ? 'w' : 'b';
+  const targets = sel ? pos.moves({ square: sel as never, verbose: true }) : [];
+  const targetSet = new Set(targets.map((m) => m.to as string));
+  const hist = pos.history({ verbose: true });
+  const last = hist[hist.length - 1];
+  const ranks = myColor === 'w' ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
+  const files = myColor === 'w' ? [0, 1, 2, 3, 4, 5, 6, 7] : [7, 6, 5, 4, 3, 2, 1, 0];
+  const click = (sq: string) => {
+    if (!mine) return;
+    const piece = pos.get(sq as never);
+    if (sel && targetSet.has(sq)) {
+      const m = targets.find((x) => x.to === sq)!;
+      onPlay(encodeChessMove(sel, sq, m.promotion ? promo : undefined));
+      setSel(null);
+      return;
+    }
+    setSel(piece && piece.color === myColor ? sq : null);
+  };
+  return (
+    <div className="chess-wrap">
+      <div className="chess" role="grid" aria-label={`Chess board, you play ${myColor === 'w' ? 'white' : 'black'}`}>
+        {ranks.map((r) => files.map((f) => {
+          const sq = squareName(r * 8 + f);
+          const piece = pos.get(sq as never);
+          const dark = (r + f) % 2 === 0;
+          const cls = ['sq', dark ? 'dark' : 'light', sel === sq ? 'sel' : '', targetSet.has(sq) ? 'target' : '', last && (last.from === sq || last.to === sq) ? 'last' : ''].join(' ');
+          return (
+            <button key={sq} type="button" role="gridcell" className={cls} disabled={!mine && !piece} onClick={() => click(sq)}
+              aria-label={`${sq}${piece ? `: ${piece.color === 'w' ? 'white' : 'black'} ${PIECE_NAME[piece.type]}` : ''}${targetSet.has(sq) ? ', legal move' : ''}`}>
+              {piece && <span className={`piece ${piece.color}`}>{GLYPH[piece.type]}{'︎'}</span>}
+            </button>
+          );
+        }))}
+      </div>
+      <div className="small chess-side">
+        <p>{pos.inCheck() && g.status === 'active' ? 'Check. ' : ''}You play {myColor === 'w' ? 'white' : 'black'}.</p>
+        <label>Promote to <select value={promo} onChange={(e) => setPromo(e.target.value as typeof promo)}>
+          <option value="q">Queen</option><option value="r">Rook</option><option value="b">Bishop</option><option value="n">Knight</option>
+        </select></label>
+        {hist.length > 0 && <p className="muted">Moves: {hist.map((h, i) => `${i % 2 === 0 ? `${i / 2 + 1}. ` : ''}${h.san}`).join(' ')}</p>}
+      </div>
     </div>
   );
 }
@@ -82,6 +139,7 @@ export function GamesPanel({ invitePeer }: { invitePeer?: number }) {
           <select value={type} onChange={(e) => setType(Number(e.target.value) as GameTypeValue)}>
             <option value={GameType.TicTacToe}>Tic-tac-toe</option>
             <option value={GameType.ConnectFour}>Connect Four</option>
+            <option value={GameType.Chess}>Chess (both devices need V9.1)</option>
           </select>
         </label>
         <button type="button" className="primary" disabled={peer === ''} onClick={() => { p.ensurePlayer(); const s = gm.invite(peer as number, type); setOpen(s.id); }}>Invite</button>

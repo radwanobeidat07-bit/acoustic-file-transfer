@@ -10,7 +10,7 @@
  */
 import type { MsgState, PlatformNode } from '../node';
 import { GameOp, type GameMsg } from '../payloads';
-import { rulesFor, stateHash, validMoves, type GameTypeValue, type Outcome } from './rules';
+import { decodeMoves, encodeMoves, rulesFor, stateHash, validMoves, type GameTypeValue, type Outcome } from './rules';
 
 export type GameStatus = 'inviting' | 'invited' | 'active' | 'finished' | 'declined' | 'resigned' | 'cancelled';
 
@@ -41,7 +41,7 @@ export class GameManager {
   }
 
   private send(g: GameSession, op: number, turn: number, data: number[]): Promise<MsgState> {
-    const m: GameMsg = { game: g.type, op, gameId: g.id, turn, data: new Uint8Array(data), hash: stateHash(g.type, g.moves) };
+    const m: GameMsg = { game: g.type, op, gameId: g.id, turn, data: encodeMoves(g.type, data), hash: stateHash(g.type, g.moves) };
     g.lastSend = 'transmitting';
     this.changed();
     return this.node.sendGame(g.peer, m).then((s) => {
@@ -151,7 +151,9 @@ export class GameManager {
         if (g.status === 'inviting') g.status = 'active'; // the acceptance was lost; a move implies it
         if (g.status !== 'active' && g.status !== 'finished') return;
         if (m.turn < g.moves.length) return; // retransmission of a move already applied
-        const move = m.data[0];
+        const decoded = decodeMoves(g.type, m.data);
+        if (!decoded || decoded.length !== 1) return;
+        const move = decoded[0];
         const theirTurn = g.moves.length % 2 !== g.me;
         if (m.turn !== g.moves.length || !theirTurn || g.status !== 'active' || !rules.legal(g.moves, move)) {
           g.note = 'The other device reported a different game state; asking it for its moves.';
@@ -172,10 +174,17 @@ export class GameManager {
         return;
       }
       case GameOp.SyncRequest:
+        // A State frame carries at most 255 bytes of moves (127 chess plies); never truncate silently.
+        if (encodeMoves(g.type, g.moves).length > 255) {
+          g.note = 'The other device asked for the whole game, which is too long to resend over sound. Start a new game if the boards differ.';
+          this.changed();
+          return;
+        }
         void this.send(g, GameOp.State, g.moves.length, g.moves);
         return;
       case GameOp.State: {
-        const moves = [...m.data];
+        const moves = decodeMoves(g.type, m.data);
+        if (!moves) return;
         // Adopt only a legal history that extends ours and matches its hash.
         const prefixOk = g.moves.every((x, i) => moves[i] === x);
         if (moves.length >= g.moves.length && prefixOk && validMoves(g.type, moves) && stateHash(g.type, moves) === m.hash) {
