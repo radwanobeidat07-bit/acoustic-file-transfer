@@ -1,0 +1,215 @@
+{
+  "generated": "2026-12-06T13:29:56.336Z",
+  "rows": [
+    {
+      "speaker": "linear",
+      "cancellation": false,
+      "sirDb": 0,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "linear",
+      "cancellation": false,
+      "sirDb": 10,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "linear",
+      "cancellation": false,
+      "sirDb": 20,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "linear",
+      "cancellation": false,
+      "sirDb": 30,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "linear",
+      "cancellation": false,
+      "sirDb": 40,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "linear",
+      "cancellation": true,
+      "sirDb": 0,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "linear",
+      "cancellation": true,
+      "sirDb": 10,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "linear",
+      "cancellation": true,
+      "sirDb": 20,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "linear",
+      "cancellation": true,
+      "sirDb": 30,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "linear",
+      "cancellation": true,
+      "sirDb": 40,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "mild",
+      "cancellation": false,
+      "sirDb": 0,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "mild",
+      "cancellation": false,
+      "sirDb": 10,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "mild",
+      "cancellation": false,
+      "sirDb": 20,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "mild",
+      "cancellation": false,
+      "sirDb": 30,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "mild",
+      "cancellation": false,
+      "sirDb": 40,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "mild",
+      "cancellation": true,
+      "sirDb": 0,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "mild",
+      "cancellation": true,
+      "sirDb": 10,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "mild",
+      "cancellation": true,
+      "sirDb": 20,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "mild",
+      "cancellation": true,
+      "sirDb": 30,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "mild",
+      "cancellation": true,
+      "sirDb": 40,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "strong",
+      "cancellation": false,
+      "sirDb": 0,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "strong",
+      "cancellation": false,
+      "sirDb": 10,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "strong",
+      "cancellation": false,
+      "sirDb": 20,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "strong",
+      "cancellation": false,
+      "sirDb": 30,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "strong",
+      "cancellation": false,
+      "sirDb": 40,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "strong",
+      "cancellation": true,
+      "sirDb": 0,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "strong",
+      "cancellation": true,
+      "sirDb": 10,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "strong",
+      "cancellation": true,
+      "sirDb": 20,
+      "ok": 4,
+      "of": 4
+    },
+    {
+      "speaker": "strong",
+      "cancellation": true,
+      "sirDb": 30,
+      "ok": 0,
+      "of": 4
+    },
+    {
+      "speaker": "strong",
+      "cancellation": true,
+      "sirDb": 40,
+      "ok": 0,
+      "of": 4
+    }
+  ]
+}

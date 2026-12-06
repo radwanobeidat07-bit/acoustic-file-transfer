@@ -1,0 +1,11 @@
+{
+  "appId": "local.acoustictransfer.app",
+  "appName": "Acoustic Transfer",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": false
+  },
+  "ios": {
+    "contentInset": "automatic"
+  }
+}

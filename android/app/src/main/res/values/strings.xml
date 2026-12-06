@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Acoustic Transfer</string>
+    <string name="title_activity_main">Acoustic Transfer</string>
+    <string name="package_name">local.acoustictransfer.app</string>
+    <string name="custom_url_scheme">local.acoustictransfer.app</string>
+</resources>

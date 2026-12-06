@@ -30,9 +30,15 @@
     "bench:v72": "vitest run --config vitest.bench.config.ts tests/benchmark-v72.bench.ts",
     "bench:v8": "vitest run --config vitest.bench.config.ts tests/benchmark-v8.bench.ts",
     "bench:v82": "vitest run --config vitest.bench.config.ts tests/benchmark-v82.bench.ts",
-    "bench:v81": "vitest run --config vitest.bench.config.ts tests/benchmark-v81.bench.ts"
+    "bench:v81": "vitest run --config vitest.bench.config.ts tests/benchmark-v81.bench.ts",
+    "native:sync": "npm run build && npx cap sync",
+    "native:android": "npm run native:sync && npx cap open android",
+    "native:ios": "npm run native:sync && npx cap open ios"
   },
   "dependencies": {
+    "@capacitor/android": "^9.1.0",
+    "@capacitor/core": "^9.1.0",
+    "@capacitor/ios": "^9.1.0",
     "@hpke/core": "^1.10.1",
     "@noble/curves": "^2.4.0",
     "@noble/hashes": "^2.4.0",
@@ -41,6 +47,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@capacitor/cli": "^9.1.0",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
