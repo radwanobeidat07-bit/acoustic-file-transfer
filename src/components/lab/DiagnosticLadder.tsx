@@ -79,7 +79,7 @@ function stages(): Stage[] {
       n: 8, name: 'Application frames accepted / rejected',
       value: node ? `${node.stats.framesIn} / ${node.stats.malformed} malformed · ${node.stats.authFailures} failed authentication · ${node.stats.duplicates} duplicates · ${node.stats.replays} replays` : 'unavailable',
       ok: node ? node.stats.framesIn > 0 : null,
-      hint: 'Valid frames but nothing accepted: the frames were file data (normal for Home transfers), or were rejected for the reasons shown.',
+      hint: 'Valid frames but nothing accepted: the frames were file data (normal for file transfers), or were rejected for the reasons shown.',
     },
     {
       n: 9, name: 'Announcements received / devices heard / connected',

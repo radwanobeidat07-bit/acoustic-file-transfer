@@ -92,6 +92,17 @@ Unrelated features frozen. Phases from the V9.2 brief:
 | 8 | Messaging, channels, games, ranging | existing suites pass; nothing new. **Physical: pending** |
 | 9 | Tests, typecheck, build | 614/614, tsc clean, build OK |
 
+## V9.3 stabilisation release (2026-12-06)
+
+| Phase | Item | Status |
+|---|---|---|
+| 1 | Audit, checkpoint `pre-v9.3-checkpoint`, version 9.3.0, VERSION_STATUS.md (V1–V30) | done |
+| 2 | Shared infrastructure: response windows, retry back-off, per-peer transmit levels, link states, connection test | done (protocol + waveform simulation). **Physical: pending** |
+| 3 | Messaging: lost-message cause found and fixed (simulation), Send again; channels in Messages; games reachable from connected devices | done (simulation) |
+| 4 | Distance: real calibration, prerequisites, early stop, cancel; first node-level ranging tests | done (chirp-model simulation). **Physical: pending** |
+| 5 | Interface: three sections, Settings gear, Developer Mode, simplified Transfer and Nearby | done (headless screenshots at 375 px and 1280 px, no horizontal overflow) |
+| 6 | Validation: full suite, typecheck, build, browser receive checks, V8.2 benchmark | see HANDOFF.md |
+
 ## Test status at the final checkpoint
 
 See HANDOFF.md §6–7 for the exact counts from the last full run.

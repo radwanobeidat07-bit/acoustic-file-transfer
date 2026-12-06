@@ -125,13 +125,13 @@ describe('V9.2 discovery and two-way verification (protocol simulation, half dup
     void b;
   });
 
-  it('a device not heard for 10 minutes becomes "Unavailable"', async () => {
+  it('a device not heard for 10 minutes becomes "Expired"', async () => {
     const { m, a, b } = pair(207);
     const p = a.announce();
     await m.clock.run(15_000);
     await p;
     await m.clock.run(m.clock.t + 11 * 60_000);
-    expect(a.linkState(B).state).toBe('unavailable');
+    expect(a.linkState(B).state).toBe('expired');
     void b;
   });
 });

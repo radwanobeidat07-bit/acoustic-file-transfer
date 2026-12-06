@@ -27,17 +27,22 @@ describe('V7 interface (server-rendered App, default settings)', () => {
   it('Send: Quiet transmission on by default, direct V6 sender with the preference slider', async () => {
     const html = await render('');
     expect(html).toContain('Quiet transmission</strong> On');
-    expect(html).toContain('Send quietly');
     expect(html).toContain('Transmission preference');
     for (const l of ['Speed', 'Automatic', 'Reliability']) expect(html).toContain(`>${l}</button>`);
-    expect(html).toContain('V6 Automatic');
-    expect(html).toContain('Automatic: V6 default configuration');
     expect(html).not.toMatch(/Nearby devices<\/h2>/);
+    // V9.3: the consumer view hides modem profiles; Developer Mode shows them (same sender, same profile).
+    expect(html).not.toContain('V6 Automatic');
+    localStorage.setItem('aft93-developer', '1');
+    const dev = await render('');
+    localStorage.removeItem('aft93-developer');
+    expect(dev).toContain('Send quietly');
+    expect(dev).toContain('V6 Automatic');
+    expect(dev).toContain('Automatic: V6 default configuration');
   });
 
   it('Receive: the automatic receiver, no modem to choose', async () => {
     const html = await render('#receive');
-    expect(html).toContain('Receive (automatic: quiet and audible)');
+    expect(html).toContain('Quiet and audible files are both recognised');
     expect(html).toContain('Start listening');
     // The receiver choice moved with the other engineering settings to Lab → Engineering (V9).
     const { EngineeringPanel } = await import('../src/components/lab/EngineeringPanel');
@@ -55,10 +60,15 @@ describe('V7 interface (server-rendered App, default settings)', () => {
     expect(html).toContain('Find devices');
   });
 
-  it('V9 shell: five sections; Home keeps the direct sender as the first screen', async () => {
+  it('V9.3 shell: Transfer, Messages, Nearby (+ Settings gear); Lab only in Developer Mode; Transfer first', async () => {
     const html = await render('');
-    for (const l of ['Home', 'Chats', 'Nearby', 'Lab', 'Settings']) expect(html).toContain(`<span>${l}</span>`);
-    expect(html.indexOf('Send quietly')).toBeGreaterThan(-1);
+    for (const l of ['Transfer', 'Messages', 'Nearby', 'Settings']) expect(html).toContain(`<span>${l}</span>`);
+    expect(html).not.toContain('<span>Lab</span>');
+    expect(html).toContain('aria-label="Settings"');
+    expect(html.indexOf('Transmission preference')).toBeGreaterThan(-1);
+    localStorage.setItem('aft93-developer', '1');
+    expect(await render('')).toContain('<span>Lab</span>');
+    localStorage.removeItem('aft93-developer');
     // Nearby needs the browser runtime (identity keys); on the server it renders a placeholder, not fake devices.
     const nearby = await render('#nearby');
     expect(nearby).toContain('aria-current="page"><svg');

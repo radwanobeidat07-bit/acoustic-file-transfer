@@ -69,7 +69,7 @@ describe('V18 messaging (protocol simulation)', () => {
     expect((await p).state).toBe('unconfirmed');
     const sent = m.delivered.length; // nobody in range: nothing delivered at all
     expect(sent).toBe(0);
-    expect(a.stats.framesOut).toBe(3); // first attempt + 2 retries, then stop
+    expect(a.stats.framesOut).toBe(4); // first attempt + 3 retries (V9.3), then stop
   });
 
   it('duplicate frames produce one message and a repeated acknowledgement', async () => {

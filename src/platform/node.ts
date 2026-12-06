@@ -71,10 +71,36 @@ export interface Peer {
   hearsUsAt?: number | null;
   /** V9.2: the last explicit connection check. */
   check?: { state: 'checking' | 'answered' | 'no-answer'; at: number } | null;
+  /**
+   * V9.3: transmit level for frames addressed to this peer (index into TX_LEVELS). Raised one
+   * step on evidence that the peer does not hear this device (bounded); the level at which the
+   * peer last proved it hears us is kept in txProven. Direction-specific: the peer keeps its own.
+   */
+  txLevel?: number;
+  txProven?: number | null;
+  /** V9.3: last escalation time (rate limit). */
+  txRaisedAt?: number;
 }
 
+/**
+ * V9.3 transmit levels for directed frames, from fastest to most robust. All are quiet bands that
+ * every V9 receiver listens to; none is audible. Level 2 moves to Channel A (17.5–19 kHz), which
+ * small speakers and laptop microphones usually pass better than 18.5–20 kHz.
+ */
+export const TX_LEVELS = [
+  { channel: 0, robust: false, label: 'Main band, automatic mode' },
+  { channel: 0, robust: true, label: 'Main band, robust mode' },
+  { channel: 1, robust: true, label: '17.5–19 kHz band, robust mode' },
+] as const;
+/** V9.3: an escalation at most this often per peer. */
+export const TX_RAISE_MIN_MS = 3000;
+/** V9.3: guard added to every response window. */
+export const RESPONSE_GUARD_MS = 400;
+/** V9.3: longest response window (a relayed exchange is not held for longer). */
+export const MAX_RESPONSE_WINDOW_MS = 4500;
+
 /** V9.2 link states shown in Nearby. "Connected" requires proof in BOTH directions. */
-export type LinkStateKind = 'discovered' | 'checking' | 'connected' | 'one-way' | 'unavailable';
+export type LinkStateKind = 'discovered' | 'checking' | 'connected' | 'one-way' | 'expired' | 'unavailable';
 export interface LinkState {
   state: LinkStateKind;
   label: string;
@@ -85,7 +111,8 @@ export const TX_WATCHDOG_MARGIN_MS = 4000;
 /** A proof older than this no longer counts (devices move, rooms change). */
 export const LINK_FRESH_MS = 10 * 60_000;
 /** Announce: wait this long for replies (reply delay 0.3–1.8 s, a robust HELLO, listen-before-talk). */
-export const ANNOUNCE_WINDOW_MS = 3500;
+/** V9.3: long enough for a random reply, its confirmation and one repeated (more robust) reply. */
+export const ANNOUNCE_WINDOW_MS = 6000;
 /** Announce: at most this many transmissions per user action (the second one only if nobody answered). */
 export const ANNOUNCE_ATTEMPTS = 2;
 /** Check: a directed request is answered after this turnaround (no random spread: only one device answers). */
@@ -172,7 +199,10 @@ export interface PlatformOptions {
 /** Timing constants (ms). */
 export const TURNAROUND_MS = 300;
 export const ACK_JITTER_MS = 200;
-export const MAX_RETRIES = 2;
+/** V9.3: 3 (V9.0–V9.2: 2). Each retry is also one transmit level more robust. */
+export const MAX_RETRIES = 3;
+/** V9.3: random extra wait before retry k (0..k × this), so devices that collided do not retry in lockstep. */
+export const RETRY_JITTER_MS = 1500;
 export const REASSEMBLY_TIMEOUT_MS = 30_000;
 export const PARTIAL_ACK_DELAY_MS = 1600;
 export const LBT_MAX_DEFERRALS = 8;
@@ -200,12 +230,17 @@ interface TxItem {
   channel: number;
   robust?: boolean;
   tail?: 'up' | 'down';
+  /** V9.3: after this frame, keep the channel free this long for the expected answer. */
+  awaitMs?: number;
+  awaitKey?: string;
   deferrals: number;
   resolve: () => void;
   reject: (e: Error) => void;
 }
 
 interface Outgoing {
+  /** V9.3: transmit level of the latest attempt. */
+  level?: number;
   msg: ChatMessage | null;
   frames: AppFrame[];
   full: number;
@@ -254,6 +289,11 @@ export interface RangingRun {
   result?: { m: number | null; uncertaintyM: number; reason?: string };
   attempts: number;
   detail: string;
+  /** V9.3 */
+  purpose?: 'measure' | 'calibrate';
+  cancelled?: boolean;
+  stopReason?: string;
+  lastIssue?: string;
 }
 
 export interface ClockRun {
@@ -283,6 +323,8 @@ export class PlatformNode {
   private txBusy = false;
   private txSeq = 0;
   private lbtTimer: number | null = null;
+  /** V9.3 response window: no transmission until then (the awaited answer has the channel). */
+  private hold: { until: number; key: string; timer: number } | null = null;
   private outgoing = new Map<number, Outgoing>();
   private reasm = new Map<string, Reassembly>();
   private completed = new Map<string, { bitmap: number; secure: boolean; lastAck: number; chan: number }>();
@@ -322,6 +364,7 @@ export class PlatformNode {
     for (const r of this.reasm.values()) if (r.timer !== null) this.io.clearTimer(r.timer);
     for (const r of this.relayPending.values()) this.io.clearTimer(r.timer);
     if (this.lbtTimer !== null) this.io.clearTimer(this.lbtTimer);
+    if (this.hold) this.io.clearTimer(this.hold.timer);
   }
 
   // ------------------------------------------------------------------ helpers
@@ -394,7 +437,7 @@ export class PlatformNode {
     return { ...header, payload: plaintext };
   }
 
-  private enqueue(frame: AppFrame, prio: number, channel = 0, extra: { robust?: boolean; tail?: 'up' | 'down' } = {}): Promise<void> {
+  private enqueue(frame: AppFrame, prio: number, channel = 0, extra: { robust?: boolean; tail?: 'up' | 'down'; awaitMs?: number; awaitKey?: string } = {}): Promise<void> {
     if (this.disposed) return Promise.reject(new Error('stopped'));
     if (this.txq.length >= MAX_QUEUE) return Promise.reject(new Error('transmit queue full'));
     return new Promise((resolve, reject) => {
@@ -404,7 +447,7 @@ export class PlatformNode {
   }
 
   private pump(): void {
-    if (this.txBusy || !this.txq.length || this.disposed || this.lbtTimer !== null) return;
+    if (this.txBusy || !this.txq.length || this.disposed || this.lbtTimer !== null || this.hold) return;
     this.txq.sort((a, b) => a.prio - b.prio || a.seq - b.seq);
     const item = this.txq[0];
     // Listen before talk: defer while another quiet transmission is in progress (bounded).
@@ -438,12 +481,56 @@ export class PlatformNode {
       } else {
         this.stats.framesOut++;
         if (this.txError) { this.txError = null; this.changed(); }
+        // V9.3 half-duplex response window: the answer to this frame (acknowledgement, reply) comes
+        // next. Up to V9.2 the next queued frame started at once and played over the answer, and a
+        // device cannot hear while it plays: answers and the frames they overlapped were lost.
+        if (item.awaitMs) this.holdFor(item.awaitKey ?? 'response', Math.min(item.awaitMs, MAX_RESPONSE_WINDOW_MS));
         item.resolve();
       }
       this.pump();
     };
     const watchdog = this.io.setTimer(air + TX_WATCHDOG_MARGIN_MS, () => finish(new Error('the sound did not finish playing (audio output paused or blocked)')));
     this.io.transmit(item.frame, { channel: item.channel, robust: item.robust, tail: item.tail }).then(() => finish(), (e: Error) => finish(e));
+  }
+
+  private holdFor(key: string, ms: number): void {
+    if (this.hold) this.io.clearTimer(this.hold.timer);
+    const timer = this.io.setTimer(ms, () => {
+      if (this.hold?.timer !== timer) return;
+      this.hold = null;
+      this.pump();
+    });
+    this.hold = { until: this.io.now() + ms, key, timer };
+  }
+
+  /** V9.3: the awaited answer arrived: end its response window early. */
+  private release(key: string): void {
+    if (!this.hold || this.hold.key !== key) return;
+    this.io.clearTimer(this.hold.timer);
+    this.hold = null;
+    this.pump();
+  }
+
+  /** V9.3: how frames to `peer` are sent now (control frames are at least robust). */
+  txFor(peer: number, minLevel = 0): { channel: number; robust: boolean; level: number } {
+    const p = this.peers.get(peer >>> 0);
+    const level = Math.min(TX_LEVELS.length - 1, Math.max(minLevel, p?.txLevel ?? 0));
+    return { channel: TX_LEVELS[level].channel, robust: TX_LEVELS[level].robust, level };
+  }
+
+  /** V9.3: evidence that `peer` did not hear this device: use the next more robust level (bounded). */
+  private raiseTx(peer: number, why: string, used = 1): void {
+    const p = this.peers.get(peer >>> 0);
+    if (!p) return;
+    const now = this.io.now();
+    if (now - (p.txRaisedAt ?? -Infinity) < TX_RAISE_MIN_MS) return;
+    // `used`: the level the unheard frame actually went out at (control frames are at least 1).
+    const cur = Math.max(p.txLevel ?? 0, used);
+    if (cur >= TX_LEVELS.length - 1) return;
+    p.txLevel = cur + 1;
+    p.txRaisedAt = now;
+    this.ev(`${p.name} does not seem to hear this device (${why}): frames to it now use ${TX_LEVELS[p.txLevel].label}`);
+    this.changed();
   }
 
   /** V9.2: the last transmission failure, cleared by the next success (shown in the interface). */
@@ -488,6 +575,33 @@ export class PlatformNode {
     return msg;
   }
 
+  /**
+   * V9.3: send an unconfirmed or failed direct message again, with the SAME id: a receiver that
+   * already has it only acknowledges again (no duplicate appears). Never downgrades: an encrypted
+   * message is resent only encrypted.
+   */
+  async retryMessage(key: string): Promise<MsgState> {
+    const msg = [...this.conversations.values()].flatMap((c) => c.messages).find((m) => m.key === key);
+    if (!msg || !msg.outgoing) throw new Error('message not found');
+    if (msg.state !== 'unconfirmed' && msg.state !== 'failed') throw new Error('only unconfirmed or failed messages can be sent again');
+    if (msg.to === BROADCAST || msg.chan) throw new Error('only direct messages are confirmed and can be retried');
+    if (this.outgoing.has(msg.id)) throw new Error('already sending');
+    if (msg.secure && !this.canEncryptTo(msg.to)) throw new Error('this message was encrypted and the device is no longer paired: it will not be sent unencrypted');
+    const parts = fragmentText(msg.text);
+    const frames: AppFrame[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const payload = encodeText({ fi: i, fc: parts.length, sentAt: Math.floor((msg.sentAt ?? this.io.wallClock()) / 1000), replyTo: msg.replyTo, chunk: parts[i] });
+      frames.push(await this.build({ kind: AppKind.Text, dst: msg.to, chan: 0, id: msg.id, secure: msg.secure }, payload));
+    }
+    msg.state = 'queued';
+    this.changed();
+    this.ev(`message ${msg.id} sent again on request`);
+    const state = await this.sendFrames(msg, frames, { dst: msg.to, channel: 0, secure: msg.secure, reliable: true });
+    msg.state = state;
+    this.changed();
+    return state;
+  }
+
   /** Reliable (acknowledged) single-frame send for games and configuration. */
   async sendReliable(kind: number, dst: number, payload: Uint8Array, o: { chan?: number; channel?: number } = {}): Promise<MsgState> {
     const secure = this.canEncryptTo(dst);
@@ -504,11 +618,19 @@ export class PlatformNode {
       const transmitMissing = async () => {
         if (g.done) return;
         if (msg) { msg.state = 'transmitting'; this.changed(); }
+        // V9.3: a directed frame goes out at the level this peer last needed; each retry is one level
+        // more robust (a lost frame or a lost acknowledgement both point to a weak link).
+        const tx = o.reliable && o.channel === 0 ? this.txFor(o.dst, g.attempt) : { channel: o.channel, robust: false, level: 0 };
+        g.level = tx.level;
+        const missing = frames.map((_, i) => i).filter((i) => !(g.acked & (1 << i)));
+        const relayedAck = !!frames[0].relay;
+        const ackAirMs = appAirtimeMs({ kind: AppKind.Ack, secure: frames[0].secure, src: frames[0].dst, dst: this.id, chan: frames[0].chan, id: 0, payload: new Uint8Array(5 + (frames[0].secure ? AEAD_NONCE + AEAD_TAG : 0)) }, { robust: true });
+        const window = TURNAROUND_MS + ACK_JITTER_MS + ackAirMs + RESPONSE_GUARD_MS + (frames.length > 1 ? PARTIAL_ACK_DELAY_MS - TURNAROUND_MS : 0);
         try {
-          for (let i = 0; i < frames.length; i++) {
+          for (const i of missing) {
             if (g.done) return;
-            if (g.acked & (1 << i)) continue;
-            await this.enqueue(frames[i], msg ? PRIO.text : PRIO.game, o.channel);
+            const last = i === missing[missing.length - 1];
+            await this.enqueue(frames[i], msg ? PRIO.text : PRIO.game, tx.channel, { robust: tx.robust, ...(o.reliable && last && !relayedAck ? { awaitMs: window, awaitKey: `ack:${id}` } : {}) });
           }
         } catch (e) {
           this.ev(`transmit failed: ${(e as Error).message}`);
@@ -523,7 +645,7 @@ export class PlatformNode {
         // The acknowledgement's own air time: an encrypted ACK carries 28 more bytes (nonce + tag).
         const ackAir = appAirtimeMs({ kind: AppKind.Ack, secure: frames[0].secure, src: frames[0].dst, dst: this.id, chan: frames[0].chan, id: 0, payload: new Uint8Array(5 + (frames[0].secure ? AEAD_NONCE + AEAD_TAG : 0)) }, { robust: true });
         const wait = TURNAROUND_MS + ACK_JITTER_MS + ackAir + 600 + (relayed ? 2 * (RELAY_HOLD_MAX_MS + appAirtimeMs(frames[frames.length - 1])) : 0);
-        g.timer = this.io.setTimer(wait, () => {
+        g.timer = this.io.setTimer(wait + Math.floor(this.io.random() * RETRY_JITTER_MS * (g.attempt + 1)), () => {
           g.timer = null;
           if (g.done) return;
           if (g.attempt >= MAX_RETRIES) return finish('unconfirmed');
@@ -557,6 +679,10 @@ export class PlatformNode {
     // An encrypted message is confirmed only by an authenticated acknowledgement.
     if (g.secure && !secure) return this.ev(`unauthenticated acknowledgement for encrypted message ${a.acked} ignored`);
     if (!f.relay) this.markHearsUs(f.src, 'it acknowledged a message');
+    this.release(`ack:${a.acked}`);
+    // V9.3: the level that got through is what this peer needs from now on.
+    const pp = this.peers.get(f.src);
+    if (pp && !f.relay && g.level !== undefined && g.level > (pp.txLevel ?? 0)) pp.txLevel = g.level;
     g.acked |= a.bitmap & g.full;
     if (g.acked === g.full) return g.finish?.('delivered');
     // Partial: resend only what is missing (counts as a retry).
@@ -584,6 +710,8 @@ export class PlatformNode {
     const done = this.completed.get(key);
     if (done) {
       this.stats.duplicates++;
+      // V9.3: the sender repeated a message this device acknowledged: it did not hear the acknowledgement.
+      if (forMe && !f.relay) this.raiseTx(f.src, 'it repeated a message this device acknowledged');
       if (forMe && this.io.now() - done.lastAck > 1000) {
         done.lastAck = this.io.now();
         void this.sendAck(f.src, f.id, done.bitmap, done.secure, f.chan);
@@ -642,7 +770,9 @@ export class PlatformNode {
   private async sendAck(to: number, acked: number, bitmap: number, secure: boolean, chan: number, viaRelay = false): Promise<void> {
     try {
       const frame = await this.build({ kind: AppKind.Ack, dst: to, chan, id: this.newId(), secure: secure && !!this.keyFor(to), relay: viaRelay && this.o.relay ? { ttl: RELAY_TTL, via: this.id } : undefined }, encodeAck({ acked, bitmap }));
-      await this.enqueue(frame, PRIO.ack, chan ? (this.rooms.get(chan)?.band ?? 0) : 0);
+      const roomBand = chan ? (this.rooms.get(chan)?.band ?? 0) : null;
+      const tx = roomBand !== null ? { channel: roomBand, robust: true } : this.txFor(to, 1);
+      await this.enqueue(frame, PRIO.ack, tx.channel, { robust: tx.robust });
     } catch (e) {
       this.ev(`acknowledgement not sent: ${(e as Error).message}`);
     }
@@ -710,10 +840,16 @@ export class PlatformNode {
     return new Promise((r) => this.io.setTimer(ms, () => r()));
   }
 
-  private async sendHello(op: number, dst: number): Promise<void> {
+  private async sendHello(op: number, dst: number, o: { level?: number; awaitMs?: number } = {}): Promise<void> {
     const f = await this.build({ kind: AppKind.Hello, dst, chan: 0, id: this.newId() }, encodeHello({ op, caps: this.caps(), name: this.name, deviceId: this.o.deviceId ?? null }));
     this.stats.hellosOut++;
-    await this.enqueue(f, PRIO.hello);
+    const tx = dst === BROADCAST ? { ...TX_LEVELS[Math.min(TX_LEVELS.length - 1, o.level ?? 0)] } : this.txFor(dst, Math.max(1, o.level ?? 0));
+    await this.enqueue(f, PRIO.hello, tx.channel, { robust: tx.robust, ...(o.awaitMs ? { awaitMs: o.awaitMs, awaitKey: `hello:${dst}` } : {}) });
+  }
+
+  /** V9.3: air time of one HELLO (response windows). */
+  private helloAirMs(): number {
+    return appAirtimeMs({ kind: AppKind.Hello, secure: false, src: this.id, dst: 0, chan: 0, id: 0, payload: encodeHello({ op: 0, caps: this.caps(), name: this.name, deviceId: this.o.deviceId ?? null }) }, { robust: true });
   }
 
   /** Peers with proof that they heard us since `t`. */
@@ -734,7 +870,8 @@ export class PlatformNode {
     while (attempts < ANNOUNCE_ATTEMPTS) {
       attempts++;
       this.ev(attempts === 1 ? 'announced this device' : 'nobody answered: announced again after a random back-off');
-      await this.sendHello(HelloOp.Announce, BROADCAST);
+      // V9.3: the repeat uses the most robust level (17.5–19 kHz): a weak speaker may only get that through.
+      await this.sendHello(HelloOp.Announce, BROADCAST, { level: attempts === 1 ? 0 : TX_LEVELS.length - 1, awaitMs: HELLO_REPLY_MIN_MS + HELLO_REPLY_SPREAD_MS + this.helloAirMs() + RESPONSE_GUARD_MS });
       await this.wait(ANNOUNCE_WINDOW_MS);
       if (this.answeredSince(t0).length || this.disposed) break;
       if (attempts < ANNOUNCE_ATTEMPTS) await this.wait(300 + Math.floor(this.io.random() * 900));
@@ -763,6 +900,8 @@ export class PlatformNode {
     const p = this.touchPeer(src, undefined, true);
     const first = !p.hearsUsAt || this.io.now() - p.hearsUsAt > LINK_FRESH_MS;
     p.hearsUsAt = this.io.now();
+    p.txProven = p.txLevel ?? 0;
+    this.release(`hello:${src}`);
     if (first) this.ev(`two-way link with ${p.name} confirmed (${why})`);
     this.changed();
   }
@@ -772,13 +911,26 @@ export class PlatformNode {
     const p = this.peers.get(id);
     const now = this.io.now();
     if (!p) return { state: 'unavailable', label: 'Unavailable', detail: 'Not heard by this device.' };
-    if (p.check?.state === 'checking') return { state: 'checking', label: 'Checking return connection…', detail: 'Asking the device to answer this device.' };
-    if (now - p.lastSeen > LINK_FRESH_MS) return { state: 'unavailable', label: 'Unavailable', detail: `Not heard for ${Math.round((now - p.lastSeen) / 60_000)} min.` };
+    if (p.check?.state === 'checking') return { state: 'checking', label: 'Connecting…', detail: 'Asking the device to answer this device (up to 3 tries, each more robust).' };
+    if (now - p.lastSeen > LINK_FRESH_MS) return { state: 'expired', label: 'Expired', detail: `Not heard for ${Math.round((now - p.lastSeen) / 60_000)} min: it may have left or stopped listening.` };
     if (p.hearsUsAt != null && now - p.hearsUsAt < LINK_FRESH_MS) return { state: 'connected', label: 'Connected', detail: 'Two-way: this device hears it, and it answered this device.' };
     if (p.check?.state === 'no-answer' && now - p.check.at < LINK_FRESH_MS) {
       return { state: 'one-way', label: 'One-way: return link unavailable', detail: (p.caps & Cap.LinkCheck) ? 'This device hears it, but it did not answer: it may not hear this device (try moving closer or raising this device’s volume).' : 'This device hears it, but it did not answer the announcement. It runs an older version (V9.2 needed for a full check) or does not answer announcements.' };
     }
     return { state: 'discovered', label: 'Discovered', detail: 'Heard by this device. Whether it hears this device has not been checked yet.' };
+  }
+
+  /** V9.3: per-direction evidence for Developer Mode and the connection test. */
+  directions(id: number): { incoming: string; outgoing: string; txLabel: string } {
+    const p = this.peers.get(id);
+    const now = this.io.now();
+    if (!p) return { incoming: 'never heard', outgoing: 'unverified', txLabel: TX_LEVELS[0].label };
+    const ago = (t: number) => `${Math.max(0, Math.round((now - t) / 1000))} s ago`;
+    return {
+      incoming: `heard ${ago(p.lastSeen)}${p.snrDb != null ? `, SNR ${p.snrDb.toFixed(0)} dB` : ''}`,
+      outgoing: p.hearsUsAt != null ? `confirmed ${ago(p.hearsUsAt)} at ${TX_LEVELS[p.txProven ?? 0].label}` : 'unverified (it has not answered this device)',
+      txLabel: TX_LEVELS[this.txFor(id).level].label,
+    };
   }
 
   /**
@@ -795,7 +947,8 @@ export class PlatformNode {
     const modern = !!(p.caps & Cap.LinkCheck);
     const attempts = modern ? CHECK_ATTEMPTS : 1;
     for (let i = 0; i < attempts && !this.disposed; i++) {
-      await this.sendHello(modern ? HelloOp.Check : HelloOp.Announce, modern ? id : BROADCAST);
+      // V9.3: each repeated check is one level more robust; the window keeps the channel free for the answer.
+      await this.sendHello(modern ? HelloOp.Check : HelloOp.Announce, modern ? id : BROADCAST, { level: i, awaitMs: modern ? CHECK_TURNAROUND_MS + this.helloAirMs() + RESPONSE_GUARD_MS : undefined });
       await this.wait(modern ? CHECK_WINDOW_MS : ANNOUNCE_WINDOW_MS);
       if ((p.hearsUsAt ?? -Infinity) >= t0) break;
     }
@@ -828,6 +981,8 @@ export class PlatformNode {
       if (!mayAnswer) return;
       const last = this.helloReplied.get(f.src) ?? -Infinity;
       if (this.io.now() - last < 1000) return;
+      // V9.3: a new check soon after our answer means the answer was not heard.
+      if (this.io.now() - last < CHECK_WINDOW_MS * 2) this.raiseTx(f.src, 'it checked again after this device answered');
       this.helloReplied.set(f.src, this.io.now());
       // Only the addressed device answers: a short fixed turnaround, no random spread needed.
       this.io.setTimer(CHECK_TURNAROUND_MS, () => void this.sendHello(HelloOp.Reply, f.src).catch(() => undefined));
@@ -839,7 +994,23 @@ export class PlatformNode {
     this.helloReplied.set(f.src, this.io.now());
     // Spread replies so several devices answering one announcement rarely collide.
     const wait = HELLO_REPLY_MIN_MS + Math.floor(this.io.random() * HELLO_REPLY_SPREAD_MS);
-    this.io.setTimer(wait, () => void this.sendHello(HelloOp.Reply, f.src).catch(() => undefined));
+    const modern = !!(h.caps & Cap.LinkCheck);
+    const confirmWindow = CHECK_TURNAROUND_MS + this.helloAirMs() + RESPONSE_GUARD_MS;
+    const reply = (again: boolean) => {
+      const t0 = this.io.now();
+      void this.sendHello(HelloOp.Reply, f.src, modern ? { awaitMs: confirmWindow } : {}).then(() => {
+        // V9.3: a V9.2+ announcer confirms every answer it hears. No confirmation: answer once more,
+        // one level more robust (bounded: one repeat per announcement).
+        if (!modern || again) return;
+        this.io.setTimer(confirmWindow + 300, () => {
+          const pp = this.peers.get(f.src);
+          if (!pp || (pp.hearsUsAt ?? -Infinity) >= t0 || this.disposed) return;
+          this.raiseTx(f.src, 'no confirmation of this device\'s answer');
+          reply(true);
+        });
+      }, () => undefined);
+    };
+    this.io.setTimer(wait, () => reply(false));
   }
 
   forgetPeer(id: number): void {
@@ -1077,51 +1248,121 @@ export class PlatformNode {
   // ------------------------------------------------------------------ ranging (V24)
 
   /** Measure distance to a peer: `repeats` two-way exchanges, median of the valid ones. */
-  async measureDistance(peer: number, repeats = 3): Promise<RangingRun> {
-    if (!this.io.armRanging) throw new Error('ranging is not available on this device');
-    const run: RangingRun = { peer, state: 'measuring', estimates: [], attempts: 0, detail: 'Starting' };
+  /**
+   * V9.3: why distance cannot be measured with `peer` right now (null: it can). Two-way chirp
+   * ranging needs this device to record, the peer to support ranging, and BOTH directions to work
+   * (the peer must hear the request, and its timing report must come back).
+   */
+  rangingBlocker(peer: number): string | null {
+    const p = this.peers.get(peer >>> 0);
+    if (!this.io.armRanging) return 'Start listening first: distance measurement records with the microphone.';
+    if (!p) return 'This device has not heard that device.';
+    if (!(p.caps & Cap.Ranging)) return `${p.name} does not offer distance measurement (it runs an older version, or is not listening).`;
+    const st = this.linkState(peer).state;
+    if (st !== 'connected') return `Distance needs a working two-way connection, and ${p.name} has not answered this device yet. Press Test connection first.`;
+    return null;
+  }
+
+  /** V9.3: stop a running distance measurement or calibration (pending exchanges end at once). */
+  cancelRanging(): void {
+    const run = this.ranging;
+    if (!run || run.state !== 'measuring') return;
+    run.cancelled = true;
+    for (const [k, r] of this.rangingWait) { this.rangingWait.delete(k); r(null); }
+  }
+
+  async measureDistance(peer: number, repeats = 3, o: { selfOffsetM?: number; purpose?: 'measure' | 'calibrate' } = {}): Promise<RangingRun> {
+    const run: RangingRun = { peer, state: 'measuring', estimates: [], attempts: 0, detail: 'Starting', purpose: o.purpose ?? 'measure' };
+    const blocker = this.rangingBlocker(peer);
+    if (blocker) {
+      run.state = 'failed';
+      run.result = { m: null, uncertaintyM: 0, reason: blocker };
+      run.detail = blocker;
+      this.ranging = run;
+      this.changed();
+      return run;
+    }
     this.ranging = run;
     this.changed();
-    for (let k = 0; k < repeats; k++) {
+    let silent = 0;
+    for (let k = 0; k < repeats && !run.cancelled && !this.disposed; k++) {
       run.attempts++;
-      run.detail = `Exchange ${k + 1} of ${repeats}`;
+      run.detail = `Exchange ${k + 1} of ${repeats}: sending the timing signal`;
       this.changed();
       const session = this.newId();
       try {
-        const capture = this.io.armRanging(session, 'initiator', 4.5, 0.2);
+        const capture = this.io.armRanging!(session, 'initiator', 4.5, 0.2);
         const reply = new Promise<{ interval: number; quality: number } | null>((resolve) => {
           this.rangingWait.set(session, resolve);
           this.io.setTimer(9000, () => { if (this.rangingWait.delete(session)) resolve(null); });
         });
         const req = await this.build({ kind: AppKind.Range, dst: peer, chan: 0, id: this.newId() }, encodeRange({ op: RangeOp.Request, session, interval: 0, quality: 0 }));
         await this.enqueue(req, PRIO.range, 0, { robust: true, tail: 'up' });
+        run.detail = `Exchange ${k + 1} of ${repeats}: waiting for the other device's timing report`;
+        this.changed();
         const [mine, theirs] = await Promise.all([capture, reply]);
+        if (run.cancelled) break;
         const iA = captureInterval(mine);
-        if (!theirs) { this.ev(`ranging ${k + 1}: no report from the other device`); continue; }
-        if (iA === null) { this.ev(`ranging ${k + 1}: chirps not found in this device's recording (up ${mine.up.quality.toFixed(1)}, down ${mine.down.quality.toFixed(1)})`); continue; }
-        const est = estimateDistance(iA, theirs.interval, { selfOffsetM: this.o.rangingOffsetM });
-        if (est.distanceM === null) { this.ev(`ranging ${k + 1}: rejected (${est.reason})`); continue; }
+        if (!theirs) {
+          silent++;
+          this.ev(`ranging ${k + 1}: no report from the other device`);
+          // V9.3: two silent exchanges in a row: the return direction is not working. Stop instead of
+          // spending another 10 s per exchange (it looked like "nothing happens" before).
+          if (silent >= 2) { run.stopReason = `${this.peerName(peer)} did not send its timing reports back: the return direction is not working.`; break; }
+          continue;
+        }
+        silent = 0;
+        if (iA === null) { this.ev(`ranging ${k + 1}: chirps not found in this device's recording (up ${mine.up.quality.toFixed(1)}, down ${mine.down.quality.toFixed(1)})`); run.lastIssue = 'the timing signals were not found in this device’s recording'; continue; }
+        const est = estimateDistance(iA, theirs.interval, { selfOffsetM: o.selfOffsetM ?? this.o.rangingOffsetM });
+        if (est.distanceM === null) { this.ev(`ranging ${k + 1}: rejected (${est.reason})`); run.lastIssue = est.reason; continue; }
         run.estimates.push(est.distanceM);
         this.ev(`ranging ${k + 1}: ${est.distanceM.toFixed(2)} m`);
       } catch (e) {
         this.ev(`ranging ${k + 1} failed: ${(e as Error).message}`);
+        run.lastIssue = (e as Error).message;
       }
     }
     const c = combineEstimates(run.estimates);
-    if (!c) {
+    if (run.cancelled) {
       run.state = 'failed';
-      run.result = { m: null, uncertaintyM: 0, reason: 'no valid measurement' };
-      run.detail = 'No valid measurement';
+      run.result = { m: null, uncertaintyM: 0, reason: 'cancelled' };
+      run.detail = 'Cancelled';
+    } else if (!c) {
+      const reason = run.stopReason ?? (run.lastIssue ? `no valid measurement (${run.lastIssue})` : 'no valid measurement');
+      run.state = 'failed';
+      run.result = { m: null, uncertaintyM: 0, reason };
+      run.detail = reason;
     } else {
       const unc = Math.max(c.spread, estimateDistance(0, 0).uncertaintyM);
       run.state = 'done';
       run.result = { m: c.median, uncertaintyM: unc };
       run.detail = `${c.n} valid of ${run.attempts}`;
       const p = this.peers.get(peer);
-      if (p) p.distance = { m: c.median, uncertaintyM: unc, at: this.io.wallClock(), samples: c.n };
+      if (p && run.purpose === 'measure') p.distance = { m: c.median, uncertaintyM: unc, at: this.io.wallClock(), samples: c.n };
     }
     this.changed();
     return run;
+  }
+
+  /**
+   * V9.3 calibration: with the two devices at a KNOWN distance (the user measures it), run the
+   * exchanges without any offset; the difference to the known distance is the combined
+   * speaker-to-microphone offset of the pair. Needs at least 2 valid exchanges that agree within
+   * 10 cm, and an offset within ±0.5 m (larger means a wrong reference or a detection error).
+   */
+  async calibrateRanging(peer: number, referenceM: number, repeats = 4): Promise<{ ok: true; offsetM: number; raw: number; n: number } | { ok: false; reason: string }> {
+    if (!(referenceM > 0.1 && referenceM <= 5)) return { ok: false, reason: 'Enter the measured distance between the devices (0.1 to 5 m).' };
+    const run = await this.measureDistance(peer, repeats, { selfOffsetM: 0, purpose: 'calibrate' });
+    if (run.state !== 'done' || run.result?.m == null) return { ok: false, reason: run.result?.reason ?? 'no valid measurement' };
+    const c = combineEstimates(run.estimates)!;
+    if (c.n < 2) return { ok: false, reason: `only ${c.n} valid exchange: at least 2 are needed. Try again.` };
+    if (c.spread > 0.1) return { ok: false, reason: `the exchanges disagree by about ${c.spread.toFixed(2)} m: keep both devices still, reduce echoes, and try again.` };
+    const offsetM = referenceM - c.median;
+    if (Math.abs(offsetM) > 0.5) return { ok: false, reason: `the measurement (${c.median.toFixed(2)} m without offset) is ${Math.abs(offsetM).toFixed(2)} m from the distance you entered: check the tape measurement and try again.` };
+    run.detail = `Calibrated: offset ${offsetM >= 0 ? '+' : ''}${offsetM.toFixed(2)} m from ${c.n} exchanges`;
+    this.ev(`ranging calibrated with ${this.peerName(peer)} at ${referenceM.toFixed(2)} m: offset ${offsetM.toFixed(3)} m`);
+    this.changed();
+    return { ok: true, offsetM, raw: c.median, n: c.n };
   }
 
   /**

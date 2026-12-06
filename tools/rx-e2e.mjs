@@ -16,6 +16,8 @@ const browser = await chromium.launch({
   args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${wav}`, '--autoplay-policy=no-user-gesture-required'],
 });
 const ctx = await browser.newContext({ permissions: ['microphone'], serviceWorkers: 'block' });
+// V9.3: technical receiver figures are shown in Developer Mode; skip onboarding.
+await ctx.addInitScript(() => { try { localStorage.setItem('aft93-developer', '1'); localStorage.setItem('aft9-onboarded', '1'); } catch {} });
 const page = await ctx.newPage();
 const logs = [];
 page.on('console', (m) => logs.push(`[${m.type()}] ${m.text()}`));
@@ -86,8 +88,9 @@ if (mode === 'ladder') {
   log('listening (Nearby)');
   await page.waitForTimeout((exp.seconds * 2 + 3) * 1000);
   const nearby = await page.locator('main').innerText();
-  const i = nearby.indexOf('Devices heard');
-  console.log('--- Nearby ---\n' + nearby.slice(i, i + 500));
+  const i = Math.max(0, nearby.indexOf('This device appears as'));
+  console.log('--- Nearby ---\n' + nearby.slice(i, i + 700));
+  await page.screenshot({ path: 'test-results/e2e/nearby-device.png', fullPage: true });
   await page.getByRole('button', { name: 'Lab' }).first().click();
   await page.getByRole('tab', { name: 'Diagnostics' }).first().click();
   await page.waitForTimeout(1500);

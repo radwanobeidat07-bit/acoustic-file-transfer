@@ -1,6 +1,139 @@
-# V9.2 handoff
+# V9.3 handoff
 
-State: version **9.2.0**, committed locally on top of 9.1.0 (`81f7428`), **not pushed or deployed**. A recoverable tag `pre-v9.2-checkpoint` marks 9.1.0. Typecheck is clean and the production build succeeds. **614 of 614 automated tests pass** (41 files). The V8.2 benchmark reproduces the committed baseline to within ±0.02 s.
+State: version **9.3.0**, committed locally on top of 9.2.0 (`efdf822`, deployed). Recovery tag: `pre-v9.3-checkpoint`. **Not pushed or deployed.** Typecheck clean, production build OK, **628 of 628 automated tests pass** (43 files). **Nothing in V9.0–V9.3 has been tested between physical devices.** Your feedback (phone hears laptop, laptop does not hear phone, 2 of 3 messages, calibration does nothing) was used as preliminary evidence only; no physical result below is invented.
+
+## 1. Answers to the report questions
+
+**How much of the overnight sprint was implemented?**
+Most areas have real code and automated tests. VERSION_STATUS.md lists every roadmap version with its files. In short:
+- **Implemented and simulation-validated:** messaging, discovery, channels, games, receipts, capsules, sync, SDK and CLI, protocol spec.
+- **Experimental:** ranging, long range, relay, private channels, clock offset, positioning, device configuration.
+- **Partial:** V9 broadcast, V10, V11, V16, V21, V27.
+- **Study only:** V14, V28.
+- **Not started:** V26.
+
+**Which roadmap versions are genuinely complete?** None beyond V8.2 is physically validated. V10 is **not** complete: the PWA works offline, but the native projects were never built (no JDK, Android SDK or Xcode here). V11 is partial: 9.3 simplifies the interface, but there has been no usability test.
+
+**What version runs now?** 9.3.0, shown as `v9.3 · <build>` at the top of every screen.
+
+**How can the user verify both devices run compatible builds?**
+- Compare the two badges.
+- Settings → About this version shows version, build, protocol level and features, and can check for a newer build.
+- Every diagnostic report starts with the build block.
+- The 9.3 fixes need 9.3 on both devices.
+
+**Why could the phone discover the laptop but not the reverse?**
+**Not established for your devices.** One protocol defect that produces exactly this pattern is confirmed in simulation: see "messages" below. When the phone's answers are not heard, nothing in 9.2 adapted. Whether the phone's speaker, the laptop's microphone, or iOS audio routing also weakens phone → laptop is unverified. 9.3 adds two things:
+- a per-direction escalation to a more robust quiet band (17.5–19 kHz, robust mode);
+- Developer-Mode tools (test frame, test tones, spectrum, diagnostic ladder) that show which stage fails on the real devices.
+
+**Did phone-side playback work? Did the laptop microphone detect the phone?** Unknown: no logs from your devices were available. PHYSICAL_TESTING.md steps 3–4 measure exactly this.
+
+**Which confirmed defects were responsible?** Each of these is confirmed in code or simulation; its share in your physical result is unknown.
+1. **Response collisions.** The sender played its next queued frame straight after a message, over the receiver's acknowledgement. Half-duplex simulation with a 400 ms carrier-sense delay, 3 quick messages, 20 seeds:
+   - with a dead return link, 48/60 messages arrived;
+   - with both directions working, 55/60 arrived and only 16/60 were confirmed.
+   - Fixed by response windows: 60/60 arrive in both cases; 60/60 are confirmed when both directions work, and all 60 honestly show "unconfirmed" when the return link is dead.
+2. **No adaptation of the return direction.** 9.2 kept sending at the same configuration however often its answers went unheard.
+3. **Retries in lockstep.** Two devices that collided retried at the same moment.
+4. **Distance "calibration" was only a number field.**
+5. **A React hook called after an early return in Nearby.**
+
+**Which possible causes remain unverified?**
+- phone speaker response at 18.5–20 kHz;
+- the laptop microphone's high-frequency roll-off or Windows audio enhancements;
+- iOS routing of output to the earpiece while the microphone is active;
+- the actual carrier-sense delay on real devices.
+
+**Why did one of the three messages fail?** Most likely mechanism (reproduced in simulation, not confirmed physically): the phone's acknowledgement of one message overlapped the laptop's next message. The phone could not hear while it played, so that message was lost, and the laptop's retries met further acknowledgements. The 48/60 (80 %) figure for the dead-return-link case matches "2 of 3".
+
+**How does message recovery work now?**
+- After a direct message, the sender keeps the channel free for the acknowledgement (response window).
+- Without an acknowledgement, it retries up to 3 times after a growing random back-off, each retry one transmit level more robust.
+- A receiver that gets a message it already confirmed only confirms again: no duplicate appears.
+- It also raises its own level for that sender, because its confirmation was evidently not heard.
+- "Delivered" appears only after a real acknowledgement; otherwise the message shows "Delivery unconfirmed", with Send again.
+
+**How is mutual discovery established?** Find devices sends a broadcast HELLO. Listening devices reply after a random 0.3–1.8 s, and the announcer confirms each reply it hears.
+- Both ends then show Connected.
+- A replier that gets no confirmation answers once more at the most robust level.
+- An announcer that hears nobody announces once more at the most robust level.
+- Both repeats are bounded: no loops.
+
+**How does the app identify a one-way connection?** A device that hears a peer but has no proof the peer hears it (no reply, confirmation or acknowledgement addressed to it) shows Discovered. After Test connection fails 3 times (each more robust), it shows **One-way**, with a plain explanation; Developer Mode shows each direction separately. Connected requires proof in both directions; Expired means not heard for 10 minutes.
+
+**How do games and channels reuse the shared protocol?** Both go through the same `PlatformNode` transmit queue, response windows, retries and transmit levels:
+- game moves use the acknowledged `sendReliable`;
+- channels are APP ROOM frames, and channel messages are TEXT frames with a channel id.
+
+No feature has its own discovery or transport.
+
+**Was calibration a placeholder or broken?** A placeholder: a number input labelled "speaker-to-microphone offset", plus instructions to adjust it by hand. The ranging behind it is real (two-way chirp time of flight). Measuring without a working return direction waited about 30 s and then said "no valid measurement".
+
+**What does calibration do now?** With the devices at a distance you measured, Calibrate runs 4 chirp exchanges without any offset. It needs at least 2 valid exchanges agreeing within 10 cm, and a result within 0.5 m of your entry. It stores the difference as the offset. Measuring then:
+- checks its prerequisites first (listening, ranging support, a verified two-way link);
+- stops after 2 unanswered exchanges, giving the reason;
+- can be cancelled.
+
+**Remaining ranging limitations:**
+- browser audio timing accuracy on real devices is unknown;
+- one offset is stored per device (the last calibrated pair);
+- there is no temperature compensation;
+- it is still experimental.
+
+**Which UI improvements were implemented?**
+- **Navigation:** three sections (Transfer, Messages, Nearby) plus a Settings gear; Developer Mode, off by default, adds the Lab.
+- **Transfer:** profiles, hashes, packet counts, volume, WAV export and diagnostics are hidden unless Developer Mode is on, and duplicate headings are removed.
+- **Nearby:** the device list comes first, with state-appropriate actions and inline distance; pairing is collapsed.
+- **Messages:** channels moved here.
+- **Version badge:** a neutral badge on one line.
+- **Other:** no emoji in controls.
+- **Checked:** headless screenshots at 375 px and 1280 px, with no horizontal overflow.
+
+**What does Developer Mode offer?** Lab → Diagnostics, Engineering, Developer, Channels, Distance (clock and anchors), Data capsules, File sync and Received files. The diagnostics include the diagnostic ladder, live waveform and spectrum, test tones, test frame, announce test, copyable report and the V8.2 receiver switch. In Transfer it adds profiles, hashes, packet tables and sender/receiver reports; in Nearby, per-direction link data and the transmit level.
+
+**Was V8.2 file-transfer performance preserved?** Yes, in simulation. The V8.2 waveform benchmark (163 runs, real audio rendered and decoded) was run on 9.2.0 and on 9.3.0. All 161 completed transfers verify in both. 159 of 161 times agree within 0.03 s, and the median is identical (9.49 s). The two other runs are 1 KiB transfers over the fading channel. They also differ between two runs of the same 9.3 code (23.6 s vs 27.2 s), so that is run-to-run variation in the harness, not a change. The 50 B regression guard (`v9baseline`) passes. The file-transfer code is unchanged. Physical re-measurement on 9.3 is still needed.
+
+**Which tests passed?** All 628. New in 9.3:
+- `v93link` (8): consecutive messages each way over 20 seeds, 20 messages including Arabic, dead return link, simultaneous senders, escalation (protocol and waveform), bounded escalation;
+- `v93ranging` (6): prerequisites, missing ranging support, calibration then measurement at 2.40 m (±5 cm in the chirp model), wrong reference rejected, early stop, cancel.
+
+Updated: `v7ui` (new shell), `v18platform` (3 retries), `v92discovery` ("Expired").
+
+Browser checks (Chromium, recorded audio as microphone): Transfer → Receive verified the file at two signal levels; Nearby heard the announcement; the diagnostic ladder showed the test frame intact.
+
+**Which tests failed?** None at the checkpoint. During the work:
+- the first escalation design stopped at a level identical to the starting one, and simultaneous senders retried in lockstep; both were fixed;
+- the 20-seed simultaneous-sender test reaches 19/20 arrivals, not 20/20, so its threshold reflects that.
+
+**Which tests require physical devices?** Everything in PHYSICAL_TESTING.md "V9.3 procedure" (16 steps), above all steps 3–7 (both directions, discovery, connection, messages).
+
+**What remains unfinished?**
+- physical validation;
+- native builds (V10);
+- usability testing (V11);
+- persisting transmit levels per device;
+- per-pair calibration;
+- per-member signatures in private channels;
+- V26.
+
+## 2. How to resume
+
+```
+npm install
+npm test                         # 628 tests
+npm run build && npm run preview
+npm run e2e:rx-wav && npm run e2e:rx   # browser receive checks
+node tools/ui-shots.mjs http://127.0.0.1:4179/ test-results/ui/shot   # screenshots (?dev for Developer Mode)
+```
+Read VERSION_STATUS.md, this file, then KNOWN_LIMITATIONS.md. Protocol logic lives in `src/platform/node.ts` (tested with `tests/platformSim.ts`: `clock.run(t)` takes an absolute time; `halfDuplex`, `senseDelayMs`, `directedLoss` and `configLoss` model the medium).
+
+---
+
+
+# (previous) V9.2 handoff
+
+State at the time: version **9.2.0** on top of 9.1.0 (`81f7428`). It was later pushed and deployed (build `efdf822`). A recoverable tag `pre-v9.2-checkpoint` marks 9.1.0. Typecheck is clean and the production build succeeds. **614 of 614 automated tests pass** (41 files). The V8.2 benchmark reproduces the committed baseline to within ±0.02 s.
 
 **The physical regression is not confirmed fixed.** The 0/0 symptom could not be reproduced on this development PC; the reasons below are findings and plausible causes, each marked as such. Physical validation (PHYSICAL_TESTING.md §0) is pending.
 

@@ -42,7 +42,16 @@ function InboxPanel() {
   );
 }
 
-export function LabSection({ settings, onSettings, onBusy, busy, initial, invitePeer }: { settings: AppSettings; onSettings: (s: AppSettings) => void; onBusy: (b: boolean) => void; busy: boolean; initial?: string; invitePeer?: number }) {
+export function LabSection({ settings, onSettings, onBusy, busy, initial, invitePeer, consumer }: { settings: AppSettings; onSettings: (s: AppSettings) => void; onBusy: (b: boolean) => void; busy: boolean; initial?: string; invitePeer?: number; consumer?: boolean }) {
+  // V9.3: without Developer Mode only the games are reachable here (from a connected device in Nearby).
+  if (consumer) {
+    return (
+      <div className="section-pad">
+        <div className="section-head"><h2>Games</h2></div>
+        <GamesPanel invitePeer={invitePeer} />
+      </div>
+    );
+  }
   const [tab, setTab] = useState<Tab>((TABS.find((t) => t.key === initial)?.key ?? 'games') as Tab);
   useEffect(() => { const t = TABS.find((x) => x.key === initial); if (t) setTab(t.key); }, [initial]);
   return (

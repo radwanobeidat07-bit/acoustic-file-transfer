@@ -249,3 +249,24 @@ Full tables: [bench-v9/v9.md](bench-v9/v9.md) (platform), [bench-v9/v16-fdm.md](
 - The acknowledgement timeout assumed a 900 ms ACK, while encrypted ACKs are longer. It is now computed from the real ACK air time.
 - V9.1: a game move, configuration proposal or room key repeated after a lost acknowledgement was dropped as a duplicate without a new acknowledgement. Found while writing the private-room tests; fixed and measured (above).
 - A single trial per broadcast configuration happened to show no loss. The benchmark now runs 10 trials per configuration and reports means.
+
+# V9.3 benchmark notes (simulation only)
+
+**File transfer (V8.2 waveform benchmark, 163 runs):**
+- 9.2.0 and 9.3.0 both verify 161 of 161 completed transfers.
+- 159 times are identical within 0.03 s; the median is 9.49 s on both.
+- Two 1 KiB runs over the fading channel vary between repeated runs of the same code (up to 3.6 s), so that is not a version difference.
+
+**Consecutive messages** (protocol simulation, half duplex, 400 ms carrier-sense delay, 3 laptop → phone messages, 20 seeds = 60 messages):
+
+| Scenario | 9.2 behaviour | 9.3 |
+|---|---|---|
+| return link works: arrived / confirmed | 55 / 16 | 60 / 60 |
+| return link dead: arrived | 48 | 60 (all honestly "unconfirmed") |
+| 3 each way, then reverse | — | 120 / 120 in order |
+| 20 consecutive incl. Arabic | — | 20 / 20 exact |
+| simultaneous sends from both ends (20 pairs) | lockstep retries | ≥ 19/20 arrive, ≥ 17/20 both confirmed |
+
+**Distance (chirp model):** calibrating at 1.00 m, then measuring at 2.40 m, lands within 5 cm. A wrong reference is rejected. With a dead return path, measurement stops after 2 exchanges (about 10 s instead of 30 s).
+
+None of these figures is physical.

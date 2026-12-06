@@ -1,4 +1,23 @@
-# Acoustic File Transfer — V9.1
+# Acoustic File Transfer — V9.3
+
+> **V9.3 (stabilisation)**:
+> - **Fixed (simulation):** three quick messages no longer collide with the acknowledgements. In a half-duplex simulation, 48/60 arrived before and 60/60 now.
+> - **Weak return direction:** a device whose answers are not heard moves to a more robust quiet band (17.5–19 kHz) for that peer only.
+> - **Distance calibration:** now actually calibrates, at a distance you measure with a tape.
+> - **Interface:** Transfer, Messages and Nearby, plus Settings. The Engineering Lab and technical details are behind Developer Mode (Settings).
+>
+> What exists and what is tested: [VERSION_STATUS.md](VERSION_STATUS.md). **Not yet tested between physical devices.**
+>
+> **Using it:**
+> - **Version:** the badge at the top of every screen (`v9.3 · <build>`); Settings → About this version.
+> - **Stale builds:** a bar offers "Reload to update". It keeps settings, messages, trusted devices and keys.
+> - **Two-way connection:** start listening on both devices, then Nearby → Find devices. Devices show *Connected* when both directions are proven; otherwise use *Test connection*. *One-way* means this device hears the other but its answers do not arrive.
+> - **Messages:** Messages → New, pick a device. *Delivered* appears only after the other device confirms. Unconfirmed messages offer *Send again*.
+> - **Channels:** Messages → Channels: create a public channel, or join one another device announced.
+> - **Games:** Nearby → Play a game (needs a Connected device).
+> - **Distance:** Nearby → Distance. Calibrate at a measured distance first, then measure (experimental).
+> - **Developer Mode:** Settings → Developer Mode. It adds Lab → Diagnostics (diagnostic ladder, live spectrum, test frame, "Copy diagnostic report") and the other engineering tools.
+
 
 > **V9.1** adds, still sound-only and still simulation-validated: a persistent replay guard for
 > encrypted messages, broadcast-receipt retry rounds, an experimental long-range profile, clock

@@ -10,6 +10,19 @@ import { describePrefs } from '../../platform/config';
 
 import { loadTheme, saveTheme, type Theme } from '../../theme';
 import { AboutCard } from './AboutCard';
+import { setDeveloperMode } from '../../diagFlags';
+import { useDeveloperMode } from '../../useDeveloperMode';
+
+function DeveloperModeCard() {
+  const on = useDeveloperMode();
+  return (
+    <section className="card">
+      <h3>Developer Mode</h3>
+      <label className="check"><input type="checkbox" checked={on} onChange={(e) => setDeveloperMode(e.target.checked)} /> Show the Engineering Lab and technical details</label>
+      <p className="small muted">Adds the Lab section (diagnostic ladder, live spectrum, modem profiles, benchmarks, data capsules, file sync, clock and position tools) and technical details in Transfer and Nearby. It changes only what is shown, not how sound is sent.</p>
+    </section>
+  );
+}
 export { applyTheme, loadTheme, type Theme } from '../../theme';
 
 export function SettingsSection({ settings, onSettings, busy }: { settings: AppSettings; onSettings: (s: AppSettings) => void; busy: boolean }) {
@@ -91,10 +104,7 @@ export function SettingsSection({ settings, onSettings, busy }: { settings: AppS
 
       <AboutCard />
 
-      <section className="card">
-        <h3>Advanced</h3>
-        <p className="small muted">Modem versions, quiet modem parameters, coordination versions, amplitude, file-size limit and benchmarks are under Lab → Engineering.</p>
-      </section>
+      <DeveloperModeCard />
       {done && <p className="small ok-text" role="status">{done}</p>}
     </div>
   );

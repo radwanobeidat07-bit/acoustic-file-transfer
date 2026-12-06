@@ -22,7 +22,7 @@ export function ListenControl({ compact }: { compact?: boolean }) {
     : pipe && pipe.state === 'behind' ? { text: `Listening — decoding ${pipe.backlogSec?.toFixed(0)} s late`, kind: 'problem', title: pipe.detail }
     : pipe && pipe.state === 'starting' ? { text: 'Starting the decoder…', kind: 'busy', title: pipe.detail } : null;
   const state = running && decoderProblem ? decoderProblem : p.externalListening
-    ? { text: 'Listening (via Receive)', kind: 'on' }
+    ? { text: 'Listening (via Transfer → Receive)', kind: 'on' }
     : p.ownStarting
       ? { text: 'Starting microphone…', kind: 'busy' }
       : p.ownListening

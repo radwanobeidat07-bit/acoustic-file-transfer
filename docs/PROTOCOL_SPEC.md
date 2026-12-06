@@ -153,6 +153,17 @@ Schema 1 = preferences: a JSON object with only these keys: `name` (1–24 print
 
 One transmit queue per device, ordered by priority: ACK 0 < game and range 1 < text and receipt 2 < room and hello 3 < relay 4. Before each frame the device checks whether the channel is busy: a V6 preamble was detected, or a frame was decoded, in the last 450 ms. It defers at most 8 times with random back-off, then transmits. Busy detection needs the microphone to be on. A device that is not listening cannot detect activity, and APP frames are not blocked while the same device plays a Home file transfer (see KNOWN_LIMITATIONS.md).
 
+**V9.3 timing rules** (frame formats unchanged; a V9.2 device interoperates, without these improvements):
+
+- **Response windows.** After the last frame of a directed, acknowledged message, the sender keeps the channel free for TURNAROUND (300 ms) + jitter (200 ms) + the acknowledgement's air time + a 400 ms guard. A multi-fragment message gets 1.3 s more, so a partial acknowledgement fits. After a Check, the window is the check turnaround (250 ms) + one HELLO air time + 400 ms. After an announcement, it is the reply spread (0.3–1.8 s) + one HELLO + 400 ms. Windows never exceed 4.5 s, and the awaited answer ends them early.
+- **Retries.** At most 3 (V9.2: 2). Retry k waits the acknowledgement window plus a random 0…k × 1.5 s, so devices that collided do not retry in lockstep.
+- **Transmit levels per peer.** Level 0 is the Main band in automatic mode, level 1 the Main band in robust mode, level 2 Channel A (17.5–19 kHz) in robust mode. Control frames (ACK, HELLO) use at least level 1.
+  - Retry k of a message goes out at least at level k.
+  - A device raises its level for a peer (one step, at most once per 3 s) on evidence that the peer did not hear it: the peer repeated a message this device acknowledged; no Confirm arrived for its Reply; or the peer checked again within 5 s of this device's answer.
+  - The level at which a message was acknowledged becomes the starting level for that peer.
+  - Levels are kept per session and are never audible bands.
+- **Announcements.** The second announcement uses level 2. The announcement window is 6 s, which covers one repeated, more robust reply.
+
 ## 6. Data containers (carried as ordinary files)
 
 | Magic | Container | Format |

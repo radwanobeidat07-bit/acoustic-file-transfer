@@ -35,6 +35,26 @@ export const SUPPORTED_MODEMS = [
 ];
 
 /** Plain-text build block for every exported diagnostic report. */
+/** V9.3 About page: what is implemented and what is experimental (see VERSION_STATUS.md for the full audit). */
+export const FEATURES_IMPLEMENTED = [
+  'Direct quiet file transfer (V6 modem, V7.1–V8.2 transfer layer) with SHA-256 verification',
+  'Audible file transfer (V1, V2) with explicit choice',
+  'Direct messages with delivery confirmation, retries and Send again',
+  'Encrypted messages and files between paired devices',
+  'Discovery with two-way connection test and honest link states',
+  'Public channels',
+  'Games: tic-tac-toe, Connect Four, chess',
+  'Diagnostic ladder and copyable reports (Developer Mode)',
+];
+export const FEATURES_EXPERIMENTAL = [
+  'Distance measurement and calibration',
+  'Private channels (group key over paired encryption)',
+  'Broadcast receipts, relay, long-range profile, channel C',
+  'Clock offset, position from anchors, device configuration',
+  'Data capsules, file sync, speaker-system broadcasting',
+];
+export const RELEASE_NOTES = 'V9.3: consecutive messages no longer collide with acknowledgements; a weak return direction switches to a more robust quiet band; distance calibration actually calibrates; three-section interface with Developer Mode.';
+
 export function buildInfoText(): string {
   return [
     `Application: Acoustic ${APP_VERSION} (${SHORT_VERSION}), build ${BUILD_ID}, ${BUILD_DATE}`,

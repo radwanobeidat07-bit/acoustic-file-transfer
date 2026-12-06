@@ -41,6 +41,8 @@ export interface PlatformSettings {
   encrypt: boolean;
   history: 'session' | 'persistent';
   rangingOffsetM: number;
+  /** V9.3: how the offset was obtained (null: default value, not calibrated). */
+  rangingCalibration?: { at: number; peer: string; referenceM: number } | null;
 }
 
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = { discoverable: true, relay: false, receipts: true, readReceipts: false, encrypt: true, history: 'persistent', rangingOffsetM: DEFAULT_SELF_OFFSET_M };

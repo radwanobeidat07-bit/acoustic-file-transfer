@@ -1,4 +1,13 @@
-# Known limitations (V9.2)
+# Known limitations (V9.3)
+
+## V9.3
+
+- **Not verified on the laptop and phone:** the cause of the reported asymmetric discovery. The protocol defect that loses consecutive messages is confirmed and fixed in simulation. Whether the phone's speaker, the laptop's microphone, or iOS audio routing also weakens phone → laptop is not known: only the diagnostic ladder on the real devices can show it.
+- **Escalation needs the frequencies to get through:** escalating to 17.5–19 kHz robust helps only if that band gets through better on the real hardware. It never raises the volume and never uses audible sound. If no quiet level works, the device shows One-way and explains it.
+- **Simultaneous bursts:** two devices sending at the same instant still collide on the first attempt. Random back-off resolves this in most cases (simulation: 19/20 pairs arrive, 18/20 both confirmed), not always.
+- **Transmit levels are per session:** they are relearned after a reload.
+- **Distance calibration:** stores one offset for this device (the last pair calibrated), not one per device pair. It assumes the speaker and microphone positions do not change, and accuracy on real devices is unknown.
+- **Interface:** Developer Mode shows everything; the consumer view hides it. No usability test with users has been done.
 
 This list is deliberately blunt. "Simulation" means automated tests with modelled channels. No V9 or V9.1 feature has been tested on physical devices yet.
 

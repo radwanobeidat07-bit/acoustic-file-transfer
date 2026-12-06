@@ -21,6 +21,7 @@ import { benchName, benchPayload } from '../utils/benchmark';
 import { formatBytes, formatDuration, parseRanges, toHex } from '../utils/bytes';
 import { AnalysisStats, QUIET_DESCRIPTION, QuietSafetyNote, SpectrumChart } from './QuietCommon';
 import { Notice, Progress } from './ui';
+import { useDeveloperMode } from '../useDeveloperMode';
 import { useSecurity } from '../security/useSecurity';
 import { sealFile, type SealResult } from '../security/envelope';
 import { SEALED_MIME, sealedMetaName } from '../security/names';
@@ -66,6 +67,7 @@ function senderState(status: string, repair: RepairSenderSnapshot | null, feedba
 }
 
 export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSettings; onSettings: (s: AppSettings) => void; onBusy: (b: boolean) => void }) {
+  const dev = useDeveloperMode();
   const [file, setFile] = useState<File | null>(null);
   const [plan, setPlan] = useState<Q6Plan | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -347,15 +349,17 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
 
   return (
     <section className="panel">
-      <h2>Send quietly</h2>
-      <Notice kind="info">
-        {QUIET_DESCRIPTION} Direct transfer: no discovery, connection or handshake — the receiver only needs to be listening. One-way: the
-        sender cannot know whether the file arrived; the receiving device verifies the SHA-256 (for a confirmed delivery, use Nearby devices).
-      </Notice>
+      {dev && <h2>Send quietly</h2>}
+      {dev ? (
+        <Notice kind="info">
+          {QUIET_DESCRIPTION} Direct transfer: no discovery, connection or handshake — the receiver only needs to be listening. One-way: the
+          sender cannot know whether the file arrived; the receiving device verifies the SHA-256 (for a confirmed delivery, use Nearby devices).
+        </Notice>
+      ) : <p className="small muted">The other device only needs to be on Transfer → Receive, listening. No pairing or connection needed.</p>}
       <PreferenceSlider value={settings.v3.preference} disabled={busy} onChange={(v) => onSettings({ ...settings, v3: { ...settings.v3, preference: v } })} />
-      <QuietSafetyNote />
+      <QuietSafetyNote short={!dev} />
       {!resolved.ok && <Notice kind="error">This V6 profile cannot be used: {resolved.errors.join('; ')}. Choose another one — Quiet Mode never switches to audible transmission on its own.</Notice>}
-      {profile && e && (
+      {dev && profile && e && (
         <p className="small">
           Profile: <strong>{profile.name}</strong> ({decision.reason}) · {(e.lo / 1000).toFixed(2)}–{(e.hi / 1000).toFixed(2)} kHz · data {rawBitrate(profile.band, profile.mode)} bit/s raw, {Math.round(infoBitrate(profile.band, profile.mode))} bit/s after coding
           {profile.experimental ? ' · experimental' : ''}
@@ -364,9 +368,11 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
 
       <div className="buttons">
         <button disabled={busy} onClick={() => inputRef.current?.click()}>Choose file…</button>
-        <button disabled={busy} onClick={() => pick(new File([benchPayload('text', 50, 1).buffer as ArrayBuffer], benchName('text', 50, 1), { type: 'text/plain' }))} title="The same 50-byte file as the V3.2 physical test procedure">
-          Use the 50-byte test file
-        </button>
+        {dev && (
+          <button disabled={busy} onClick={() => pick(new File([benchPayload('text', 50, 1).buffer as ArrayBuffer], benchName('text', 50, 1), { type: 'text/plain' }))} title="The same 50-byte file as the V3.2 physical test procedure">
+            Use the 50-byte test file
+          </button>
+        )}
         <input ref={inputRef} type="file" hidden onChange={(ev) => pick(ev.target.files?.[0])} />
       </div>
       {file && <p>File: <strong>{file.name}</strong> ({formatBytes(file.size)})</p>}
@@ -374,36 +380,36 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
         Encryption{' '}
         <select value={encryptTo} disabled={busy} onChange={(ev) => setEncryptTo(ev.target.value)}>
           <option value="">Not encrypted (anyone nearby could decode it)</option>
-          {security.trusted.map((d) => <option key={d.id} value={d.id}>🔒 Encrypt for {d.name}</option>)}
+          {security.trusted.map((d) => <option key={d.id} value={d.id}>Encrypted for {d.name} only</option>)}
         </select>
-        {security.trusted.length === 0 && <span className="muted"> — pair a device under Nearby → Trusted devices to encrypt</span>}
+        {security.trusted.length === 0 && <span className="muted"> — to encrypt, pair the devices first (Nearby → Pair a device)</span>}
       </label>
       {peer && file && !sealed && <p className="small muted">Encrypting…</p>}
       {peer && sealed && (
         <p className="small">
-          🔒 Encrypted for <strong>{peer.name}</strong> (HPKE, authenticated) · {sealed.compressed ? 'compressed, then ' : ''}+{sealed.overheadBytes} B of security data
+          Encrypted for <strong>{peer.name}</strong> (HPKE, authenticated) · {sealed.compressed ? 'compressed, then ' : ''}+{sealed.overheadBytes} B of security data
           · encrypted in {sealed.ms.toFixed(0)} ms. Only {peer.name} can decrypt it; the filename and type are hidden; the size and timing are not.
         </p>
       )}
-      {plan && <p className="small muted">SHA-256 <code className="hash">{toHex(plan.info.sha256)}</code> · {describePlan(decision, plan)}{!plan.single ? ` (packets of ≤ ${plan.info.packetSize} B${plan.layout ? `; any ${plan.packetCount} of the ${plan.packetCount + plan.repairCount} rebuild the file${plan.layout.G > 1 ? ` — per group of ≤ ${Math.ceil(plan.packetCount / plan.layout.G)}` : ''}` : ''})` : ''}{plan.info.compressed ? ` · compressed to ${formatBytes(plan.info.payloadSize)}` : ''}</p>}
-      {plan && !plan.single && plan.layout && decision.feedback && <p className="small muted">After sending, this device listens briefly (microphone) for the receiver&apos;s quiet answer: “done”, or how many packets are still missing — then only those are sent.</p>}
+      {dev && plan && <p className="small muted">SHA-256 <code className="hash">{toHex(plan.info.sha256)}</code> · {describePlan(decision, plan)}{!plan.single ? ` (packets of ≤ ${plan.info.packetSize} B${plan.layout ? `; any ${plan.packetCount} of the ${plan.packetCount + plan.repairCount} rebuild the file${plan.layout.G > 1 ? ` — per group of ≤ ${Math.ceil(plan.packetCount / plan.layout.G)}` : ''}` : ''})` : ''}{plan.info.compressed ? ` · compressed to ${formatBytes(plan.info.payloadSize)}` : ''}</p>}
+      {dev && plan && !plan.single && plan.layout && decision.feedback && <p className="small muted">After sending, this device listens briefly (microphone) for the receiver&apos;s quiet answer: “done”, or how many packets are still missing — then only those are sent.</p>}
 
-      <label className="volume">
+      {dev && <label className="volume">
         Volume (digital level {amplitude.toFixed(2)} of max {QUIET_MAX_AMPLITUDE}; set your device volume to a normal level)
         <input type="range" min={0.02} max={QUIET_MAX_AMPLITUDE} step={0.01} value={amplitude} disabled={busy} onChange={(ev) => onSettings({ ...settings, v5: { ...settings.v5, amplitude: Number(ev.target.value) } })} />
-      </label>
+      </label>}
 
       <div className="buttons">
         <button className="primary" disabled={!plan || busy || !resolved.ok} onClick={start}>{passes ? 'Send again (whole file)' : 'Start quiet transmission'}</button>
         <button disabled={status !== 'playing'} onClick={stop}>Stop</button>
-        <button disabled={!plan || busy} onClick={doExport}>Export WAV</button>
+        {dev && <button disabled={!plan || busy} onClick={doExport}>Export WAV</button>}
       </div>
 
-      {estimate && <p className="small muted">Estimated one-way airtime {formatDuration(estimate.seconds)}</p>}
+      {estimate && <p className="small muted">{dev ? 'Estimated one-way airtime' : 'Takes about'} {formatDuration(estimate.seconds)}</p>}
       {(status === 'playing' || status === 'finished' || status === 'stopped') && repair?.state !== 'listening' && progress && (
         <>
           <Progress value={done} label={status === 'playing' ? `Playing burst ${Math.min(progress.total, Math.max(0, progress.index) + 1)} / ${progress.total} — ${formatDuration(progress.elapsed)} of ${formatDuration(progress.duration)}` : status === 'finished' ? 'Playback finished' : 'Stopped'} />
-          <p className="small muted">Output {progress.sampleRate} Hz (synthesised directly at this rate) · measured peak {progress.peak.toFixed(3)} · RMS {progress.rms.toFixed(3)} (digital)</p>
+          {dev && <p className="small muted">Output {progress.sampleRate} Hz (synthesised directly at this rate) · measured peak {progress.peak.toFixed(3)} · RMS {progress.rms.toFixed(3)} (digital)</p>}
         </>
       )}
       {(() => {
@@ -417,7 +423,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
           {repair?.timing.confirmedMs != null ? ` | Confirmed delivery in ${formatDuration(repair.timing.confirmedMs / 1000)} from Send` : ''}
         </p>
       )}
-      {repair && sent && (
+      {dev && repair && sent && (
         <details>
           <summary>Recovery diagnostics (this device, sender)</summary>
           <p className="small muted">
@@ -477,7 +483,10 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
         </Notice>
       )}
       {repair?.state === 'failed' && <Notice kind="error">{repair.status}. Move the devices closer, choose Reliability, or send again.</Notice>}
-      {status === 'finished' && repair?.state !== 'confirmed' && (
+      {status === 'finished' && repair?.state !== 'confirmed' && !dev && (
+        <Notice kind="ok">Playback finished. This is <strong>not</strong> a delivery confirmation: check the receiving device. If nothing arrived, move closer, choose Reliability, and send again.</Notice>
+      )}
+      {status === 'finished' && repair?.state !== 'confirmed' && dev && (
         <Notice kind="ok">
           Playback finished (this is <strong>not</strong> a delivery confirmation). If the receiver reports missing packets, enter them below and send
           only those; if it detected nothing, send again quietly, move the slider to Reliability (V6 Robust), try V6 Compatibility or the Original V5 modem
@@ -485,7 +494,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
         </Notice>
       )}
       {status === 'stopped' && <Notice kind="warn">Transmission stopped.</Notice>}
-      {plan && !plan.single && (
+      {dev && plan && !plan.single && (
         <div className="buttons">
           <label className="inline">Send only packets <input placeholder="e.g. 3-5, 9" value={selection} disabled={busy} onChange={(ev) => setSelection(ev.target.value)} /></label>
           <button disabled={busy || !selection.trim()} onClick={playSelection}>Send selected packets</button>
@@ -493,7 +502,7 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
       )}
       {error && <Notice kind="error">{error}</Notice>}
 
-      {analysis && e && (
+      {dev && analysis && e && (
         <details>
           <summary>Transmission diagnostics (digital waveform analysis)</summary>
           <p className="small muted">

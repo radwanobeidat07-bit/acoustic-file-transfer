@@ -5,13 +5,14 @@ import { timeLabel, usePlatform } from '../../platform/usePlatform';
 import { formatBytes } from '../../utils/bytes';
 import { IconAttach, IconBack, IconCheck, IconLock, IconOpen, IconSend } from '../shell/icons';
 import { ListenControl } from '../shell/ListenControl';
+import { ChannelsCard } from './ChannelsCard';
 
 const STATE_LABEL: Record<MsgState, string> = {
   queued: 'Queued',
   transmitting: 'Sending…',
   sent: 'Sent acoustically',
   delivered: 'Delivered',
-  unconfirmed: 'Delivery not confirmed',
+  unconfirmed: 'Delivery unconfirmed',
   failed: 'Failed',
   received: '',
 };
@@ -32,7 +33,7 @@ function subtitle(p: ReturnType<typeof usePlatform>, c: Conversation): { text: s
   const secure = !!p.node?.canEncryptTo(c.peer!);
   return secure
     ? { text: 'End-to-end encrypted with this paired device. Delivery is confirmed by an authenticated reply.', secure: true }
-    : { text: 'Not encrypted — pair the devices under Nearby → Trusted devices to encrypt.', secure: false };
+    : { text: 'Not encrypted — pair the devices under Nearby → Pair a device to encrypt.', secure: false };
 }
 
 export function ChatsSection({ openConversation }: { openConversation?: string | null }) {
@@ -56,12 +57,12 @@ export function ChatsSection({ openConversation }: { openConversation?: string |
     <div className={`chats ${current ? 'has-thread' : ''}`}>
       <aside className="chat-list" aria-label="Conversations">
         <div className="chat-list-head">
-          <h2>Chats</h2>
+          <h2>Messages</h2>
           <button type="button" onClick={() => setShowNew((v) => !v)} aria-expanded={showNew}>New</button>
         </div>
         {showNew && (
           <div className="new-chat">
-            <p className="small muted">Devices this one has heard (announce or receive from them under Nearby):</p>
+            <p className="small muted">Devices this one has heard (find them under Nearby):</p>
             {peers.length === 0 && <p className="small">No nearby device heard yet.</p>}
             {peers.map((d) => (
               <button type="button" key={d.id} className="list-row" onClick={() => { const c = node.directConversation(d.id); setActive(c.key); setShowNew(false); }}>
@@ -88,6 +89,7 @@ export function ChatsSection({ openConversation }: { openConversation?: string |
             );
           })}
         </ul>
+        <ChannelsCard onOpen={setActive} />
         <div className="chat-list-foot"><ListenControl compact /></div>
       </aside>
       {current ? <Thread key={current.key} conv={current} onBack={() => setActive(null)} /> : (
@@ -167,6 +169,9 @@ function Thread({ conv, onBack }: { conv: Conversation; onBack: () => void }) {
                 {m.relayed && <span>via relay</span>}
                 {m.outgoing && <span className={`msg-state state-${m.state}`}>{m.state === 'delivered' && <IconCheck size={12} />}{STATE_LABEL[m.state]}{m.read ? ' · read' : ''}</span>}
                 <span className="msg-actions">
+                  {m.outgoing && (m.state === 'unconfirmed' || m.state === 'failed') && conv.kind === 'direct' && (
+                    <button type="button" className="link" title="Send again; if it already arrived, the other device only confirms it (no duplicate)" onClick={() => { p.ensurePlayer(); void node.retryMessage(m.key).catch((e: Error) => setError(e.message)); }}>Send again</button>
+                  )}
                   <button type="button" className="link" onClick={() => setReplyTo(m)}>Reply</button>
                   <button type="button" className="link" onClick={() => void navigator.clipboard?.writeText(m.text)}>Copy</button>
                   <button type="button" className="link" onClick={() => node.deleteMessage(conv.key, m.key)}>Delete</button>

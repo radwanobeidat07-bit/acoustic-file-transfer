@@ -1,4 +1,4 @@
-# Physical testing guide (V9.2)
+# Physical testing guide (V9.3)
 
 Nothing in V9 has been tested on physical devices yet. This guide lists the tests that would turn simulation results into evidence, in priority order. The earlier V8.2 procedure (docs/V8.2.md, "Physical validation") still applies to file transfers.
 
@@ -9,6 +9,29 @@ Nothing in V9 has been tested on physical devices yet. This guide lists the test
 3. Record: device models, OS and browser versions, distance (tape measure), device volume, room (size, furnishings), background noise (silent / speech / music / machinery), and whether the devices face each other.
 4. Phones: turn off Bluetooth audio and headphones. Keep both apps in the foreground.
 5. For every failure, copy the reports: the receiver report and microphone report (Home → Receive), the sender report (Home → Send, after a transfer), and the platform event log (Lab → Diagnostics). Where possible, record the transmission with another recorder and decode it later with Home → Receive → Import WAV. Keep failed trials; don't discard them.
+
+## V9.3 procedure (do this first)
+
+Use the same laptop and phone as before. Record k of n for each step. If a step fails, turn on Developer Mode (Settings) on both devices, open Lab → Diagnostics, and press "Copy diagnostic report" on both. The report names the first stage without activity and contains no keys or message text.
+
+1. **Same version:** both badges read `v9.3 · <same build>`. If a "newer version" bar appears, press Reload to update.
+2. **Microphone:** on both devices press Start listening (Transfer → Receive, or Nearby). The status must say Listening, not "decoder not running".
+3. **Laptop → phone control frame:** in Developer Mode, laptop: Lab → Diagnostics → Send test frame. Phone: the frame is listed as intact.
+4. **Phone → laptop control frame:** the same in reverse. *This is the direction that failed before; if it fails, also try Play quiet test tones on the phone and watch the laptop's spectrum.*
+5. **Mutual discovery:** Nearby → Find devices on the laptop, then on the phone. Each must list the other.
+6. **Two-way connection:** both must show **Connected**. If one shows One-way, press Test connection on it and note the message. In Developer Mode, note "Sending to it with: …"; a 17.5–19 kHz level means the escalation was needed.
+7. **Ten short messages each way:** send them quickly one after another. Count arrivals and "Delivered" ticks separately.
+8. **Files both ways:** Transfer, 50 B and 1 KiB, 3 trials each direction. Note the time and the success card.
+9. **Public channel:** Messages → Channels → create on the laptop. The phone sees it under Channels and joins.
+10. **Channel messages:** 5 each way.
+11. **Private conversation:** pair (Nearby → Pair a device), then 5 messages each way. Each must show the lock.
+12. **Game:** Nearby → Play a game on a Connected device, and play a full game. Both boards must match at the end.
+13. **Distance calibration:** Nearby → Distance. Put the devices at 1.00 m (tape), then press Calibrate. Note the correction or the error message.
+14. **Distance check:** measure at 0.5 m, 1.5 m and 3 m (tape). Note the estimates against the tape.
+15. **Broadcast (if a third device is available):** send one file; all receivers verify it. Then Nearby → Who received your last file?
+16. **iPhone (if available):** repeat steps 2, 4 and 6. Note any "AudioSession" error text exactly.
+
+The physical regression counts as fixed only when steps 3–7 pass on the real devices.
 
 ## 0. V9.2 connectivity procedure (do this first)
 

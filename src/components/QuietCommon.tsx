@@ -29,12 +29,13 @@ export function QuietToggle({ settings, onSettings, disabled }: { settings: AppS
         <input type="checkbox" checked={settings.v5.enabled} disabled={disabled} onChange={(e) => onSettings({ ...settings, v5: { ...settings.v5, enabled: e.target.checked } })} />{' '}
         <strong>Quiet transmission</strong> {settings.v5.enabled ? 'On' : 'Off'}
       </label>
-      <span className="muted small"> — {QUIET_DESCRIPTION}</span>
+      <span className="muted small"> — {settings.v5.enabled ? 'high-frequency sound that most adults barely hear' : 'audible sound (more compatible, clearly hearable)'}</span>
     </div>
   );
 }
 
-export function QuietSafetyNote() {
+export function QuietSafetyNote({ short }: { short?: boolean } = {}) {
+  if (short) return <p className="small muted">Some people and animals can hear these high frequencies: stop if anyone seems bothered.</p>;
   return (
     <p className="small muted">
       Quiet mode uses 17.5–21 kHz sound at a conservative level. Children, young adults and animals may hear frequencies that you cannot — stop

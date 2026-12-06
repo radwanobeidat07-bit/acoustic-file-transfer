@@ -87,7 +87,7 @@ async function flush(): Promise<void> {
   await new Promise((r) => setImmediate(r));
 }
 
-interface Tx { from: number; frame: AppFrame; channel: number; start: number; end: number }
+interface Tx { from: number; frame: AppFrame; channel: number; robust?: boolean; start: number; end: number }
 
 export interface SimNodeSpec {
   id: number;
@@ -124,6 +124,10 @@ export class AcousticMedium {
   halfDuplex = false;
   /** V9.2: extra loss per DIRECTED link "from>to" (asymmetric links: a weak phone speaker, say). */
   directedLoss = new Map<string, number>();
+  /** V9.3: loss per directed link AND transmit configuration "from>to@channel" (overrides directedLoss when set; ".r" suffix: robust). */
+  configLoss = new Map<string, number>();
+  /** V9.3: carrier sense needs this long after a transmission's arrival before it reports "busy" (preamble detection plus capture latency). */
+  senseDelayMs = 0;
   phy: 'protocol' | 'waveform' = 'protocol';
   /** Chirps emitted (global ms) for the chirp model. */
   readonly chirps: Array<{ from: number; kind: 'up' | 'down'; at: number }> = [];
@@ -186,12 +190,12 @@ export class AcousticMedium {
 
   private busyFor(id: number): boolean {
     const t = this.clock.t;
-    return this.onAir.some((x) => x.from !== id && x.start + (this.distance(x.from, id) / 343) * 1000 <= t && t < x.end && this.hears(x.from, id));
+    return this.onAir.some((x) => x.from !== id && x.start + (this.distance(x.from, id) / 343) * 1000 + this.senseDelayMs <= t && t < x.end && this.hears(x.from, id) && (this.directedLoss.get(`${x.from}>${id}`) ?? 0) < 1);
   }
 
   private transmit(from: number, frame: AppFrame, channel: number, robust?: boolean, tail?: 'up' | 'down'): Promise<void> {
     const dur = appAirtimeMs(frame, { channel, robust });
-    const tx: Tx = { from, frame, channel, start: this.clock.t, end: this.clock.t + dur };
+    const tx: Tx = { from, frame, channel, robust, start: this.clock.t, end: this.clock.t + dur };
     this.onAir.push(tx);
     return new Promise((resolve) => {
       this.clock.setTimer(dur, () => {
@@ -215,7 +219,7 @@ export class AcousticMedium {
     const all = [...this.onAir, ...this.finished];
     const collided = all.some((o) => o !== tx && o.from !== to && this.hears(o.from, to) && channelsOverlap(o.channel, tx.channel) && o.start < tx.end && tx.start < o.end);
     const deaf = this.halfDuplex && all.some((o) => o.from === to && o.start < tx.end && tx.start < o.end);
-    const dl = this.directedLoss.get(`${tx.from}>${to}`);
+    const dl = this.configLoss.get(`${tx.from}>${to}@${tx.channel}${tx.robust ? '.r' : ''}`) ?? this.configLoss.get(`${tx.from}>${to}@${tx.channel}`) ?? this.directedLoss.get(`${tx.from}>${to}`);
     const lost = collided || deaf || this.rand() < this.loss || (dl !== undefined && this.rand() < dl);
     this.delivered.push({ from: tx.from, to, id: tx.frame.id, kind: tx.frame.kind, lost, reason: collided ? 'collision' : deaf ? 'receiver was transmitting' : lost ? 'loss' : undefined });
     if (lost) return;

@@ -799,7 +799,7 @@ label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 0.9
 .brand { display: flex; align-items: center; gap: 8px; padding: 0 6px; }
 .brand-mark { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--accent); box-shadow: inset 0 0 0 3px var(--panel), inset 0 0 0 5px var(--accent); }
 .brand-name { font-weight: 650; letter-spacing: 0.01em; }
-.version-badge { margin-left: auto; font-size: 0.72rem; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }
+.version-badge { margin-left: auto; font-size: 0.72rem; font-weight: 600; color: var(--text); background: transparent; border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .sidebar nav { display: flex; flex-direction: column; gap: 2px; }
 .nav-item { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: var(--radius); color: var(--muted); }
 .nav-item:hover:not(:disabled) { background: var(--surface); color: var(--fg); }
@@ -835,6 +835,21 @@ label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 0.9
 .tag { font-size: 0.75rem; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }
 .tag.ok { color: var(--ok); border-color: var(--ok); }
 .tag.warn { color: var(--warn); border-color: var(--warn); }
+/* V9.3 simplified sections */
+.topbar-settings { margin-left: 4px; color: var(--muted); min-width: 40px; min-height: 40px; display: inline-flex; align-items: center; justify-content: center; }
+.topbar-settings.active { color: var(--accent); }
+.nav-secondary { margin-top: 12px; border-top: 1px solid var(--border); border-radius: 0; padding-top: 12px; }
+.row.between { justify-content: space-between; align-items: center; }
+.empty-state { color: var(--muted); padding: 16px 0; }
+.inline-panel { flex-basis: 100%; margin-top: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+.steps { padding-left: 20px; display: flex; flex-direction: column; gap: 12px; margin: 8px 0; }
+.steps .row { margin-top: 6px; }
+.channels-card { padding: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.channels-card h3 { margin: 0; font-size: 1rem; }
+.plain-list { list-style: none; margin: 0; padding: 0; }
+.mono-ish { font-variant-numeric: tabular-nums; }
+.tech { border-top: 1px dashed var(--border); margin-top: 12px; padding-top: 8px; }
+.status-line { font-weight: 600; margin: 8px 0 4px; }
 /* V9.2 diagnostic ladder */
 .ladder { margin: 8px 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 0.9rem; }
 .ladder li.pass::marker { color: var(--ok); }
@@ -934,11 +949,12 @@ label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 0.9
   .app { grid-template-columns: 1fr; padding-bottom: calc(60px + env(safe-area-inset-bottom)); }
   .sidebar { display: none; }
   .topbar { display: flex; align-items: center; gap: 8px; position: sticky; top: 0; z-index: 10; padding: 8px 12px; padding-top: calc(8px + env(safe-area-inset-top)); background: var(--panel); border-bottom: 1px solid var(--border); }
-  .topbar .version-badge { margin-left: 0; font-size: 0.78rem; color: var(--text); }
+  .topbar .version-badge { margin-left: 0; font-size: 0.75rem; color: var(--text); }
+  .topbar .brand-name { font-size: 1rem; }
   .topbar-status { margin-left: auto; color: var(--muted); white-space: nowrap; }
   .update-bar { margin: 10px 12px 0; }
   .section-pad { padding: 14px 12px 24px; }
-  .bottom-nav { display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; background: var(--surface); border-top: 1px solid var(--border); padding-bottom: env(safe-area-inset-bottom); }
+  .bottom-nav { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; background: var(--surface); border-top: 1px solid var(--border); padding-bottom: env(safe-area-inset-bottom); }
   .bottom-nav button { position: relative; border: 0; border-radius: 0; background: none; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 0 6px; font-size: 0.7rem; color: var(--muted); min-height: 56px; }
   .bottom-nav button.active { color: var(--accent); font-weight: 600; }
   .bottom-nav .badge { position: absolute; top: 4px; left: calc(50% + 6px); margin: 0; }

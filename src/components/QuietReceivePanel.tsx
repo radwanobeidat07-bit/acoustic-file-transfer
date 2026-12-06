@@ -25,6 +25,7 @@ import { bandEdges, getQ6Profile, Q6_BANDS } from '../modem/quiet6/params';
 import { platform } from '../platform/runtime';
 import type { DecoderState } from '../audio/pipelineHealth';
 import { v82ReceiverMode } from '../diagFlags';
+import { useDeveloperMode } from '../useDeveloperMode';
 import type { Q6Snapshot } from '../transfer/engine';
 
 const db = (x: number | null | undefined, d = 1) => (x == null || !Number.isFinite(x) ? '—' : `${x.toFixed(d)} dB`);
@@ -133,6 +134,7 @@ function receiverState(a: {
 }
 
 export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings; onBusy: (b: boolean) => void }) {
+  const dev = useDeveloperMode();
   const env = useMemo(() => checkEnvironment(), []);
   const [listening, setListening] = useState(false);
   const [mic, setMic] = useState<MicInfo | null>(null);
@@ -190,7 +192,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           try {
             const store = securityStore();
             const me = await store.peekIdentity();
-            if (!me) throw new OpenError('unknown-sender', 'An encrypted file arrived, but this device has never been paired. Pair the devices under Nearby → Trusted devices, then ask the sender to send again.');
+            if (!me) throw new OpenError('unknown-sender', 'An encrypted file arrived, but this device has never been paired. Pair the devices under Nearby → Pair a device, then ask the sender to send again.');
             const o = await openFile(me, await store.trusted(), f.bytes, new ReplayGuard(securityKv()), { maxSize: maxSizeRef.current });
             const url = urls.current.get(String(f.transferId), () => new Blob([o.bytes.buffer as ArrayBuffer], { type: o.mime || 'application/octet-stream' }));
             acceptSecure?.();
@@ -328,22 +330,23 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
 
   return (
     <section className="panel">
-      <h2>{auto ? 'Receive (automatic: quiet and audible)' : 'Receive quietly'}</h2>
-      <Notice kind="info">
+      {dev && <h2>{auto ? 'Receive (automatic: quiet and audible)' : 'Receive quietly'}</h2>}
+      {!dev && <p className="small muted">Press Start listening, then send from the other device. Quiet and audible files are both recognised; a file is offered only after its integrity check passes.</p>}
+      {dev && <Notice kind="info">
         {auto
           ? `Automatic receiver: no mode to choose — quiet (V6, V5) and audible one-way (V1, V2) transmissions are recognised by their own signatures. ${settings.v7.answerRepairs ? 'This device only transmits a short quiet reply when a V7.1 quiet sender asks for one (“done” or what is missing); it never transmits otherwise.' : 'This device only listens; it never transmits.'}`
           : `${QUIET_DESCRIPTION} The sending device must also have Quiet transmission on.`}{' '}
         A file is offered only after its SHA-256 matches.
-      </Notice>
-      <QuietSafetyNote />
+      </Notice>}
+      <QuietSafetyNote short={!dev} />
       {env.problems.map((p) => <Notice kind="error" key={p}>{p}</Notice>)}
       {!canListen && <Notice kind="error">No valid quiet profile to listen for{listen.errors.length ? `: ${listen.errors.join('; ')}` : ''}.</Notice>}
 
       <div className="buttons">
         <button className="primary" disabled={listening || starting || importing || !canListen || !env.getUserMedia} onClick={start}>Start listening</button>
         <button disabled={!listening && !starting} onClick={stop}>Stop listening</button>
-        <button disabled={importing} onClick={() => wavInput.current?.click()}>{importing ? 'Decoding…' : 'Import WAV…'}</button>
-        <button disabled={listening || importing} onClick={reset}>Clear</button>
+        {dev && <button disabled={importing} onClick={() => wavInput.current?.click()}>{importing ? 'Decoding…' : 'Import WAV…'}</button>}
+        {dev && <button disabled={listening || importing} onClick={reset}>Clear</button>}
         <input ref={wavInput} type="file" hidden accept=".wav,audio/wav,audio/x-wav" onChange={(e) => { void importWav(e.target.files?.[0]); e.target.value = ''; }} />
       </div>
       {(() => {
@@ -359,7 +362,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       {shown && <SuccessCard file={shown} onDismiss={() => setShownId(null)} />}
       {micErr && <Notice kind="error">{micErr.message}</Notice>}
       {securityError && <Notice kind="error"><strong>Security verification failed.</strong> {securityError}</Notice>}
-      {micDiag && (
+      {micDiag && (dev || micErr) && (
         <details open={!!micErr}>
           <summary>Microphone and audio diagnostics</summary>
           <pre className="small diag-text">{micDiagnosticsText(receiverRef.current?.diagnostics ?? micDiag)}</pre>
@@ -369,7 +372,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
         </details>
       )}
 
-      <div className="stats">
+      {dev && <div className="stats">
         <Stat label="Source">{source === 'mic' ? (listening ? 'microphone (live)' : 'microphone (stopped)') : source === 'wav' ? 'imported WAV' : '—'}</Stat>
         <Stat label="Sample rate">{snap ? `${snap.sampleRate} Hz` : mic ? `${mic.sampleRate} Hz` : '—'}</Stat>
         <Stat label="Listening for">{auto ? `every type: V6 + ${listen.profiles.length ? 'V5 quiet + ' : ''}V1/V2 audible (automatic)` : v6 ? `V6 (all profiles)${listen.profiles.length ? ` + ${listen.profiles.length} V5 profiles` : ''}` : listen.profiles.length === 1 ? listen.profiles[0].name : `${listen.profiles.length} quiet profiles`}</Stat>
@@ -388,22 +391,22 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           );
         })()}
         <Stat label="Last frame">{snap?.lastFrame ? `${snap.lastFrame.type} · tone contrast ${snap.lastFrame.contrastDb.toFixed(1)} dB · sync ${(snap.lastFrame.preambleScore * 100).toFixed(0)} %` : '—'}</Stat>
-      </div>
-      {v6 && snap?.quiet6 && <Q6Diagnostics q={snap.quiet6} />}
-      {auto && snap?.gate && (
+      </div>}
+      {dev && v6 && snap?.quiet6 && <Q6Diagnostics q={snap.quiet6} />}
+      {dev && auto && snap?.gate && (
         <p className="small muted">
           Automatic receiver: audible decoders {snap.gate.open ? 'running (sound below 12 kHz)' : 'asleep (no audible activity)'} · woken {snap.gate.opens}× ·
           active {snap.gate.totalSeconds ? Math.round((snap.gate.openSeconds / snap.gate.totalSeconds) * 100) : 0} % of the time. Audible V3/V4 senders are
           decoded passively: this receiver never transmits, so they cannot get a confirmation.
         </p>
       )}
-      {snap && (snap.input.gaps > 0 || (snap.repairReplies?.length ?? 0) > 0) && (
+      {dev && snap && (snap.input.gaps > 0 || (snap.repairReplies?.length ?? 0) > 0) && (
         <p className="small muted">
           {snap.input.gaps > 0 ? `Audio input gaps: ${snap.input.gaps} (${snap.input.lostSamples} samples lost before the decoder). ` : ''}
           {snap.repairReplies?.length ? `Quiet replies sent to the sender: ${snap.repairReplies.map((r) => `${r.message === 'done' ? 'done' : `need ${r.needed}${r.noMeta ? ' + description' : ''}`}${r.playEndT == null ? (r.playStartT == null ? ' (queued)' : ' (playing)') : ''}`).join(', ')}.` : ''}
         </p>
       )}
-      {snap && ((snap.repairReplies?.length ?? 0) > 0 || (snap.repairTrailers?.length ?? 0) > 0 || snap.quiet6) && (
+      {dev && snap && ((snap.repairReplies?.length ?? 0) > 0 || (snap.repairTrailers?.length ?? 0) > 0 || snap.quiet6) && (
         <div className="buttons">
           <button
             onClick={() => {
@@ -430,7 +433,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           {copied && <span className="small muted">{copied}</span>}
         </div>
       )}
-      {mic && (
+      {dev && mic && (
         <p className="small muted">
           Microphone: {mic.label || 'default'} · echo cancellation {String(mic.applied.echoCancellation ?? 'unknown')} · noise suppression{' '}
           {String(mic.applied.noiseSuppression ?? 'unknown')} · auto gain {String(mic.applied.autoGainControl ?? 'unknown')} (requested: all off; browsers may
@@ -438,7 +441,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
         </p>
       )}
       {unsupportedAtMic.length > 0 && <Notice kind="warn">At {mic?.sampleRate} Hz these profiles cannot be received: {unsupportedAtMic.join('; ')}.</Notice>}
-      {listen.skipped.length > 0 && <p className="small muted">Not listened for (unsupported): {listen.skipped.join('; ')}</p>}
+      {dev && listen.skipped.length > 0 && <p className="small muted">Not listened for (unsupported): {listen.skipped.join('; ')}</p>}
 
       {t && t.status !== 'verified' && snap && (
         <>
@@ -465,7 +468,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       {error && <Notice kind="error">{error}</Notice>}
       <ReceivedList files={files.filter((f) => f.transferId !== shownId)} onRemove={removeFile} />
 
-      {spectrum && (
+      {dev && spectrum && (
         <details open>
           <summary>Input spectrum (microphone, digital levels)</summary>
           <SpectrumChart analysis={spectrum.analysis} loHz={bandShown.loHz} hiHz={bandShown.hiHz} title={`Last ${spectrum.analysis.seconds.toFixed(2)} s of microphone input (raw)`} />
@@ -476,6 +479,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           <p className="small muted">These are recorded sample levels (they include the microphone and browser processing), not sound-pressure measurements.</p>
         </details>
       )}
+      {dev && (
       <details>
         <summary>Frequency compatibility test results</summary>
         <p className="small">
@@ -507,6 +511,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
         )}
         <p className="small muted">Bands: {QUIET_BANDS.map((b) => b.name).join(' · ')}</p>
       </details>
+      )}
     </section>
   );
 }

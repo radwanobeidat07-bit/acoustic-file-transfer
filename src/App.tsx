@@ -12,7 +12,8 @@ import { ChatsSection } from './components/chats/ChatsSection';
 import { NearbySection, type NavTarget } from './components/nearby/NearbySection';
 import { SettingsSection } from './components/settings/SettingsSection';
 import { Onboarding } from './components/shell/Onboarding';
-import { IconChat, IconHome, IconLab, IconNearby, IconSettings } from './components/shell/icons';
+import { IconChat, IconLab, IconNearby, IconSettings, IconWave } from './components/shell/icons';
+import { useDeveloperMode } from './useDeveloperMode';
 import { usePlatform } from './platform/usePlatform';
 import { platform } from './platform/runtime';
 import { loadSettings, maxFileSize, quietAmplitude, saveSettings, type AppSettings } from './settings';
@@ -23,19 +24,20 @@ import { applyUpdate, onUpdateState, updateState } from './swUpdate';
 const LabSection = lazy(() => import('./components/lab/LabSection').then((m) => ({ default: m.LabSection })));
 
 type Section = NavTarget['section'];
-const SECTIONS: Array<{ key: Section; label: string; icon: (p: { label?: string }) => React.JSX.Element }> = [
-  { key: 'home', label: 'Home', icon: IconHome },
-  { key: 'chats', label: 'Chats', icon: IconChat },
+// V9.3: three consumer sections; Settings is the gear; the Engineering Lab appears in Developer Mode.
+const SECTIONS: Array<{ key: Section; label: string; icon: (p: { label?: string }) => React.JSX.Element; dev?: boolean }> = [
+  { key: 'home', label: 'Transfer', icon: IconWave },
+  { key: 'chats', label: 'Messages', icon: IconChat },
   { key: 'nearby', label: 'Nearby', icon: IconNearby },
-  { key: 'lab', label: 'Lab', icon: IconLab },
-  { key: 'settings', label: 'Settings', icon: IconSettings },
+  { key: 'lab', label: 'Lab', icon: IconLab, dev: true },
 ];
+const ALL_KEYS: Section[] = ['home', 'chats', 'nearby', 'lab', 'settings'];
 
 function initialSection(): { section: Section; home: 'send' | 'receive' } {
   const h = location.hash.replace('#', '');
   if (h === 'receive') return { section: 'home', home: 'receive' };
   if (h === 'secure') return { section: 'nearby', home: 'send' };
-  if (SECTIONS.some((s) => s.key === h)) return { section: h as Section, home: 'send' };
+  if (ALL_KEYS.includes(h as Section)) return { section: h as Section, home: 'send' };
   return { section: 'home', home: 'send' };
 }
 
@@ -76,6 +78,8 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
   const p = usePlatform();
+  const dev = useDeveloperMode();
+  const sections = SECTIONS.filter((s) => !s.dev || dev);
   const [upd, setUpd] = useState(updateState);
   useEffect(() => onUpdateState(setUpd), []);
 
@@ -107,13 +111,17 @@ export function App() {
           <span className="version-badge" title={APP_VERSION_LABEL}>{HEADER_VERSION}</span>
         </div>
         <nav>
-          {SECTIONS.map((s) => (
+          {sections.map((s) => (
             <button key={s.key} type="button" className={`nav-item ${section === s.key ? 'active' : ''}`} aria-current={section === s.key ? 'page' : undefined} onClick={() => navigate({ section: s.key })}>
               <s.icon />
               <span>{s.label}</span>
               {s.key === 'chats' && unread > 0 && <span className="badge" aria-label={`${unread} unread`}>{unread}</span>}
             </button>
           ))}
+          <button type="button" className={`nav-item nav-secondary ${section === 'settings' ? 'active' : ''}`} aria-current={section === 'settings' ? 'page' : undefined} onClick={() => navigate({ section: 'settings' })}>
+            <IconSettings />
+            <span>Settings</span>
+          </button>
         </nav>
         <div className="sidebar-foot small">
           <div><span className={`status-dot ${listening ? 'status-on' : 'status-off'}`} aria-hidden="true" /> {listening ? 'Listening' : 'Microphone off'}</div>
@@ -126,6 +134,7 @@ export function App() {
         <span className="brand-name">Acoustic</span>
         <span className="version-badge" title={APP_VERSION_LABEL}>{HEADER_VERSION}</span>
         <span className="topbar-status small"><span className={`status-dot ${listening ? 'status-on' : 'status-off'}`} aria-hidden="true" /> {listening ? 'Listening' : 'Mic off'}</span>
+        <button type="button" className={`icon-button topbar-settings ${section === 'settings' ? 'active' : ''}`} aria-label="Settings" aria-current={section === 'settings' ? 'page' : undefined} onClick={() => navigate({ section: 'settings' })}><IconSettings /></button>
       </header>
       <main className="content">
         {upd.available && (
@@ -140,11 +149,11 @@ export function App() {
         <div hidden={section !== 'home'}><Home settings={settings} setSettings={setSettings} busy={busy} onBusy={onBusy} mode={homeMode} setMode={setHomeMode} /></div>
         {section === 'chats' && <ChatsSection openConversation={nav.section === 'chats' ? nav.conversation ?? null : null} />}
         {section === 'nearby' && <NearbySection settings={settings} onBusy={onBusy} navigate={navigate} />}
-        {section === 'lab' && <Suspense fallback={<p className="section-pad muted">Loading…</p>}><LabSection settings={settings} onSettings={setSettings} onBusy={onBusy} busy={busy} initial={nav.section === 'lab' ? nav.lab : undefined} invitePeer={nav.section === 'lab' ? nav.invitePeer : undefined} /></Suspense>}
+        {section === 'lab' && <Suspense fallback={<p className="section-pad muted">Loading…</p>}><LabSection settings={settings} onSettings={setSettings} onBusy={onBusy} busy={busy} initial={nav.section === 'lab' ? nav.lab : undefined} invitePeer={nav.section === 'lab' ? nav.invitePeer : undefined} consumer={!dev} /></Suspense>}
         {section === 'settings' && <SettingsSection settings={settings} onSettings={setSettings} busy={busy} />}
       </main>
       <nav className="bottom-nav" aria-label="Main navigation">
-        {SECTIONS.map((s) => (
+        {sections.map((s) => (
           <button key={s.key} type="button" className={section === s.key ? 'active' : ''} aria-current={section === s.key ? 'page' : undefined} onClick={() => navigate({ section: s.key })}>
             <s.icon />
             <span>{s.label}</span>

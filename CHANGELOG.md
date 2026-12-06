@@ -2,6 +2,44 @@
 
 Earlier versions (V1–V8.2) are described in README.md and in docs/V3.md … docs/V8.2.md.
 
+## 9.3.0 (2026-12-06), stabilisation release, not physically tested
+
+Based on preliminary physical feedback:
+- the phone discovered the laptop, but not the other way round;
+- 2 of 3 laptop → phone messages arrived;
+- distance calibration did nothing;
+- the interface was too complicated.
+
+Frame formats are unchanged; the file-transfer path is unchanged.
+
+### Fixed
+- **Consecutive messages lost under half duplex** (confirmed in simulation). A sender played its next queued frame immediately, over the receiver's acknowledgement of the previous one. A device cannot hear while it plays, so frames and acknowledgements were lost; when the receiver could not sense the sender in time, its own acknowledgement destroyed the next message.
+  - In a half-duplex simulation with a 400 ms carrier-sense delay, 3 quick laptop → phone messages with a dead return link arrived 48/60 times; with both directions working, only 16/60 were confirmed.
+  - With response windows: 60/60 arrive, 60/60 confirmed when both directions work, and honest "unconfirmed" when the return link is dead.
+- **Collisions:** retries now have growing random back-off, and up to 3 retries instead of 2.
+- **Distance calibration was not a calibration:** it was a number field with instructions. Calibrate now runs real exchanges at a distance the user measured, and stores the pair offset.
+  - Measuring checks its prerequisites first (listening, ranging support, a verified two-way link).
+  - It stops after 2 unanswered exchanges with the reason, instead of ~30 s of apparent inactivity, and can be cancelled.
+- **A React hook was called after an early return in Nearby** (render-order bug).
+
+### Added
+- **Direction-specific transmit levels.** Main/automatic → Main/robust → 17.5–19 kHz/robust, per peer, raised on evidence that the peer does not hear this device; retries step up a level. All quiet bands; nothing audible.
+- **Link states and connection test:** "Connecting…", "Expired", and per-direction details in Developer Mode. Test connection reports each direction in plain words.
+- **Send again** for unconfirmed or failed direct messages. It reuses the same id, so a receiver that already has the message only re-confirms it; encrypted messages are never resent unencrypted.
+- **Settings → About:** implemented and experimental features, release notes. Plus VERSION_STATUS.md with the full V1–V30 audit.
+
+### Interface
+- **Navigation:** Transfer, Messages, Nearby, plus a Settings gear. The Lab is only in Developer Mode (off by default).
+- **Transfer:** profiles, hashes, packet counts, volume, WAV export and diagnostics moved to Developer Mode. The safety note is now one line, and the success card is unchanged.
+- **Nearby:** devices first, with actions that fit the state (Test connection, Message, Play a game, Distance). Pairing is collapsed. Channels moved to Messages.
+- **Messages:** a Channels area (create, join, leave public channels; experimental private channels).
+
+### Tests
+- **New suites:** `v93link` (8, including a waveform escalation test) and `v93ranging` (6).
+- **Simulator:** carrier-sense delay and per-configuration loss.
+- **Updated:** UI smoke tests updated for the new shell.
+- **Tooling:** `tools/ui-shots.mjs` (phone and desktop screenshots, overflow check).
+
 ## 9.2.0 (2026-12-06), critical connectivity release, not physically tested
 
 Bug-fix release after reports that a phone showed 0 / 0 frames and the devices did not discover each other. Unrelated features were frozen. The modem, decoder and file transfer layer are unchanged since V8.2. The symptom was not reproduced on the development PC, so the physical fix is unconfirmed (HANDOFF.md §1).
