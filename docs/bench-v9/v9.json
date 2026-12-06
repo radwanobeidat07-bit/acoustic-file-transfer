@@ -1,0 +1,333 @@
+{
+  "generated": "2026-12-06T02:15:06.530Z",
+  "note": "simulation only; not physical",
+  "airtime": {
+    "text": [
+      {
+        "textBytes": 5,
+        "plainFrameBytes": 29,
+        "secureFrameBytes": 57,
+        "plainAirMs": 787,
+        "secureAirMs": 734
+      },
+      {
+        "textBytes": 40,
+        "plainFrameBytes": 64,
+        "secureFrameBytes": 92,
+        "plainAirMs": 787,
+        "secureAirMs": 974
+      },
+      {
+        "textBytes": 100,
+        "plainFrameBytes": 124,
+        "secureFrameBytes": 152,
+        "plainAirMs": 1187,
+        "secureAirMs": 1374
+      },
+      {
+        "textBytes": 160,
+        "plainFrameBytes": 184,
+        "secureFrameBytes": 212,
+        "plainAirMs": 1587,
+        "secureAirMs": 1774
+      }
+    ],
+    "ackAirMs": 654
+  },
+  "latency": [
+    {
+      "case": "short, plain, protocol",
+      "trials": 20,
+      "delivered": 20,
+      "medianMs": 1945,
+      "p90Ms": 1995
+    },
+    {
+      "case": "short, encrypted, protocol",
+      "trials": 20,
+      "delivered": 20,
+      "medianMs": 1892,
+      "p90Ms": 1942
+    },
+    {
+      "case": "160 B, plain, protocol",
+      "trials": 10,
+      "delivered": 10,
+      "medianMs": 2698,
+      "p90Ms": 2744
+    },
+    {
+      "case": "600 B (4 fragments), plain, protocol",
+      "trials": 10,
+      "delivered": 10,
+      "medianMs": 7019,
+      "p90Ms": 7053
+    },
+    {
+      "case": "short, plain, waveform 1 m",
+      "trials": 4,
+      "delivered": 4,
+      "medianMs": 1887,
+      "p90Ms": 1984
+    },
+    {
+      "case": "short, encrypted, waveform 2 m",
+      "trials": 4,
+      "delivered": 4,
+      "medianMs": 1840,
+      "p90Ms": 1937
+    }
+  ],
+  "loss": [
+    {
+      "loss": 0,
+      "states": {
+        "delivered": 20
+      },
+      "medianDeliveredMs": 1979
+    },
+    {
+      "loss": 0.1,
+      "states": {
+        "delivered": 20
+      },
+      "medianDeliveredMs": 2008
+    },
+    {
+      "loss": 0.2,
+      "states": {
+        "delivered": 18,
+        "unconfirmed": 2
+      },
+      "medianDeliveredMs": 2014
+    },
+    {
+      "loss": 0.3,
+      "states": {
+        "delivered": 16,
+        "unconfirmed": 4
+      },
+      "medianDeliveredMs": 2038
+    },
+    {
+      "loss": 0.4,
+      "states": {
+        "delivered": 15,
+        "unconfirmed": 5
+      },
+      "medianDeliveredMs": 2053
+    }
+  ],
+  "broadcast": [
+    {
+      "receivers": 2,
+      "loss": 0,
+      "trials": 10,
+      "meanHeard": 2,
+      "meanReceipts": 2,
+      "receiptRoundMs": 7607
+    },
+    {
+      "receivers": 2,
+      "loss": 0.15,
+      "trials": 10,
+      "meanHeard": 1.6,
+      "meanReceipts": 1.4,
+      "receiptRoundMs": 7607
+    },
+    {
+      "receivers": 5,
+      "loss": 0,
+      "trials": 10,
+      "meanHeard": 5,
+      "meanReceipts": 4.2,
+      "receiptRoundMs": 7607
+    },
+    {
+      "receivers": 5,
+      "loss": 0.15,
+      "trials": 10,
+      "meanHeard": 3.9,
+      "meanReceipts": 3.2,
+      "receiptRoundMs": 7607
+    },
+    {
+      "receivers": 8,
+      "loss": 0,
+      "trials": 10,
+      "meanHeard": 8,
+      "meanReceipts": 6.2,
+      "receiptRoundMs": 9407
+    },
+    {
+      "receivers": 8,
+      "loss": 0.15,
+      "trials": 10,
+      "meanHeard": 6.9,
+      "meanReceipts": 4.9,
+      "receiptRoundMs": 9407
+    }
+  ],
+  "processing": {
+    "audioSeconds": 35.72,
+    "decodeMs": 690,
+    "realTimeFactor": 51.8,
+    "allFourBands": true,
+    "verified": true,
+    "sealOpenMicroseconds": 107
+  },
+  "ranging": [
+    {
+      "distanceM": 0.3,
+      "noiseRms": 0.003,
+      "valid": 12,
+      "failed": 0,
+      "medianErrCm": 0.3,
+      "p90ErrCm": 0.3
+    },
+    {
+      "distanceM": 0.3,
+      "noiseRms": 0.02,
+      "valid": 12,
+      "failed": 0,
+      "medianErrCm": 0.3,
+      "p90ErrCm": 0.3
+    },
+    {
+      "distanceM": 0.5,
+      "noiseRms": 0.003,
+      "valid": 12,
+      "failed": 0,
+      "medianErrCm": 0.3,
+      "p90ErrCm": 0.3
+    },
+    {
+      "distanceM": 0.5,
+      "noiseRms": 0.02,
+      "valid": 12,
+      "failed": 0,
+      "medianErrCm": 0.3,
+      "p90ErrCm": 0.3
+    },
+    {
+      "distanceM": 1,
+      "noiseRms": 0.003,
+      "valid": 12,
+      "failed": 0,
+      "medianErrCm": 0.3,
+      "p90ErrCm": 0.3
+    },
+    {
+      "distanceM": 1,
+      "noiseRms": 0.02,
+      "valid": 12,
+      "failed": 0,
+      "medianErrCm": 0.3,
+      "p90ErrCm": 0.3
+    },
+    {
+      "distanceM": 2,
+      "noiseRms": 0.003,
+      "valid": 12,
+      "failed": 0,
+      "medianErrCm": 0.3,
+      "p90ErrCm": 0.3
+    },
+    {
+      "distanceM": 2,
+      "noiseRms": 0.02,
+      "valid": 12,
+      "failed": 0,
+      "medianErrCm": 0.3,
+      "p90ErrCm": 0.3
+    },
+    {
+      "distanceM": 3,
+      "noiseRms": 0.003,
+      "valid": 12,
+      "failed": 0,
+      "medianErrCm": 0.3,
+      "p90ErrCm": 0.3
+    },
+    {
+      "distanceM": 3,
+      "noiseRms": 0.02,
+      "valid": 12,
+      "failed": 0,
+      "medianErrCm": 0.3,
+      "p90ErrCm": 0.3
+    },
+    {
+      "distanceM": 5,
+      "noiseRms": 0.003,
+      "valid": 12,
+      "failed": 0,
+      "medianErrCm": 0.3,
+      "p90ErrCm": 0.3
+    },
+    {
+      "distanceM": 5,
+      "noiseRms": 0.02,
+      "valid": 12,
+      "failed": 0,
+      "medianErrCm": 0.3,
+      "p90ErrCm": 0.3
+    }
+  ],
+  "delta": [
+    {
+      "fileBytes": 10051,
+      "manifestBytes": 997,
+      "deltaBytes": 408,
+      "wholeFileAirSec": 67,
+      "syncAirSec": 9.4,
+      "computeMs": 3,
+      "applyMs": 1
+    },
+    {
+      "fileBytes": 50051,
+      "manifestBytes": 4741,
+      "deltaBytes": 408,
+      "wholeFileAirSec": 333.7,
+      "syncAirSec": 34.3,
+      "computeMs": 3,
+      "applyMs": 0
+    },
+    {
+      "fileBytes": 200051,
+      "manifestBytes": 9433,
+      "deltaBytes": 664,
+      "wholeFileAirSec": 1333.7,
+      "syncAirSec": 67.3,
+      "computeMs": 9,
+      "applyMs": 2
+    }
+  ],
+  "profiles": [
+    {
+      "firstPassLosses": "0.05",
+      "learnedLoss": 0.05,
+      "automaticStartsRobust": false
+    },
+    {
+      "firstPassLosses": "0.2",
+      "learnedLoss": 0.2,
+      "automaticStartsRobust": false
+    },
+    {
+      "firstPassLosses": "0.45",
+      "learnedLoss": 0.45,
+      "automaticStartsRobust": true
+    },
+    {
+      "firstPassLosses": "0.6, 0.1",
+      "learnedLoss": 0.348,
+      "automaticStartsRobust": true
+    },
+    {
+      "firstPassLosses": "0.1, 0.1, 0.6",
+      "learnedLoss": 0.269,
+      "automaticStartsRobust": false
+    }
+  ]
+}

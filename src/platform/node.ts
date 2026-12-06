@@ -16,7 +16,7 @@
  * every fragment arrives from the recipient (authenticated when the message was encrypted).
  * Room and open broadcast messages have no acknowledgement and end as "sent acoustically".
  */
-import { AppKind, BROADCAST, decodeApp, openApp, sealApp, type AppFrame, type AppHeader, type DecodedApp } from './appFrame';
+import { AEAD_NONCE, AEAD_TAG, AppKind, BROADCAST, decodeApp, openApp, sealApp, type AppFrame, type AppHeader, type DecodedApp } from './appFrame';
 import { appAirtimeMs } from './air';
 import {
   Cap, decodeAck, decodeConfig, decodeGame, decodeHello, decodeRange, decodeRead, decodeReceipt, decodeRoom, decodeText, encodeAck, encodeGame, encodeHello,
@@ -447,7 +447,9 @@ export class PlatformNode {
         // Wait for the acknowledgement: turnaround + jitter + its air time + margin; with relaying
         // allowed, two more hops (relay hold-off + forwarded air time, there and back).
         const relayed = !!frames[0].relay;
-        const wait = TURNAROUND_MS + ACK_JITTER_MS + 900 + 600 + (relayed ? 2 * (RELAY_HOLD_MAX_MS + appAirtimeMs(frames[frames.length - 1])) : 0);
+        // The acknowledgement's own air time: an encrypted ACK carries 28 more bytes (nonce + tag).
+        const ackAir = appAirtimeMs({ kind: AppKind.Ack, secure: frames[0].secure, src: frames[0].dst, dst: this.id, chan: frames[0].chan, id: 0, payload: new Uint8Array(5 + (frames[0].secure ? AEAD_NONCE + AEAD_TAG : 0)) }, { robust: true });
+        const wait = TURNAROUND_MS + ACK_JITTER_MS + ackAir + 600 + (relayed ? 2 * (RELAY_HOLD_MAX_MS + appAirtimeMs(frames[frames.length - 1])) : 0);
         g.timer = this.io.setTimer(wait, () => {
           g.timer = null;
           if (g.done) return;
@@ -498,6 +500,13 @@ export class PlatformNode {
     if (!t) return void this.stats.malformed++;
     const key = `${f.src}:${f.id}`;
     const forMe = f.dst === this.id;
+    // No downgrade: with encryption on, a direct message claiming to come from a paired device
+    // must be authenticated. A plain one could be forged by anyone in range; it is dropped.
+    if (forMe && !secure && this.canEncryptTo(f.src)) {
+      this.stats.authFailures++;
+      this.ev(`unencrypted message claiming to be from paired device ${this.peerName(f.src)} dropped`);
+      return;
+    }
     const done = this.completed.get(key);
     if (done) {
       this.stats.duplicates++;

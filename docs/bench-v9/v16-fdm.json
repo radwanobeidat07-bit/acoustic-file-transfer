@@ -1,0 +1,330 @@
+{
+  "size": 4096,
+  "note": "simulation; equal total transmit power; one-way with 25 % recovery packets",
+  "rows": [
+    {
+      "channel": "steady20",
+      "variant": "main · Speed DQPSK r2/3",
+      "trial": 1,
+      "airSec": 34.99,
+      "ok": true,
+      "doneSec": 26.86,
+      "goodputBps": 1220
+    },
+    {
+      "channel": "steady20",
+      "variant": "main · Speed DQPSK r2/3",
+      "trial": 2,
+      "airSec": 34.99,
+      "ok": true,
+      "doneSec": 26.86,
+      "goodputBps": 1220
+    },
+    {
+      "channel": "steady20",
+      "variant": "main · Speed DQPSK r2/3",
+      "trial": 3,
+      "airSec": 34.99,
+      "ok": true,
+      "doneSec": 26.86,
+      "goodputBps": 1220
+    },
+    {
+      "channel": "steady20",
+      "variant": "main · Automatic DQPSK r1/2",
+      "trial": 1,
+      "airSec": 45.42,
+      "ok": true,
+      "doneSec": 34.93,
+      "goodputBps": 938
+    },
+    {
+      "channel": "steady20",
+      "variant": "main · Automatic DQPSK r1/2",
+      "trial": 2,
+      "airSec": 45.42,
+      "ok": true,
+      "doneSec": 34.93,
+      "goodputBps": 938
+    },
+    {
+      "channel": "steady20",
+      "variant": "main · Automatic DQPSK r1/2",
+      "trial": 3,
+      "airSec": 45.42,
+      "ok": true,
+      "doneSec": 34.93,
+      "goodputBps": 938
+    },
+    {
+      "channel": "steady20",
+      "variant": "A+B · DQPSK r1/2",
+      "trial": 1,
+      "airSec": 30.24,
+      "ok": true,
+      "doneSec": 21.53,
+      "goodputBps": 1522
+    },
+    {
+      "channel": "steady20",
+      "variant": "A+B · DQPSK r1/2",
+      "trial": 2,
+      "airSec": 30.24,
+      "ok": true,
+      "doneSec": 21.53,
+      "goodputBps": 1522
+    },
+    {
+      "channel": "steady20",
+      "variant": "A+B · DQPSK r1/2",
+      "trial": 3,
+      "airSec": 30.24,
+      "ok": true,
+      "doneSec": 21.53,
+      "goodputBps": 1522
+    },
+    {
+      "channel": "steady20",
+      "variant": "A+B · DQPSK r2/3",
+      "trial": 1,
+      "airSec": 24.29,
+      "ok": true,
+      "doneSec": 17.18,
+      "goodputBps": 1907
+    },
+    {
+      "channel": "steady20",
+      "variant": "A+B · DQPSK r2/3",
+      "trial": 2,
+      "airSec": 24.29,
+      "ok": true,
+      "doneSec": 17.18,
+      "goodputBps": 1907
+    },
+    {
+      "channel": "steady20",
+      "variant": "A+B · DQPSK r2/3",
+      "trial": 3,
+      "airSec": 24.29,
+      "ok": true,
+      "doneSec": 17.18,
+      "goodputBps": 1907
+    },
+    {
+      "channel": "steady12",
+      "variant": "main · Speed DQPSK r2/3",
+      "trial": 1,
+      "airSec": 34.99,
+      "ok": true,
+      "doneSec": 26.86,
+      "goodputBps": 1220
+    },
+    {
+      "channel": "steady12",
+      "variant": "main · Speed DQPSK r2/3",
+      "trial": 2,
+      "airSec": 34.99,
+      "ok": true,
+      "doneSec": 26.86,
+      "goodputBps": 1220
+    },
+    {
+      "channel": "steady12",
+      "variant": "main · Speed DQPSK r2/3",
+      "trial": 3,
+      "airSec": 34.99,
+      "ok": true,
+      "doneSec": 26.86,
+      "goodputBps": 1220
+    },
+    {
+      "channel": "steady12",
+      "variant": "main · Automatic DQPSK r1/2",
+      "trial": 1,
+      "airSec": 45.42,
+      "ok": true,
+      "doneSec": 34.93,
+      "goodputBps": 938
+    },
+    {
+      "channel": "steady12",
+      "variant": "main · Automatic DQPSK r1/2",
+      "trial": 2,
+      "airSec": 45.42,
+      "ok": true,
+      "doneSec": 34.93,
+      "goodputBps": 938
+    },
+    {
+      "channel": "steady12",
+      "variant": "main · Automatic DQPSK r1/2",
+      "trial": 3,
+      "airSec": 45.42,
+      "ok": true,
+      "doneSec": 34.93,
+      "goodputBps": 938
+    },
+    {
+      "channel": "steady12",
+      "variant": "A+B · DQPSK r1/2",
+      "trial": 1,
+      "airSec": 30.24,
+      "ok": true,
+      "doneSec": 21.53,
+      "goodputBps": 1522
+    },
+    {
+      "channel": "steady12",
+      "variant": "A+B · DQPSK r1/2",
+      "trial": 2,
+      "airSec": 30.24,
+      "ok": true,
+      "doneSec": 21.53,
+      "goodputBps": 1522
+    },
+    {
+      "channel": "steady12",
+      "variant": "A+B · DQPSK r1/2",
+      "trial": 3,
+      "airSec": 30.24,
+      "ok": true,
+      "doneSec": 21.53,
+      "goodputBps": 1522
+    },
+    {
+      "channel": "steady12",
+      "variant": "A+B · DQPSK r2/3",
+      "trial": 1,
+      "airSec": 24.29,
+      "ok": true,
+      "doneSec": 17.18,
+      "goodputBps": 1907
+    },
+    {
+      "channel": "steady12",
+      "variant": "A+B · DQPSK r2/3",
+      "trial": 2,
+      "airSec": 24.29,
+      "ok": true,
+      "doneSec": 18.07,
+      "goodputBps": 1813
+    },
+    {
+      "channel": "steady12",
+      "variant": "A+B · DQPSK r2/3",
+      "trial": 3,
+      "airSec": 24.29,
+      "ok": true,
+      "doneSec": 17.18,
+      "goodputBps": 1907
+    },
+    {
+      "channel": "fade14",
+      "variant": "main · Speed DQPSK r2/3",
+      "trial": 1,
+      "airSec": 34.99,
+      "ok": true,
+      "doneSec": 26.86,
+      "goodputBps": 1220
+    },
+    {
+      "channel": "fade14",
+      "variant": "main · Speed DQPSK r2/3",
+      "trial": 2,
+      "airSec": 34.99,
+      "ok": true,
+      "doneSec": 28.4,
+      "goodputBps": 1154
+    },
+    {
+      "channel": "fade14",
+      "variant": "main · Speed DQPSK r2/3",
+      "trial": 3,
+      "airSec": 34.99,
+      "ok": true,
+      "doneSec": 26.86,
+      "goodputBps": 1220
+    },
+    {
+      "channel": "fade14",
+      "variant": "main · Automatic DQPSK r1/2",
+      "trial": 1,
+      "airSec": 45.42,
+      "ok": true,
+      "doneSec": 34.93,
+      "goodputBps": 938
+    },
+    {
+      "channel": "fade14",
+      "variant": "main · Automatic DQPSK r1/2",
+      "trial": 2,
+      "airSec": 45.42,
+      "ok": true,
+      "doneSec": 36.85,
+      "goodputBps": 889
+    },
+    {
+      "channel": "fade14",
+      "variant": "main · Automatic DQPSK r1/2",
+      "trial": 3,
+      "airSec": 45.42,
+      "ok": true,
+      "doneSec": 34.93,
+      "goodputBps": 938
+    },
+    {
+      "channel": "fade14",
+      "variant": "A+B · DQPSK r1/2",
+      "trial": 1,
+      "airSec": 30.24,
+      "ok": true,
+      "doneSec": 21.53,
+      "goodputBps": 1522
+    },
+    {
+      "channel": "fade14",
+      "variant": "A+B · DQPSK r1/2",
+      "trial": 2,
+      "airSec": 30.24,
+      "ok": false,
+      "doneSec": null,
+      "goodputBps": null
+    },
+    {
+      "channel": "fade14",
+      "variant": "A+B · DQPSK r1/2",
+      "trial": 3,
+      "airSec": 30.24,
+      "ok": true,
+      "doneSec": 21.53,
+      "goodputBps": 1522
+    },
+    {
+      "channel": "fade14",
+      "variant": "A+B · DQPSK r2/3",
+      "trial": 1,
+      "airSec": 24.29,
+      "ok": true,
+      "doneSec": 18.07,
+      "goodputBps": 1813
+    },
+    {
+      "channel": "fade14",
+      "variant": "A+B · DQPSK r2/3",
+      "trial": 2,
+      "airSec": 24.29,
+      "ok": false,
+      "doneSec": null,
+      "goodputBps": null
+    },
+    {
+      "channel": "fade14",
+      "variant": "A+B · DQPSK r2/3",
+      "trial": 3,
+      "airSec": 24.29,
+      "ok": true,
+      "doneSec": 17.18,
+      "goodputBps": 1907
+    }
+  ]
+}

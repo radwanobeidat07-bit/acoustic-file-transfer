@@ -120,6 +120,19 @@ describe('V18 secure messaging (protocol simulation)', () => {
     expect(b.conversations.get(`d:${A}`)).toBeUndefined();
   });
 
+  it('a plain direct message impersonating a paired device is dropped (no downgrade)', async () => {
+    const m = new AcousticMedium(8);
+    const b = m.add({ id: B, name: 'B', pos: [1, 0], opts: { keyFor: keysAB(B), encrypt: true } });
+    await b.receive(encodeApp({ kind: AppKind.Text, secure: false, src: A, dst: B, chan: 0, id: 6, payload: encodeText({ fi: 0, fc: 1, sentAt: 1, chunk: new TextEncoder().encode('spoof') }) }));
+    await m.clock.run(3000);
+    expect(b.stats.authFailures).toBe(1);
+    expect(b.conversations.get(`d:${A}`)).toBeUndefined();
+    // Broadcasts stay plain by design and are still shown (marked not encrypted).
+    await b.receive(encodeApp({ kind: AppKind.Text, secure: false, src: A, dst: 0, chan: 0, id: 7, payload: encodeText({ fi: 0, fc: 1, sentAt: 1, chunk: new TextEncoder().encode('hello all') }) }));
+    await m.clock.run(1000);
+    expect(b.conversations.get('all')!.messages[0].secure).toBe(false);
+  });
+
   it('an unauthenticated acknowledgement cannot confirm an encrypted message', async () => {
     const m = new AcousticMedium(8);
     const a = m.add({ id: A, name: 'A', pos: [0, 0], opts: { keyFor: keysAB(A) } });

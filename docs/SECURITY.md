@@ -141,3 +141,43 @@ decompression bomb; control tags; pairing success, wrong code, man in the middle
 messages, no answer; acoustic pairing through rendered quiet bursts; an encrypted 1.41 KiB
 Speed transfer through the simulated acoustic channel with lost packets and authenticated
 repair; a forged plain DONE cannot confirm.
+
+---
+
+# V9 additions: messages, presence, games, ranging, capsules
+
+No independent audit has been done. The V8 status statement above applies unchanged.
+
+## Encrypted APP frames
+
+- **Key separation:** `HKDF-SHA-256(controlKey, salt "AFT9", info "AFT9 app frame v1")` → AES-256-GCM. The APP key is distinct from the V8 control-HMAC key, although both come from the same pairing.
+- **Per frame:** 12-byte random nonce. AAD = the transmitted header with the mutable relay fields removed and the relay flag cleared. A tampered header, payload, source or destination fails authentication, and the frame is dropped and counted.
+- **No downgrade:** when encryption is on and a pair key exists for the claimed sender, a plain direct message, plain acknowledgement or plain game move claiming to come from that device is dropped. An attacker in range cannot inject unencrypted text into an encrypted conversation or fake a "delivered" tick. Tested in `tests/v18platform.test.ts`.
+- **Visible to a listener:** source and destination short ids, kind, message id, channel, length and timing. Message contents, game moves and ranging reports are hidden.
+- **No replay window state across sessions:** duplicates are suppressed by (src, id) for the session. A recorded encrypted message replayed later shows up as a duplicate within the session; after the history is cleared, a replay would appear as a new copy of an old authentic message from that device. This limitation is documented in KNOWN_LIMITATIONS.md.
+
+## Unencrypted features (by design, labelled in the UI)
+
+- Broadcasts ("Everyone nearby"), rooms and presence announcements are plain. Anyone in range can read them, and anyone can forge a name. Short ids and names identify nothing.
+- Broadcast receipts are plain. A receipt shows only that some device claims to have heard the file.
+- Ranging requests and reports are encrypted only between paired devices. An attacker can disturb a measurement by playing chirps. Results are labelled experimental.
+
+## Privacy
+
+- No continuous discovery: a device emits a presence frame only when the user presses Announce, and replies to an announcement only if "Answer announcements" is on.
+- The microphone is used only while the user has started listening. The state is always shown, and stopping releases the capture.
+- Message history is stored locally (localStorage) or kept only for the session, as the user chooses, and can be cleared. No conversation audio is recorded. While listening, the decoder worker keeps a 4 s rolling buffer in memory for ranging. A measurement copies at most about 5 s around the exchange, finds the two chirps and discards it. Nothing is stored or transmitted.
+- Relay is off by default. When on, it forwards only frames marked relayable and cannot read encrypted ones.
+- Received text is rendered as text, never as HTML. Received files are offered only as downloads under the sender-supplied name (browsers strip path components from download names; the CLI also strips path and control characters). They are never opened automatically.
+- Learned link profiles (V27) store only mode ids, loss figures, counts and timestamps per paired-device id. "Reset learned link settings" deletes them.
+
+## Data capsules
+
+- PBKDF2-SHA-256 with 600 000 iterations (OWASP 2023 guidance for PBKDF2-SHA-256), a 16-byte random salt, and AES-256-GCM with a 12-byte random IV. The capsule header (magic, version, iteration count) is authenticated as additional data.
+- A wrong password and tampering are indistinguishable by design: both report "wrong password or damaged capsule".
+- A capsule's strength is the password's strength. Anyone holding the WAV can mount an offline guessing attack. Use a long passphrase.
+- An unencrypted capsule is readable by anyone who plays it near a listening device, and the UI says so.
+
+## Delta synchronisation
+
+The delta binds the SHA-256 of the base file it was computed against and the SHA-256 of the target. The result is accepted only if both match. A delta is not authenticated by itself. Over an unpaired link an attacker can send a different valid delta, exactly as they could send a different unencrypted file. Use the encrypted file path, Home with "Encrypt for …", for sensitive files.

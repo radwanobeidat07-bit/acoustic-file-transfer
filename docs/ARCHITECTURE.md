@@ -233,3 +233,29 @@ benchmark repeats this over 13 environmental sounds.
 The receiver of the audible mode (Quiet transmission off, V3 panel) additionally decodes V6
 quiet transfers (the V6 receiver is cheap: 3 kHz complex baseband). It does not add the V5
 MFSK detectors (CPU on phones).
+
+## V9 additions (communication platform beside the protected direct path)
+
+```
+             ┌───────────────────────── UI (React) ─────────────────────────┐
+             │ Home (V8.2 sender/receiver, unchanged)  Chats  Nearby  Lab  Settings │
+             └──────────┬───────────────────────────────┬───────────────────┘
+                        │ onApp / noteTransfers         │ usePlatform()
+             ┌──────────▼──────────┐          ┌─────────▼─────────┐
+             │ QuietReceivePanel   │──ingest─▶│ PlatformRuntime   │  one per page (src/platform/runtime.ts)
+             │ (MicReceiver)       │          │  · identity/keys  │  · own MicReceiver only when Home is not listening
+             └──────────┬──────────┘          │  · WaveformPlayer │  · inbox, games, settings, history
+                        │                     └─────────┬─────────┘
+             decoder worker: ReceiverEngine     PlatformNode (pure, clock-injected; src/platform/node.ts)
+               · V6 frames 1–6 → file assembly    · queue + listen-before-talk · fragments/ACK/retry
+               · V6 frame 7 → 'app' event ───────▶ · presence · rooms · receipts · games · ranging · relay
+               · RangingRecorder (4 s ring)       · AES-GCM APP frames (src/platform/appFrame.ts)
+```
+
+- **Isolation of the direct path.** The only change to file reception is an early branch in `ReceiverEngine.onQ6Burst` that routes type-7 frames to an `app` event. On the sending side, the V8.2 sender calls `platform.noteSent()` for broadcast receipts and reads learned link evidence (V27) through the existing `ChannelObservation` interface. The decision rules themselves are unchanged. `tests/v9baseline.test.ts` pins the V8.2 small-file timings.
+- **One microphone owner.** Home → Receive owns capture while it listens and forwards APP frames to the runtime (`setExternal`). Otherwise the runtime opens its own `MicReceiver` when the user presses Start listening. Starting Home's receiver first calls `platform.yieldMicrophone()`, so two capture streams never run at once.
+- **Pure core, injected IO.** `PlatformNode` gets `now`, timers, randomness, `transmit`, `chirp`, `armRanging` and `channelBusy` from its host. The same code runs in the browser and in `tests/platformSim.ts`. That simulator models distance, propagation delay, loss, carrier sensing, collisions on overlapping channels and, optionally, a per-frame rendered waveform decoded by the real receiver.
+- **Physical channels.** `src/platform/channels.ts` maps channel indices to V6 bands. Every band uses the same OFDM numerology, so one decoder worker listens on all of them.
+- **Lazy Lab.** The Lab section (engineering panels, capsules, sync, games UI) is a separate chunk loaded on first use, so the Home path does not load it.
+- **SDK.** `src/sdk/offline.ts` exposes the pure parts for Node and the CLI. `src/sdk/client.ts` wraps the runtime for other web apps. See docs/SDK.md.
+- **Persistence.** localStorage keys: `aft9-platform` (settings), `aft9-history` (messages, when "keep" is chosen), `aft9-link-profiles` (V27), `aft9-theme`, `aft9-onboarded`, `aft9-short-id` (fallback id without a V8 identity). Identity keys and trusted devices stay in the V8 IndexedDB store.

@@ -48,8 +48,37 @@ export class VirtualClock {
       if (!next || next[1].at > until) { this.t = Math.max(this.t, Math.min(until, next ? next[1].at : until)); await flush(); return; }
       this.timers.delete(next[0]);
       this.t = next[1].at;
-      next[1].cb();
+      // Let real asynchronous work started by this event (WebCrypto, waveform decoding) finish
+      // before virtual time moves on: on a device it takes well under a millisecond, so it must
+      // not appear to take the time until the next timer. Bounded so a callback that itself
+      // waits for the clock cannot deadlock.
+      const r = next[1].cb() as unknown;
+      if (r && typeof (r as Promise<void>).then === 'function') await Promise.race([r as Promise<void>, new Promise((res) => setTimeout(res, 50))]);
+      // Callbacks that start work without returning it (e.g. sealing an acknowledgement): wait
+      // until every in-flight WebCrypto operation has completed before the next event.
+      await settleCrypto();
     }
+  }
+}
+
+/**
+ * WebCrypto runs on a thread pool, outside virtual time. Count operations in flight so the
+ * clock never advances while one is pending (on a device they take well under 1 ms).
+ */
+let cryptoInFlight = 0;
+const subtle = globalThis.crypto.subtle as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+for (const name of ['encrypt', 'decrypt', 'importKey', 'deriveKey', 'deriveBits', 'digest', 'sign', 'verify']) {
+  const orig = subtle[name].bind(globalThis.crypto.subtle);
+  subtle[name] = (...a: unknown[]) => {
+    cryptoInFlight++;
+    return orig(...a).finally(() => { cryptoInFlight--; });
+  };
+}
+async function settleCrypto(): Promise<void> {
+  await flush();
+  for (let i = 0; i < 500 && cryptoInFlight > 0; i++) {
+    await new Promise((r) => setTimeout(r, 0));
+    await flush();
   }
 }
 
@@ -131,7 +160,7 @@ export class AcousticMedium {
       for (const [to, node] of this.nodes) {
         if (to === from || !this.hears(from, to)) continue;
         const delay = (this.distance(from, to) / 343) * 1000;
-        this.clock.setTimer(dur + delay, () => void this.deliver(tx, to, node));
+        this.clock.setTimer(dur + delay, (() => this.deliver(tx, to, node)) as () => void);
       }
     });
   }
