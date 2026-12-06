@@ -28,6 +28,7 @@ import { renderApp } from './air';
 import { PlatformNode, type PlatformIO } from './node';
 import { chirp, DEFAULT_SELF_OFFSET_M } from './ranging';
 import { GameManager } from './games/manager';
+import { AppReplayGuard, localReplayKV, storedReplayPeers } from './replay';
 
 export interface PlatformSettings {
   discoverable: boolean;
@@ -91,6 +92,7 @@ export class PlatformRuntime {
   private lastActivity = -Infinity;
   private transfers: TransferSnapshot[] = [];
   private keys = new Map<number, Uint8Array>();
+  private readonly replay = new AppReplayGuard(localReplayKV());
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private initPromise: Promise<void> | null = null;
   private version = 0;
@@ -164,6 +166,7 @@ export class PlatformRuntime {
       deviceId,
       io,
       keyFor: (sid) => this.keys.get(sid) ?? null,
+      replayGuard: this.replay,
       ...this.settings,
       fileStatus: (tid, tag) => this.fileStatus(tid, tag),
       onChange: () => { this.scheduleSave(); this.emit(); },
@@ -187,6 +190,8 @@ export class PlatformRuntime {
     try {
       const list = await securityStore().trusted();
       this.keys = new Map(list.map((d) => [shortIdOf(d.id), d.controlKey]));
+      // Revoked devices: drop their replay records too (a re-paired device has a new key).
+      this.replay.retainOnly(this.keys.keys(), storedReplayPeers());
       this.emit();
     } catch { /* no store */ }
   }

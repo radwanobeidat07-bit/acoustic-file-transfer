@@ -103,31 +103,40 @@ it('V9 platform benchmark (simulation)', async () => {
   const bc: Array<Record<string, unknown>> = [];
   for (const n of [2, 5, 8]) {
     for (const loss of [0, 0.15]) {
-      let heard = 0, answered = 0, roundMs = 0;
+      let heard = 0;
+      const per: Record<number, { answered: number; ms: number; rounds: number }> = { 1: { answered: 0, ms: 0, rounds: 0 }, 3: { answered: 0, ms: 0, rounds: 0 } };
       const trials = 10;
-      for (let trial = 0; trial < trials; trial++) {
-        const m = new AcousticMedium(1000 * n + trial * 37 + Math.round(loss * 100));
-        m.loss = loss;
-        const a = m.add({ id: A, name: 'S', pos: [0, 0] });
-        const rx = Array.from({ length: n }, (_, i) => m.add({ id: 0xb0000000 + i + 1, name: `R${i}`, pos: [Math.cos(i) * 1.5, Math.sin(i) * 1.5], opts: { receipts: true, fileStatus: () => ({ status: 'verified', deficit: 0 }) } }));
-        const pm = a.sendText('all', 'Broadcast to everyone nearby');
-        await m.clock.run(m.clock.t + 10_000);
-        await pm;
-        heard += rx.filter((r) => (r.conversations.get('all')?.messages.length ?? 0) > 0).length;
-        const t0 = m.clock.t;
-        let t1 = 0;
-        const pr = a.requestReceipts(0x1234, new Uint8Array(32).fill(5), Math.max(6, n)).then((s) => { t1 = m.clock.t; return s; });
-        await m.clock.run(t0 + 30_000);
-        answered += (await pr).verified.length;
-        roundMs += t1 - t0;
+      for (const rounds of [1, 3]) {
+        for (let trial = 0; trial < trials; trial++) {
+          const m = new AcousticMedium(1000 * n + trial * 37 + Math.round(loss * 100));
+          m.loss = loss;
+          const a = m.add({ id: A, name: 'S', pos: [0, 0] });
+          const rx = Array.from({ length: n }, (_, i) => m.add({ id: 0xb0000000 + i + 1, name: `R${i}`, pos: [Math.cos(i) * 1.5, Math.sin(i) * 1.5], opts: { receipts: true, fileStatus: () => ({ status: 'verified', deficit: 0 }) } }));
+          const pm = a.sendText('all', 'Broadcast to everyone nearby');
+          await m.clock.run(m.clock.t + 10_000);
+          await pm;
+          if (rounds === 1) heard += rx.filter((r) => (r.conversations.get('all')?.messages.length ?? 0) > 0).length;
+          const t0 = m.clock.t;
+          let t1 = 0;
+          const pr = a.requestReceipts(0x1234, new Uint8Array(32).fill(5), Math.max(6, n), rounds).then((s) => { t1 = m.clock.t; return s; });
+          await m.clock.run(t0 + 60_000);
+          const s = await pr;
+          per[rounds].answered += s.verified.length;
+          per[rounds].ms += t1 - t0;
+          per[rounds].rounds += s.rounds;
+        }
       }
-      bc.push({ receivers: n, loss, trials, meanHeard: +(heard / trials).toFixed(1), meanReceipts: +(answered / trials).toFixed(1), receiptRoundMs: Math.round(roundMs / trials) });
+      bc.push({
+        receivers: n, loss, trials, meanHeard: +(heard / trials).toFixed(1),
+        meanReceipts1: +(per[1].answered / trials).toFixed(1), round1Ms: Math.round(per[1].ms / trials),
+        meanReceipts3: +(per[3].answered / trials).toFixed(1), rounds3Ms: Math.round(per[3].ms / trials), meanRoundsUsed: +(per[3].rounds / trials).toFixed(1),
+      });
     }
   }
   out.broadcast = bc;
-  md.push('## Broadcast message and receipt round (protocol simulation, 10 trials each)', '', '| Receivers | Frame loss | Mean receivers that got the broadcast | Mean receipts collected | Receipt round (ms) |', '|---:|---:|---:|---:|---:|');
-  for (const r of bc) md.push(`| ${r.receivers} | ${(r.loss as number) * 100} % | ${r.meanHeard} | ${r.meanReceipts} | ${r.receiptRoundMs} |`);
-  md.push('', 'Each receiver answers once in a random 900 ms slot, with listen-before-talk. Answers still collide when two receivers pick the same slot and start before hearing each other: even without frame loss, 8 receivers returned 6.2 receipts on average. Lost answers are not retried. Missing answers are shown as “no answer”, never as failure.', '');
+  md.push('## Broadcast message and receipt collection (protocol simulation, 10 trials each)', '', '| Receivers | Frame loss | Mean receivers that got the broadcast | Receipts, 1 round (V9.0) | Time (ms) | Receipts, up to 3 rounds (V9.1) | Time (ms) | Rounds used |', '|---:|---:|---:|---:|---:|---:|---:|---:|');
+  for (const r of bc) md.push(`| ${r.receivers} | ${(r.loss as number) * 100} % | ${r.meanHeard} | ${r.meanReceipts1} | ${r.round1Ms} | ${r.meanReceipts3} | ${r.rounds3Ms} | ${r.meanRoundsUsed} |`);
+  md.push('', 'Each receiver answers in a random 900 ms slot, with listen-before-talk. Answers collide when two receivers pick the same slot and start before hearing each other. V9.1 asks again, up to 3 rounds; each later request lists the devices already heard, which stay silent. Rounds stop when one brings no new answer. Missing answers are shown as “no answer”, never as failure. In this table every receiver holds the verified file, so the receipt columns measure only the feedback path and can exceed the broadcast-message column.', '');
 
   // 5. Processing performance on this machine.
   const plan = await Q6Plan.create({ name: 'p.bin', mime: 'application/octet-stream', bytes: randomBytes(4096, 9) }, { profile: getQ6Profile('q6-auto')!, maxFileSize: 1 << 20, tid: 0x9001 });

@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-06T02:15:06.530Z",
+  "generated": "2026-12-06T12:43:54.113Z",
   "note": "simulation only; not physical",
   "airtime": {
     "text": [
@@ -124,57 +124,75 @@
       "loss": 0,
       "trials": 10,
       "meanHeard": 2,
-      "meanReceipts": 2,
-      "receiptRoundMs": 7607
+      "meanReceipts1": 2,
+      "round1Ms": 7607,
+      "meanReceipts3": 2,
+      "rounds3Ms": 12621,
+      "meanRoundsUsed": 2
     },
     {
       "receivers": 2,
       "loss": 0.15,
       "trials": 10,
       "meanHeard": 1.6,
-      "meanReceipts": 1.4,
-      "receiptRoundMs": 7607
+      "meanReceipts1": 1.4,
+      "round1Ms": 7607,
+      "meanReceipts3": 1.6,
+      "rounds3Ms": 13101,
+      "meanRoundsUsed": 2.1
     },
     {
       "receivers": 5,
       "loss": 0,
       "trials": 10,
       "meanHeard": 5,
-      "meanReceipts": 4.2,
-      "receiptRoundMs": 7607
+      "meanReceipts1": 4.2,
+      "round1Ms": 7607,
+      "meanReceipts3": 5,
+      "rounds3Ms": 13992,
+      "meanRoundsUsed": 2.3
     },
     {
       "receivers": 5,
       "loss": 0.15,
       "trials": 10,
       "meanHeard": 3.9,
-      "meanReceipts": 3.2,
-      "receiptRoundMs": 7607
+      "meanReceipts1": 3.2,
+      "round1Ms": 7607,
+      "meanReceipts3": 4.9,
+      "rounds3Ms": 16955,
+      "meanRoundsUsed": 2.9
     },
     {
       "receivers": 8,
       "loss": 0,
       "trials": 10,
       "meanHeard": 8,
-      "meanReceipts": 6.2,
-      "receiptRoundMs": 9407
+      "meanReceipts1": 6.2,
+      "round1Ms": 9407,
+      "meanReceipts3": 8,
+      "rounds3Ms": 19494,
+      "meanRoundsUsed": 2.7
     },
     {
       "receivers": 8,
       "loss": 0.15,
       "trials": 10,
       "meanHeard": 6.9,
-      "meanReceipts": 4.9,
-      "receiptRoundMs": 9407
+      "meanReceipts1": 4.9,
+      "round1Ms": 9407,
+      "meanReceipts3": 7.8,
+      "rounds3Ms": 21161,
+      "meanRoundsUsed": 3
     }
   ],
   "processing": {
     "audioSeconds": 35.72,
-    "decodeMs": 690,
-    "realTimeFactor": 51.8,
+    "decodeMs": 1533,
+    "realTimeFactor": 23.3,
     "allFourBands": true,
     "verified": true,
-    "sealOpenMicroseconds": 107
+    "sealOpenMicroseconds": 243
   },
   "ranging": [
     {
@@ -281,8 +299,8 @@
       "deltaBytes": 408,
       "wholeFileAirSec": 67,
       "syncAirSec": 9.4,
-      "computeMs": 3,
-      "applyMs": 1
+      "computeMs": 8,
+      "applyMs": 2
     },
     {
       "fileBytes": 50051,
@@ -290,8 +308,8 @@
       "deltaBytes": 408,
       "wholeFileAirSec": 333.7,
       "syncAirSec": 34.3,
-      "computeMs": 3,
-      "applyMs": 0
+      "computeMs": 7,
+      "applyMs": 1
     },
     {
       "fileBytes": 200051,
@@ -299,8 +317,8 @@
       "deltaBytes": 664,
       "wholeFileAirSec": 1333.7,
       "syncAirSec": 67.3,
-      "computeMs": 9,
-      "applyMs": 2
+      "computeMs": 17,
+      "applyMs": 3
     }
   ],
   "profiles": [

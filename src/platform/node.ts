@@ -24,6 +24,7 @@ import {
   type GameMsg, type Receipt,
 } from './payloads';
 import { captureInterval, combineEstimates, estimateDistance, type RangingCapture } from './ranging';
+import type { AppReplayGuard } from './replay';
 
 export type MsgState = 'queued' | 'transmitting' | 'sent' | 'delivered' | 'unconfirmed' | 'failed' | 'received';
 
@@ -125,6 +126,8 @@ export interface PlatformOptions {
   onLog?: (what: string) => void;
   onGame?: (m: GameMsg, from: number, secure: boolean) => void;
   onConfig?: (schema: number, body: string, from: number, secure: boolean) => void;
+  /** Persistent replay guard for encrypted frames (V9.1); without it, duplicates are tracked per session only. */
+  replayGuard?: AppReplayGuard;
 }
 
 /** Timing constants (ms). */
@@ -144,6 +147,10 @@ export const RELAY_REPEAT_MS = 4000;
 export const HELLO_REPLY_MIN_MS = 300;
 export const HELLO_REPLY_SPREAD_MS = 1500;
 export const RECEIPT_SLOT_MS = 900;
+/** Receipt request rounds (V9.1; V9.0 used one). */
+export const RECEIPT_ROUNDS = 3;
+/** Short ids a later receipt request can list as already heard. */
+export const MAX_RECEIPT_EXCLUDE = 64;
 
 const PRIO = { ack: 0, game: 1, range: 1, text: 2, receipt: 2, room: 3, hello: 3, relay: 4 } as const;
 
@@ -197,6 +204,8 @@ export interface ReceiptSummary {
   incomplete: Array<{ id: number; name: string; deficit: number }>;
   windowMs: number;
   at: number;
+  /** Request rounds sent so far (V9.1). */
+  rounds: number;
 }
 
 export interface RangingRun {
@@ -217,7 +226,7 @@ export class PlatformNode {
   readonly log: Array<{ t: number; what: string }> = [];
   receipts: ReceiptSummary | null = null;
   ranging: RangingRun | null = null;
-  stats = { framesIn: 0, framesOut: 0, authFailures: 0, malformed: 0, duplicates: 0, relayed: 0, airtimeMs: 0 };
+  stats = { framesIn: 0, framesOut: 0, authFailures: 0, malformed: 0, duplicates: 0, replays: 0, relayed: 0, airtimeMs: 0 };
 
   private readonly io: PlatformIO;
   private o: PlatformOptions;
@@ -232,7 +241,7 @@ export class PlatformNode {
   private relayPending = new Map<string, { timer: number; heard: number }>();
   private relayLast = new Map<string, number>();
   private helloReplied = new Map<number, number>();
-  private receiptReq: { tid: number; tag: Uint8Array; until: number; resolve: (s: ReceiptSummary) => void; summary: ReceiptSummary } | null = null;
+  private receiptReq: { tid: number; tag: Uint8Array; until: number; summary: ReceiptSummary } | null = null;
   private rangingWait = new Map<number, (m: { interval: number; quality: number } | null) => void>();
   private nextId: number;
   private disposed = false;
@@ -726,35 +735,54 @@ export class PlatformNode {
   // ------------------------------------------------------------------ broadcast receipts (V9)
 
   /**
-   * Ask receivers of broadcast file `tid` (16-bit V6 id) to report. Each receiver answers in
-   * a random slot of `slots` × RECEIPT_SLOT_MS; the summary lists only devices that answered.
+   * Ask receivers of broadcast file `tid` (16-bit V6 id) to report. Each receiver answers in a
+   * random slot of `slots` × RECEIPT_SLOT_MS; the summary lists only devices that answered.
+   *
+   * V9.1: up to `rounds` rounds. Every later request carries the short ids already heard
+   * (at most MAX_RECEIPT_EXCLUDE), so only devices whose answer collided or was lost answer
+   * again. Rounds stop early when a round brings no new answer. V9.0 receivers do not
+   * understand the longer request and stay silent in later rounds (never a false answer).
    */
-  async requestReceipts(tid: number, sha256: Uint8Array, slots = 6): Promise<ReceiptSummary> {
+  async requestReceipts(tid: number, sha256: Uint8Array, slots = 6, rounds = RECEIPT_ROUNDS): Promise<ReceiptSummary> {
+    const tag = sha256.slice(0, 8);
     const windowMs = slots * RECEIPT_SLOT_MS + 1500;
-    const f = await this.build({ kind: AppKind.Receipt, dst: 0, chan: 0, id: this.newId() }, encodeReceipt({ tid, status: 0, deficit: slots, tag: sha256.slice(0, 8) }));
-    const summary: ReceiptSummary = { tid, verified: [], incomplete: [], windowMs, at: this.io.wallClock() };
+    const summary: ReceiptSummary = { tid, verified: [], incomplete: [], windowMs, at: this.io.wallClock(), rounds: 0 };
     this.receipts = summary;
     this.changed();
-    await this.enqueue(f, PRIO.receipt);
-    return new Promise((resolve) => {
-      this.receiptReq = { tid, tag: sha256.slice(0, 8), until: this.io.now() + windowMs, resolve, summary };
-      this.io.setTimer(windowMs, () => {
-        const req = this.receiptReq;
-        if (!req || req.summary !== summary) return;
-        this.receiptReq = null;
-        this.ev(`receipts for broadcast ${tid.toString(16)}: ${summary.verified.length} verified, ${summary.incomplete.length} incomplete`);
-        this.changed();
-        resolve(summary);
-      });
-    });
+    const req = { tid, tag, until: 0, summary };
+    this.receiptReq = req;
+    const heard = () => summary.verified.length + summary.incomplete.length;
+    for (let round = 0; round < Math.max(1, Math.min(4, rounds)); round++) {
+      if (this.receiptReq !== req || this.disposed) break;
+      const before = heard();
+      const exclude = [...summary.verified, ...summary.incomplete].map((x) => x.id).slice(0, MAX_RECEIPT_EXCLUDE);
+      // Round 1 (exclude empty) is byte-identical to the V9.0 request.
+      // Later rounds: only collided or lost answers remain, so fewer slots suffice.
+      const n = round === 0 ? slots : Math.max(3, Math.ceil(slots / 2));
+      const roundMs = n * RECEIPT_SLOT_MS + 1500;
+      const f = await this.build({ kind: AppKind.Receipt, dst: 0, chan: 0, id: this.newId() }, encodeReceiptRequest(tid, n, tag, exclude));
+      summary.rounds = round + 1;
+      summary.windowMs = roundMs;
+      this.changed();
+      try { await this.enqueue(f, PRIO.receipt); } catch { break; }
+      req.until = this.io.now() + roundMs;
+      await new Promise<void>((done) => this.io.setTimer(roundMs, done));
+      if (round > 0 && heard() === before) break;
+      if (round === 0 && heard() === 0) break; // nobody answered at all: asking again rarely helps
+    }
+    if (this.receiptReq === req) this.receiptReq = null;
+    this.ev(`receipts for broadcast ${tid.toString(16)}: ${summary.verified.length} verified, ${summary.incomplete.length} incomplete after ${summary.rounds} round(s)`);
+    this.changed();
+    return summary;
   }
 
   private onReceipt(f: AppFrame, plain: Uint8Array, snrDb?: number): void {
-    const r = decodeReceipt(plain) ?? decodeReceiptRequest(plain);
+    const r: Receipt & { exclude?: number[] } | null = decodeReceipt(plain) ?? decodeReceiptRequest(plain);
     if (!r) return void this.stats.malformed++;
     if (r.status === 0) {
       // A sender asks: answer in a random slot if we have (part of) that file and receipts are on.
       if (!this.o.receipts || !this.o.fileStatus) return;
+      if (r.exclude?.includes(this.id)) return; // the sender already has our answer
       const st = this.o.fileStatus(r.tid, r.tag);
       if (!st) return;
       const slots = Math.max(1, Math.min(16, r.deficit || 6));
@@ -923,6 +951,15 @@ export class PlatformNode {
     let plain = f.payload;
     let secure = false;
     if (f.secure) {
+      // The nonce is the first AEAD_NONCE bytes of a sealed payload (length checked by decodeApp).
+      const nonce = f.payload.subarray(0, AEAD_NONCE);
+      const guard = this.o.replayGuard;
+      if (guard && guard.status(f.src, nonce) === 'replay') {
+        this.stats.replays++;
+        guard.stats.replaysBlocked++;
+        this.ev(`encrypted frame from ${this.peerName(f.src)} was already accepted in an earlier session (replay): dropped`);
+        return;
+      }
       const key = this.keyFor(f.src);
       const opened = key ? await openApp(d, key) : null;
       if (!opened) {
@@ -930,6 +967,7 @@ export class PlatformNode {
         this.ev(`encrypted frame from ${this.peerName(f.src)} could not be authenticated: dropped`);
         return;
       }
+      guard?.accept(f.src, nonce);
       plain = opened;
       secure = true;
     }
@@ -1020,8 +1058,18 @@ function equal8(a: Uint8Array, b: Uint8Array): boolean {
   return true;
 }
 
-/** RECEIPT request: status 0 (decodeReceipt accepts only 1 and 2). */
-function decodeReceiptRequest(b: Uint8Array): Receipt | null {
-  if (b.length !== 13 || b[2] !== 0) return null;
-  return { tid: (b[0] << 8) | b[1], status: 0, deficit: (b[3] << 8) | b[4], tag: b.slice(5, 13) };
+/** RECEIPT request: status 0 (decodeReceipt accepts only 1 and 2), optionally followed by short ids already heard (V9.1). */
+function decodeReceiptRequest(b: Uint8Array): (Receipt & { exclude?: number[] }) | null {
+  if (b.length < 13 || (b.length - 13) % 4 !== 0 || (b.length - 13) / 4 > MAX_RECEIPT_EXCLUDE || b[2] !== 0) return null;
+  const exclude: number[] = [];
+  for (let o = 13; o < b.length; o += 4) exclude.push(((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0);
+  return { tid: (b[0] << 8) | b[1], status: 0, deficit: (b[3] << 8) | b[4], tag: b.slice(5, 13), exclude };
+}
+
+export function encodeReceiptRequest(tid: number, slots: number, tag: Uint8Array, exclude: number[] = []): Uint8Array {
+  const head = encodeReceipt({ tid, status: 0, deficit: slots, tag });
+  const out = new Uint8Array(head.length + 4 * Math.min(exclude.length, MAX_RECEIPT_EXCLUDE));
+  out.set(head);
+  exclude.slice(0, MAX_RECEIPT_EXCLUDE).forEach((id, i) => new DataView(out.buffer).setUint32(head.length + 4 * i, id >>> 0));
+  return out;
 }

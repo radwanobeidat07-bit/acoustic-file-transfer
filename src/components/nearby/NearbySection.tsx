@@ -148,7 +148,8 @@ export function NearbySection({ settings, onBusy, navigate }: { settings: AppSet
         ) : <p className="small">Send a file from Home first.</p>}
         {node.receipts && (
           <div className="receipts" role="status">
-            {busy === 'receipts' && <p className="small">Listening for answers ({(node.receipts.windowMs / 1000).toFixed(0)} s)…</p>}
+            {busy === 'receipts' && <p className="small">Listening for answers, round {Math.max(1, node.receipts.rounds)} (up to 3; {(node.receipts.windowMs / 1000).toFixed(0)} s each)…</p>}
+            {busy !== 'receipts' && node.receipts.rounds > 1 && <p className="small">Asked {node.receipts.rounds} times; devices already heard were told not to answer again.</p>}
             <p>Verified by: {node.receipts.verified.length ? node.receipts.verified.map((x) => x.name).join(', ') : 'no device answered yet'}</p>
             {node.receipts.incomplete.length > 0 && <p>Incomplete: {node.receipts.incomplete.map((x) => `${x.name} (needs ${x.deficit} more packet${x.deficit === 1 ? '' : 's'})`).join(', ')}</p>}
           </div>
