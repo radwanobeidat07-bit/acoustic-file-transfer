@@ -66,10 +66,10 @@ Resume rule: work items in this order; tick them here with the checkpoint commit
 |---|---|---|---|
 | N1 | Persistent replay guard for encrypted APP frames (security gap from V9.0) | done (protocol sim, 7 tests) | `dde4386` |
 | N2 | Broadcast receipt retry rounds | done (protocol sim; 8 rx: 6.2 → 8.0 receipts) | `dde4386` |
-| N3 | V12 long-range profile (waveform sim at low SNR) | done, experimental: ≈ 3 dB more margin than Robust at 2–3× time; manual profile in Lab → Engineering | next commit |
-| N4 | V29 clock offset/drift estimation with uncertainty (simulation) | done, experimental: microphone sample clocks; Lab → Distance | next commit |
-| N5 | V25 multilateration from ≥ 3 measured distances, distance-sorted list | pending | |
-| N6 | V20 device configuration: schema, authenticated, explicit approval | pending | |
+| N3 | V12 long-range profile (waveform sim at low SNR) | done, experimental: ≈ 3 dB more margin than Robust at 2–3× time; manual profile in Lab → Engineering | `02239f5` |
+| N4 | V29 clock offset/drift estimation with uncertainty (simulation) | done, experimental: microphone sample clocks; Lab → Distance | `02239f5` |
+| N5 | V25 multilateration from ≥ 3 measured distances, distance-sorted list | done, experimental (numerical tests; user-placed anchors) | committed |
+| N6 | V20 device configuration: schema, authenticated, explicit approval | done, experimental (whitelist; paired + encrypted; Apply/Reject); no-downgrade rule extended to games, config, read receipts | committed |
 | N7 | V22 third game (quiz or similar) | pending | |
 | N8 | Experimental secure rooms (group key delivered over pairwise encryption) | pending | |
 | N9 | V14 full-duplex and V28 environment research benchmarks (simulation only) | pending | |

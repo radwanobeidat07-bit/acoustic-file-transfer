@@ -21,7 +21,7 @@ import { appAirtimeMs } from './air';
 import {
   Cap, decodeAck, decodeConfig, decodeGame, decodeHello, decodeRange, decodeRead, decodeReceipt, decodeRoom, decodeText, encodeAck, encodeGame, encodeHello,
   encodeRange, encodeRead, encodeReceipt, encodeRoom, encodeText, fragmentText, HelloOp, RangeOp, ReceiptStatus, RoomOp,
-  decodeClockReport, encodeClockReport, type ClockReport, type GameMsg, type Receipt,
+  decodeClockReport, encodeClockReport, encodeConfig, type ClockReport, type GameMsg, type Receipt,
 } from './payloads';
 import { captureInterval, combineEstimates, estimateDistance, type RangingCapture } from './ranging';
 import type { AppReplayGuard } from './replay';
@@ -821,6 +821,14 @@ export class PlatformNode {
     return this.sendReliable(AppKind.Game, dst, encodeGame(m));
   }
 
+  // ------------------------------------------------------------------ configuration (V20)
+
+  /** Propose a configuration to a paired device: encrypted and acknowledged; never sent in the clear. */
+  async sendConfig(dst: number, schema: number, body: string): Promise<MsgState> {
+    if (!this.canEncryptTo(dst)) throw new Error('configuration can only be proposed to a paired device with encryption on');
+    return this.sendReliable(AppKind.Config, dst, encodeConfig({ schema, body }));
+  }
+
   // ------------------------------------------------------------------ ranging (V24)
 
   /** Measure distance to a peer: `repeats` two-way exchanges, median of the valid ones. */
@@ -1027,6 +1035,13 @@ export class PlatformNode {
       guard?.accept(f.src, nonce);
       plain = opened;
       secure = true;
+    }
+    // No downgrade (V9.1, extends the V9.0 rule for text): game moves, configuration proposals
+    // and read receipts addressed to us by a paired device must be authenticated.
+    if (!secure && f.dst === this.id && this.canEncryptTo(f.src) && (f.kind === AppKind.Game || f.kind === AppKind.Config || f.kind === AppKind.Read)) {
+      this.stats.authFailures++;
+      this.ev(`unencrypted ${f.kind === AppKind.Game ? 'game move' : f.kind === AppKind.Config ? 'configuration' : 'read receipt'} claiming to be from paired device ${this.peerName(f.src)} dropped`);
+      return;
     }
     switch (f.kind) {
       case AppKind.Text: return this.onText(f, plain, secure, meta.snrDb);

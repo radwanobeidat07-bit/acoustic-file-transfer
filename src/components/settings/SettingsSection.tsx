@@ -6,26 +6,19 @@ import { usePlatform } from '../../platform/usePlatform';
 import { deviceName, setDeviceName } from '../../security/useSecurity';
 import { clearChannelMemory } from '../../v71/channelMemory';
 import { clearProfiles } from '../../platform/profiles';
+import { describePrefs } from '../../platform/config';
 
-export type Theme = 'system' | 'light' | 'dark';
-const THEME_KEY = 'aft9-theme';
-
-export function loadTheme(): Theme {
-  try { return (localStorage.getItem(THEME_KEY) as Theme) || 'system'; } catch { return 'system'; }
-}
-export function applyTheme(t: Theme): void {
-  document.documentElement.dataset.theme = t;
-}
+import { loadTheme, saveTheme, type Theme } from '../../theme';
+export { applyTheme, loadTheme, type Theme } from '../../theme';
 
 export function SettingsSection({ settings, onSettings, busy }: { settings: AppSettings; onSettings: (s: AppSettings) => void; busy: boolean }) {
   const p = usePlatform();
   const [name, setName] = useState(deviceName());
   const [theme, setTheme] = useState<Theme>(loadTheme);
   const [done, setDone] = useState<string | null>(null);
-  useEffect(() => {
-    applyTheme(theme);
-    try { localStorage.setItem(THEME_KEY, theme); } catch { /* ignore */ }
-  }, [theme]);
+  useEffect(() => saveTheme(theme), [theme]);
+  // An approved configuration proposal (V20) may change the theme: follow the stored value.
+  useEffect(() => setTheme(loadTheme()), [p.snapshotVersion]);
   const s = p.settings;
   return (
     <div className="section-pad settings">
@@ -69,6 +62,24 @@ export function SettingsSection({ settings, onSettings, busy }: { settings: AppS
           this app can receive what you send. Trusted devices are managed under Nearby.
         </p>
       </section>
+
+      {(p.configInbox.pending.length > 0 || p.configInbox.log.length > 0) && (
+        <section className="card" aria-live="polite">
+          <h3>Settings proposed by paired devices</h3>
+          <p className="small muted">A paired device sent these over an encrypted connection. Nothing changes until you apply it.</p>
+          {p.configInbox.pending.map((c) => (
+            <div key={c.id} className="proposal">
+              <p><strong>{c.fromName}</strong> proposes:</p>
+              <table className="kv"><tbody>{describePrefs(c.prefs).map((x) => <tr key={x.key}><th>{x.label}</th><td>{x.value}</td></tr>)}</tbody></table>
+              <div className="row">
+                <button type="button" className="primary" onClick={() => p.applyConfig(c.id)}>Apply</button>
+                <button type="button" onClick={() => p.rejectConfig(c.id)}>Reject</button>
+              </div>
+            </div>
+          ))}
+          {p.configInbox.log.length > 0 && <p className="small muted">Last: {p.configInbox.log[p.configInbox.log.length - 1].text}.</p>}
+        </section>
+      )}
 
       <section className="card">
         <h3>Appearance</h3>

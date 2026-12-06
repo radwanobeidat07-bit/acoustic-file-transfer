@@ -5,6 +5,7 @@ import { applyDelta, buildDelta, buildManifest, decodeManifest, DELTA_MIME, enco
 import { formatDistance } from '../../platform/ranging';
 import { formatClock } from '../../platform/clockSync';
 import { formatPosition, trilaterate, type Anchor } from '../../platform/spatial';
+import { PREF_LABELS, type Prefs } from '../../platform/config';
 import { agoLabel, usePlatform } from '../../platform/usePlatform';
 import { decodeQ6Frame } from '../../modem/quiet6/frames';
 import { formatBytes } from '../../utils/bytes';
@@ -285,6 +286,7 @@ await client.startListening();          // needs a user gesture in browsers
 client.on('message', (m) => console.log(m.from, m.text));
 await client.sendMessage('all', 'Hello'); // resolves with the delivery state`}</pre>
       </section>
+      <ConfigSender />
       <section className="card">
         <h3>Protocol inspector</h3>
         <label>APP frame (hex)<textarea rows={3} value={hex} onChange={(e) => setHex(e.target.value)} placeholder="71 01 00 12 34 ab cd 00 00 00 2a …" /></label>
@@ -314,5 +316,49 @@ export function PlatformDiagnostics() {
       <h3>Event log</h3>
       <ol className="log small">{n.log.slice(-60).reverse().map((l, i) => <li key={i}>{(l.t / 1000).toFixed(1)} s — {l.what}</li>)}</ol>
     </div>
+  );
+}
+
+/** V20 (experimental): propose preferences to a paired device, which must approve them. */
+function ConfigSender() {
+  const p = usePlatform();
+  const node = p.node;
+  const trusted = p.trustedShortIds();
+  const peers = node ? [...node.peers.values()].filter((d) => trusted.has(d.id)) : [];
+  const [peer, setPeer] = useState<number | null>(null);
+  const [prefs, setPrefs] = useState<Prefs>({});
+  const [state, setState] = useState<string | null>(null);
+  const target = peer ?? peers[0]?.id ?? null;
+  const toggle = (k: 'discoverable' | 'receipts' | 'readReceipts') => setPrefs((x) => {
+    const n = { ...x };
+    if (n[k] === undefined) n[k] = true; else if (n[k] === true) n[k] = false; else delete n[k];
+    return n;
+  });
+  return (
+    <section className="card">
+      <h3>Device configuration (experimental)</h3>
+      <p className="small muted">
+        Propose a few settings to a paired device. The proposal is encrypted, and the other device shows each change and applies it only if its user
+        taps Apply. Only these settings exist; nothing else can be sent.
+      </p>
+      {peers.length === 0 ? <p className="small">No paired device heard yet (pair in Nearby → Trusted devices, then announce).</p> : (
+        <>
+          <label>Device <select value={target ?? ''} onChange={(e) => setPeer(Number(e.target.value))}>{peers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
+          <label>{PREF_LABELS.name} <input maxLength={24} value={prefs.name ?? ''} placeholder="unchanged" onChange={(e) => setPrefs((x) => { const n = { ...x }; if (e.target.value) n.name = e.target.value; else delete n.name; return n; })} /></label>
+          <label>{PREF_LABELS.theme} <select value={prefs.theme ?? ''} onChange={(e) => setPrefs((x) => { const n = { ...x }; if (e.target.value) n.theme = e.target.value as Prefs['theme']; else delete n.theme; return n; })}>
+            <option value="">unchanged</option><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+          </select></label>
+          {(['discoverable', 'receipts', 'readReceipts'] as const).map((k) => (
+            <p key={k} className="small"><button type="button" onClick={() => toggle(k)}>{prefs[k] === undefined ? 'unchanged' : prefs[k] ? 'On' : 'Off'}</button> {PREF_LABELS[k]}</p>
+          ))}
+          <button type="button" className="primary" disabled={!Object.keys(prefs).length || target === null || !p.listening} title={p.listening ? '' : 'Start listening first'} onClick={() => {
+            if (target === null) return;
+            setState('Sending…');
+            p.proposeConfig(target, prefs).then((s) => setState(s === 'delivered' ? 'Delivered: waiting for the other user to apply or reject it.' : s === 'unconfirmed' ? 'Sent, but delivery was not confirmed.' : `Not sent (${s}).`)).catch((e: Error) => setState(e.message));
+          }}>Send proposal</button>
+          {state && <p className="small" role="status">{state}</p>}
+        </>
+      )}
+    </section>
   );
 }

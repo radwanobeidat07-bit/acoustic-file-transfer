@@ -20,7 +20,7 @@ import { SEALED_MIME } from '../security/names';
 import { openFile, OpenError, ReplayGuard } from '../security/envelope';
 import { securityKv, securityStore } from '../security/identity';
 import { hex } from '../security/bytes';
-import { deviceName, onSecurityChanged } from '../security/useSecurity';
+import { deviceName, onSecurityChanged, setDeviceName } from '../security/useSecurity';
 import type { TransferSnapshot } from '../transfer/receiver';
 import { V71_PROTECTION } from '../v71/strategy';
 import { shortIdOf } from './appFrame';
@@ -29,6 +29,8 @@ import { PlatformNode, type PlatformIO } from './node';
 import { chirp, DEFAULT_SELF_OFFSET_M } from './ranging';
 import { GameManager } from './games/manager';
 import { AppReplayGuard, localReplayKV, storedReplayPeers } from './replay';
+import { ConfigInbox, CONFIG_SCHEMA_PREFS, encodePrefs, type Prefs } from './config';
+import { saveTheme } from '../theme';
 
 export interface PlatformSettings {
   discoverable: boolean;
@@ -93,6 +95,8 @@ export class PlatformRuntime {
   private transfers: TransferSnapshot[] = [];
   private keys = new Map<number, Uint8Array>();
   private readonly replay = new AppReplayGuard(localReplayKV());
+  /** V20: configuration proposals from paired devices, waiting for the user. */
+  readonly configInbox = new ConfigInbox(() => Date.now());
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private initPromise: Promise<void> | null = null;
   private version = 0;
@@ -171,6 +175,10 @@ export class PlatformRuntime {
       fileStatus: (tid, tag) => this.fileStatus(tid, tag),
       onChange: () => { this.scheduleSave(); this.emit(); },
       onGame: (m, from, secure) => this.games?.receive(m, from, secure),
+      onConfig: (schema, body, from, secure) => {
+        this.configInbox.receive(schema, body, from, this.node?.peerName(from) ?? 'a device', secure, this.keys.has(from));
+        this.emit();
+      },
     });
     this.games = new GameManager(this.node, () => this.emit());
     if (this.settings.history === 'persistent') {
@@ -210,6 +218,29 @@ export class PlatformRuntime {
 
   setName(n: string): void {
     this.node?.configure({ name: n });
+  }
+
+  /** V20: apply a proposal the user approved (validated again on receipt; whitelisted keys only). */
+  applyConfig(id: number): boolean {
+    const p = this.configInbox.take(id);
+    if (!p) { this.emit(); return false; }
+    const { name, theme, ...rest } = p.prefs;
+    if (name) { setDeviceName(name); this.setName(name); }
+    if (theme) saveTheme(theme);
+    if (Object.keys(rest).length) this.updateSettings(rest);
+    this.emit();
+    return true;
+  }
+
+  rejectConfig(id: number): void {
+    this.configInbox.dismiss(id);
+    this.emit();
+  }
+
+  /** V20: propose preferences to a paired device (it must approve them). */
+  async proposeConfig(peer: number, prefs: Prefs) {
+    if (!this.node) throw new Error('not ready');
+    return this.node.sendConfig(peer, CONFIG_SCHEMA_PREFS, encodePrefs(prefs));
   }
 
   private scheduleSave(): void {
