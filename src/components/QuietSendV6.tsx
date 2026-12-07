@@ -305,7 +305,9 @@ export function QuietSendV6({ settings, onSettings, onBusy }: { settings: AppSet
     });
     micRef.current = mic;
     mic
-      .start({ profiles: [], maxFileSize: limit, detectionThreshold: settings.detectionThreshold, acceptData: false, quiet6: [Q6_CONTROL_BAND], q6Threshold: settings.v6.threshold })
+      // V9.4: answers may arrive on the receiver's validated return profile, so the sender listens on
+      // every control band the platform listens on (the main quiet band first, as before).
+      .start({ profiles: [], maxFileSize: limit, detectionThreshold: settings.detectionThreshold, acceptData: false, quiet6: [Q6_CONTROL_BAND, ...platform.listenBands().filter((b) => b.key !== Q6_CONTROL_BAND.key)], q6Threshold: settings.v6.threshold }, undefined, { deviceId: platform.linkPrefs.inputDeviceId })
       .then((info) => { if (micRef.current === mic) setSenderMic(info); })
       .catch((e) => {
         if (micRef.current !== mic) return;

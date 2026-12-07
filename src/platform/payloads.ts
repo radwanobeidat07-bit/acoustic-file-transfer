@@ -106,7 +106,8 @@ export const decodeRead = (b: Uint8Array): number[] | null => guard(() => { cons
 /** Confirm and Check (V9.2) are sent only to devices advertising Cap.LinkCheck; V9.1 rejects them as malformed. */
 export const HelloOp = { Announce: 0, Reply: 1, Confirm: 2, Check: 3 } as const;
 /** LinkCheck (V9.2): understands HELLO Confirm and Check (two-way connection verification). */
-export const Cap = { Messaging: 1, Secure: 2, Games: 4, Ranging: 8, Relay: 16, Receipts: 32, LinkCheck: 64 } as const;
+/** LinkAdapt (V9.4): understands LINK frames (return-profile offers, reports and results) and DIAG frames. */
+export const Cap = { Messaging: 1, Secure: 2, Games: 4, Ranging: 8, Relay: 16, Receipts: 32, LinkCheck: 64, LinkAdapt: 128 } as const;
 export const MAX_NAME_BYTES = 24;
 
 export interface Hello {
@@ -154,6 +155,102 @@ export function decodeProbe(b: Uint8Array): { seq: number; intact: boolean } | n
   const body = b.subarray(2);
   const intact = body.length === PROBE_PATTERN.length && body.every((x, i) => x === PROBE_PATTERN[i]);
   return { seq: (b[0] << 8) | b[1], intact };
+}
+
+// ---------------------------------------------------------------- DIAG (V9.4 diagnostic frame)
+
+/**
+ * One frame of a transmit test. Everything a receiver needs to say WHICH variant got through,
+ * without any return link: the run, the step, how the sender played it (profile byte, see
+ * encodeProfile in linkProfile.ts), which playback path it used and whether its microphone was
+ * open. `elapsedMs` is the sender's time since the run started: one decoded frame lets the
+ * receiver place every other observation of the run on the sender's timeline. The pattern is a
+ * fixed function of (run, step, index): a receiver checks it byte for byte.
+ */
+export const DIAG_VERSION = 1;
+/** HfConsent, AudibleConsent: the run also sends on those tiers (lets a receiver know what to expect from one decoded frame). */
+export const DiagFlag = { MicOpen: 1, DirectPlayer: 2, FirstAfterMicStart: 4, HfConsent: 8, AudibleConsent: 16 } as const;
+export interface DiagFrame {
+  run: number;
+  step: number;
+  index: number;
+  elapsedMs: number;
+  /** encodeProfile(): channel, robust, microphone released, wake-up pilot. */
+  profile: number;
+  flags: number;
+  /** Digital peak amplitude × 200 (0.35 → 70). */
+  amplitude: number;
+}
+const DIAG_PATTERN_BYTES = 8;
+
+function diagPattern(run: number, step: number, index: number): Uint8Array {
+  let x = ((run & 0xffff) * 0x9e3779b1 + (step & 255) * 0x85ebca6b + (index & 255) * 0xc2b2ae35 + 0x27d4eb2f) >>> 0;
+  const out = new Uint8Array(DIAG_PATTERN_BYTES);
+  for (let i = 0; i < out.length; i++) {
+    x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0;
+    out[i] = x & 255;
+  }
+  return out;
+}
+
+export function encodeDiag(d: DiagFrame): Uint8Array {
+  return new W().u8(DIAG_VERSION).u16(d.run).u8(d.step).u8(d.index).u32(d.elapsedMs >>> 0).u8(d.profile).u8(d.flags).u8(Math.max(0, Math.min(255, Math.round(d.amplitude)))).bytes(diagPattern(d.run, d.step, d.index)).done();
+}
+
+export function decodeDiag(b: Uint8Array): (DiagFrame & { intact: boolean }) | null {
+  return guard(() => {
+    const r = new R(b);
+    if (r.u8() !== DIAG_VERSION) return null;
+    const d = { run: r.u16(), step: r.u8(), index: r.u8(), elapsedMs: r.u32(), profile: r.u8(), flags: r.u8(), amplitude: r.u8() };
+    const pattern = r.rest();
+    const want = diagPattern(d.run, d.step, d.index);
+    return { ...d, intact: pattern.length === want.length && pattern.every((x, i) => x === want[i]) };
+  });
+}
+
+// ---------------------------------------------------------------- LINK (V9.4 return-profile exchange)
+
+/**
+ * Offer  B → A   "this is try k of n of my return-profile search; `remainingMs` more of this train
+ *                 follows" — sent once on every candidate profile, back to back, so A stays silent
+ *                 until the train ends.
+ * Report A → B   "of train `seq` I decoded the tries in `heardMask`; the best was `bestK`".
+ * Set    A → B   "a diagnostic on this device decoded your frames sent with `profile`" (the result
+ *                 of a transmit test, sent on A's own working direction).
+ * Only devices advertising Cap.LinkAdapt receive these; older versions ignore the kind.
+ */
+export const LinkOp = { Offer: 1, Report: 2, Set: 3 } as const;
+export type LinkMsg =
+  | { op: 1; seq: number; k: number; n: number; remainingMs: number; profile: number }
+  | { op: 2; seq: number; heardMask: number; bestK: number; snrDb: number; rxMask: number }
+  | { op: 3; profile: number; snrDb: number; rxMask: number };
+
+const clampSnr = (x: number) => Math.max(-128, Math.min(127, Math.round(x)));
+
+export function encodeLink(m: LinkMsg): Uint8Array {
+  const w = new W().u8(m.op);
+  if (m.op === LinkOp.Offer) return w.u8(m.seq).u8(m.k).u8(m.n).u16(Math.min(0xffff, Math.max(0, Math.round(m.remainingMs)))).u8(m.profile).done();
+  if (m.op === LinkOp.Report) return w.u8(m.seq).u16(m.heardMask & 0xffff).u8(m.bestK).u8(clampSnr(m.snrDb) & 255).u8(m.rxMask).done();
+  return w.u8(m.profile).u8(clampSnr(m.snrDb) & 255).u8(m.rxMask).done();
+}
+
+export function decodeLink(b: Uint8Array): LinkMsg | null {
+  return guard(() => {
+    const r = new R(b);
+    const op = r.u8();
+    const s8 = (v: number) => (v > 127 ? v - 256 : v);
+    let m: LinkMsg | null = null;
+    if (op === LinkOp.Offer) {
+      const x = { op: LinkOp.Offer, seq: r.u8(), k: r.u8(), n: r.u8(), remainingMs: r.u16(), profile: r.u8() };
+      m = x.n >= 1 && x.n <= 16 && x.k < x.n ? x : null;
+    } else if (op === LinkOp.Report) {
+      const x = { op: LinkOp.Report, seq: r.u8(), heardMask: r.u16(), bestK: r.u8(), snrDb: s8(r.u8()), rxMask: r.u8() };
+      m = x.bestK < 16 && (x.heardMask & (1 << x.bestK)) ? x : null;
+    } else if (op === LinkOp.Set) {
+      m = { op: LinkOp.Set, profile: r.u8(), snrDb: s8(r.u8()), rxMask: r.u8() };
+    }
+    return m && r.end ? m : null;
+  });
 }
 
 // ---------------------------------------------------------------- RECEIPT (broadcast delivery)

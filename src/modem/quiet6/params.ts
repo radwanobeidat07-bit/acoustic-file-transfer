@@ -38,7 +38,7 @@ export const SCRAMBLE_Q6 = 0x51e7c0de;
 export const NYQUIST_GUARD_HZ = 1000;
 
 export interface Q6Band {
-  key: 'near' | 'high' | 'compat' | 'ultra' | 'speech';
+  key: 'near' | 'high' | 'compat' | 'ultra' | 'speech' | 'hf17' | 'hf16' | 'hf15';
   label: string;
   centerHz: number;
   /** Carrier indices loK..hiK (frequency = centerHz + k·CARRIER_HZ). */
@@ -61,6 +61,31 @@ export const Q6_BANDS: Q6Band[] = [
  * speaker-broadcast receiver add it.
  */
 export const SPEECH_BAND: Q6Band = { key: 'speech', label: '2.25–3.75 kHz (audible, speaker-compatible)', centerHz: 3000, loK: -16, hiK: 15 };
+
+/**
+ * V9.4 high-frequency compatibility bands (EXPERIMENTAL). Candidates for devices whose speaker or
+ * microphone does not pass 17.5–20 kHz. They are NOT quiet: many people, especially younger ones,
+ * hear 15–18 kHz clearly. Never selected automatically and never part of Quiet Mode: a device
+ * transmits on one only after the user allowed it and a diagnostic frame on it was decoded by the
+ * other device (src/platform/linkProfile.ts). Deliberately not in Q6_BANDS: ordinary receivers
+ * listen for them only when the user enabled one on that device.
+ */
+export const HF_COMPAT_BANDS: Q6Band[] = [
+  { key: 'hf17', label: '16.5–18 kHz (high-frequency compatibility)', centerHz: 17250, loK: -16, hiK: 15 },
+  { key: 'hf16', label: '16–17.5 kHz (high-frequency compatibility)', centerHz: 16750, loK: -16, hiK: 15 },
+  { key: 'hf15', label: '15.25–16.75 kHz (high-frequency compatibility)', centerHz: 16000, loK: -16, hiK: 15 },
+];
+
+/** Every band the V6 modem can use, by key (quiet, high-frequency compatibility, audible). */
+export function q6BandByKey(key: string): Q6Band | undefined {
+  return [...Q6_BANDS, ...HF_COMPAT_BANDS, SPEECH_BAND].find((b) => b.key === key);
+}
+
+/** How perceptible a band is: Quiet Mode only ever uses 'quiet'. */
+export type BandTier = 'quiet' | 'hf' | 'audible';
+export function bandTier(b: Q6Band): BandTier {
+  return b.key === 'speech' ? 'audible' : b.key === 'hf17' || b.key === 'hf16' || b.key === 'hf15' ? 'hf' : 'quiet';
+}
 
 export interface Q6Mode {
   id: number;
@@ -168,7 +193,7 @@ export function validateBand(b: Q6Band, sampleRate: number): string[] {
 }
 
 /** Chirp root per band: different roots keep a band's detector from locking onto a neighbouring band's preamble where the bands overlap. */
-const PRE_ROOT: Record<Q6Band['key'], number> = { near: 1, high: 2, compat: 3, ultra: 5, speech: 7 };
+const PRE_ROOT: Record<Q6Band['key'], number> = { near: 1, high: 2, compat: 3, ultra: 5, speech: 7, hf17: 9, hf16: 11, hf15: 13 };
 
 /** Known preamble block: unit-magnitude carriers with quadratic (chirp) phases π·u·i²/C — low crest factor. */
 export function preambleValues(b: Q6Band): { re: Float64Array; im: Float64Array } {

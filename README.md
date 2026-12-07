@@ -1,4 +1,10 @@
-# Acoustic File Transfer — V9.3
+# Acoustic File Transfer — V9.4
+
+> **V9.4 (reverse-link diagnosis, hardware-adaptive link)**. Reported with 9.3: the phone finds the laptop, the laptop does not find the phone. The cause is not established.
+> - **Fix connection** (Nearby): measures where a direction stops, without needing a connection. Receive test on the device that does not hear the other; Transmit test on the device that is not heard. Microphone check, tone and frame measurements per band, a real direct file, a copyable report.
+> - **Each direction can transmit its own way** (band, microphone released while sending, speaker wake-up, player), chosen from what the other device actually decoded, and remembered. File answers and acknowledgements use it too.
+> - **Compatibility modes** (15.25–18 kHz, not silent; 2.25–3.75 kHz, audible): experimental, only with your permission on the transmitting device, never part of Quiet Mode.
+> - The procedure for the laptop and phone: [PHYSICAL_TESTING.md](PHYSICAL_TESTING.md), "V9.4 procedure". **Not yet tested between physical devices.**
 
 > **V9.3 (stabilisation)**:
 > - **Fixed (simulation):** three quick messages no longer collide with the acknowledgements. In a half-duplex simulation, 48/60 arrived before and 60/60 now.
@@ -9,7 +15,7 @@
 > What exists and what is tested: [VERSION_STATUS.md](VERSION_STATUS.md). **Not yet tested between physical devices.**
 >
 > **Using it:**
-> - **Version:** the badge at the top of every screen (`v9.3 · <build>`); Settings → About this version.
+> - **Version:** the badge at the top of every screen (`v9.4 · <build>`); Settings → About this version.
 > - **Stale builds:** a bar offers "Reload to update". It keeps settings, messages, trusted devices and keys.
 > - **Two-way connection:** start listening on both devices, then Nearby → Find devices. Devices show *Connected* when both directions are proven; otherwise use *Test connection*. *One-way* means this device hears the other but its answers do not arrive.
 > - **Messages:** Messages → New, pick a device. *Delivered* appears only after the other device confirms. Unconfirmed messages offer *Send again*.

@@ -975,3 +975,35 @@ label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 0.9
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* V9.4 Fix connection */
+.fix-connection h4 { margin: 18px 0 6px; font-size: 1rem; }
+.fix-connection h3 { margin: 0; }
+.fix-findings { list-style: none; margin: 8px 0; padding: 0; }
+.fix-finding { display: flex; gap: 8px; padding: 5px 0; font-size: 0.9rem; border-bottom: 1px solid var(--border); }
+.fix-finding:last-child { border-bottom: 0; }
+.fix-mark { flex: 0 0 1.2em; text-align: center; font-weight: 700; }
+.fix-ok .fix-mark { color: var(--ok); }
+.fix-problem .fix-mark { color: var(--err); }
+.fix-problem { font-weight: 600; }
+.fix-info { color: var(--muted); }
+.fix-meter { height: 8px; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; margin: 8px 0; }
+.fix-meter-bar { height: 100%; background: var(--ok); transition: width 0.2s linear; }
+.fix-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin: 8px 0; font-variant-numeric: tabular-nums; }
+.fix-table th, .fix-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.fix-field { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; font-size: 0.9rem; }
+.fix-field select { max-width: 100%; }
+.fix-report { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.75rem; margin-top: 8px; }
+.fix-result { margin: 8px 0; }
+.fix-dev { border-top: 1px dashed var(--border); margin-top: 8px; padding-top: 4px; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+/* V9.4: the version and build must stay readable in the phone top bar without widening the page
+   (at 320 px the bar overflowed by 7 px in 9.3). Narrow screens show the microphone state as the
+   dot alone (the text stays for screen readers); as a last resort the bar wraps. */
+@media (max-width: 760px) {
+  .topbar { flex-wrap: wrap; row-gap: 4px; min-width: 0; }
+}
+@media (max-width: 420px) {
+  .topbar-status-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}

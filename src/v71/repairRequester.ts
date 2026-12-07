@@ -23,7 +23,7 @@ import { bytesEqual, toHex } from '../utils/bytes';
  */
 import { authenticateRepair } from '../security/controlAuth';
 import { SEALED_MIME, senderIdFromMetaName } from '../security/names';
-import { q6ControlAirtimeMs, renderQ6Control } from '../modem/quiet6/control';
+import { q6ControlAirtimeMs, renderQ6Control, type Q6ControlTx } from '../modem/quiet6/control';
 import type { SessionIO } from '../protocol/session/air';
 import type { TransferReceiver } from '../transfer/receiver';
 import { encodeRepairMessage, MAX_SCOPED_NEED_GROUPS, type RepairMessage } from './repairMessages';
@@ -43,6 +43,15 @@ export interface RepairRequesterOptions {
   controlKeys?: () => Record<string, Uint8Array>;
   onUpdate?(): void;
   requireSecureVerification?: boolean;
+  /**
+   * V9.4: band and wake-up pilot of the answers (the return profile validated for this device).
+   * Default: the main quiet band with the 80 ms pilot, exactly as before.
+   */
+  tx?: Q6ControlTx;
+  /** V9.4 receive-only mode: decide answers but never play them. */
+  muted?: () => boolean;
+  /** V9.4: extra delay between handing an answer to the page and its first sample (microphone release). */
+  extraLatencyMs?: number;
 }
 
 export interface RepairRequestLog {
@@ -153,8 +162,9 @@ export class RepairRequester {
     if (info?.meta?.mime === SEALED_MIME && this.o.requireSecureVerification && !key) return;
     let payload = encodeRepairMessage(msg);
     if (key && info?.meta) payload = authenticateRepair(payload, key, p.transferId, info.meta.sha256);
+    if (this.o.muted?.()) return;
     // Allow output startup and sender-side capture/decoding before its timer expires.
-    if (this.o.io.now() + copies * q6ControlAirtimeMs(payload.length) + 450 > p.deadline) return;
+    if (this.o.io.now() + copies * q6ControlAirtimeMs(payload.length, this.o.tx) + 450 + (this.o.extraLatencyMs ?? 0) > p.deadline) return;
     this.busy = true;
     const entry: RepairRequestLog = {
       t: this.o.io.now(), transferId: p.transferId, pass: p.pass, message: msg.type, needed, noMeta: msg.type === 'need' && msg.noMeta,
@@ -169,7 +179,7 @@ export class RepairRequester {
       if (this.seq % 2) this.seq++;
       const parts: Float32Array[] = [];
       entry.authenticated = !!key;
-      for (let k = 0; k < copies; k++) parts.push(renderQ6Control(p.transferId, this.seq++, payload, this.o.amplitude));
+      for (let k = 0; k < copies; k++) parts.push(renderQ6Control(p.transferId, this.seq++, payload, this.o.amplitude, 48000, this.o.tx));
       if (this.seq % 2) this.seq++;
       const all = new Float32Array(parts.reduce((a, x) => a + x.length, 0));
       let off = 0;

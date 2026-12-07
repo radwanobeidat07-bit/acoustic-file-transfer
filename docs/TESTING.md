@@ -622,3 +622,35 @@ The V7.1/V7.2 tests that describe the earlier sender and the r¾ Speed profile a
 the V8 behaviour (`v81: false`, `generation: 'v8'`).
 
 Physical procedures: [V8.1.md](V8.1.md) §8. Physical V8.1 results: **none yet**.
+
+## Automated (V9.4 additions)
+
+Two suites, both part of `npm test`. Neither is a physical test.
+
+- **`tests/v94link.test.ts` (23, protocol simulation).** Real `PlatformNode` instances over the
+  modelled medium of `tests/platformSim.ts`, extended with a per-direction hardware model
+  (`medium.passes = (tx, to) => boolean` decides which transmit profiles a receiver decodes).
+  Covers: the candidate ladder, the one-byte profile codec and the consent rules; receive-only
+  mode (nothing leaves the device, including ranging answers); the return-profile search when
+  only microphone release works, when only a compatibility band works with and without consent,
+  after a repeated connection check, after a restart, and towards a 9.3 device; applying a
+  diagnostic result; what the discovery handler does with every frame; response windows computed
+  from the encoded air time.
+- **`tests/v94diag.test.ts` (36, waveform simulation).** Real modulator, synthetic path
+  (`tests/diagSim.ts`: attenuation, noise, low-pass, 44.1/48/32 kHz conversion, a speaker that
+  starts late), real receiver. Covers: every test tone in both tone sets; test frames on all
+  eight bands; the stage a band reaches (no energy … valid application frame) from real receiver
+  snapshots; every conclusion of the diagnosis and the rule that no device is blamed without
+  evidence; the transmit plan; the direct test file; the shared receiver configuration; file
+  answers on a validated band.
+
+Browser checks of the built app (headless Chromium, a WAV file as the microphone, muted output;
+serve `dist` on port 4179 first):
+
+```
+npm run e2e:rx-wav     # writes test-results/e2e/*.wav, including a recorded transmit test
+npm run e2e:rx         # historical: file receive, discovery, diagnostic ladder
+npm run e2e:fix        # Fix connection: receive test (16 checks), transmit test and self-test (8 checks)
+```
+
+Physical procedure: [PHYSICAL_TESTING.md](../PHYSICAL_TESTING.md), "V9.4 procedure". Physical V9.4 results: **none yet**.

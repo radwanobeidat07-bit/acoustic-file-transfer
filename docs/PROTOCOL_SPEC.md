@@ -1,4 +1,4 @@
-# Acoustic platform protocol specification (V9.1)
+# Acoustic platform protocol specification (V9.1, with the V9.2–V9.4 additions in §8)
 
 Status: implemented and tested in simulation (see `tests/v9appframe.test.ts`, `tests/v18platform.test.ts` and the `tests/v91*.test.ts` files). Not yet validated on physical devices. This document specifies what the code in `src/platform/` and `src/modem/quiet6/` does; where the two disagree, the code is authoritative and this document is wrong.
 
@@ -85,6 +85,9 @@ An APP body of 40 bytes or less, and every frame marked robust (acknowledgements
 | 7 | ROOM | `op u8 · room u16 · band u8 · nameLen u8 · name · [epoch u8 · key 32 when op = 4]` |
 | 8 | CONFIG | `schema u8 · len u16 · body` (UTF-8 JSON, ≤ 400 bytes; experimental) |
 | 9 | READ | `n u8 · id u32 × n` (n ≤ 16) |
+| 10 | PROBE | §8.2 (V9.2) |
+| 11 | DIAG | §8.5 (V9.4) |
+| 12 | LINK | §8.6 (V9.4) |
 
 Unknown kinds are ignored. Malformed payloads are counted and dropped. Names have control characters stripped and are limited to 24 bytes (rooms to 32). All received text is rendered as text, never as HTML.
 
@@ -181,3 +184,73 @@ One transmit queue per device, ordered by priority: ACK 0 < game and range 1 < t
 - Messaging, presence, games, ranging and receipts need V9 on both devices.
 - V9.1 additions need V9.1 on both sides: chess, clock estimation (op 4/5), private rooms (Grant), CONFIG proposals, receipt retry rounds beyond the first, and the long-range burst modes 4 and 5 (DBPSK rate 1/2 with 2× / 4× repetition, signalled in the CRC-checked burst header; V8.2 and V9.0 receivers reject the unknown mode and never misdecode it).
 - Future kinds can be added freely. New flag bits require a new header version, which would be a new frame type.
+
+## 8. V9.2–V9.4 additions
+
+Status: implemented; tested in protocol and waveform simulation (`tests/v92discovery.test.ts`, `tests/v93link.test.ts`, `tests/v94link.test.ts`, `tests/v94diag.test.ts`). **Not validated on physical devices.** All additions are ignored by older versions: unknown kinds are dropped, and unknown capability bits are not interpreted.
+
+### 8.1 HELLO operations and capabilities (V9.2, V9.4)
+
+`op` 2 = Confirm (answer to a Reply: "I heard your reply"), 3 = Check (directed connection test; answered with a Reply, which is answered with a Confirm). Capability bits: LinkCheck 64 (understands Confirm and Check, V9.2), LinkAdapt 128 (understands DIAG and LINK, V9.4).
+
+A device shows a link as two-way only after a frame that proves the other device decoded one of its own frames (a Reply to its announcement or check, a Confirm, an acknowledgement, a LINK Report naming one of its offers).
+
+### 8.2 PROBE (kind 10, V9.2)
+
+`seq u16 · pattern 16` where the pattern is the ASCII text `AFT92-TESTFRAME!`. A receiver compares the pattern byte for byte and reports the frame as intact or altered. Never answered.
+
+### 8.3 Physical channels 4–7 (V9.4)
+
+| Index | Band | Tier | Use |
+|---:|---|---|---|
+| 4 | 16.5–18 kHz | high-frequency compatibility | APP frames, only through a validated profile and with the transmitting user's consent |
+| 5 | 16–17.5 kHz | high-frequency compatibility | as 4 |
+| 6 | 15.25–16.75 kHz | high-frequency compatibility | as 4 |
+| 7 | 2.25–3.75 kHz (the V21 speech band) | audible compatibility | as 4; the receiver listens on it only when its user asked for that, or during a receive test |
+
+Same modulation, carrier spacing and burst modes as channels 0–3; preamble chirp roots 9, 11, 13 (and 7 for the speech band). Channels 4–7 are never assigned to rooms and never chosen automatically. Tiers: channels 0–3 are "quiet"; a device transmits on another tier only if its user allowed that tier on that device.
+
+### 8.4 Transmit profile byte (V9.4)
+
+`channel` bits 0–2 · `robust` bit 3 · `microphone released while sending` bit 4 · `wake-up pilot` bits 5–6 (0 = 80 ms, 1 = 150 ms, 2 = 250 ms, 3 = 300 ms) · `direct file player` bit 7. It describes how the *sender* plays a frame. Bits 4–7 concern only the sender's hardware; a receiver needs only the channel.
+
+The wake-up pilot is the low-level tone before every APP burst; 80 ms is the default and 300 ms the maximum.
+
+### 8.5 DIAG (kind 11, V9.4): test frame
+
+`version u8 (1) · run u16 · step u8 · index u8 · elapsedMs u32 · profile u8 · flags u8 · amplitude u8 · pattern 8`
+
+- `step`: phase of the transmit test (microphone open, microphone released, self-test).
+- `index`: copy number in bits 0–3, output sample-rate class in bits 4–7.
+- `elapsedMs`: sender's time since the run started.
+- `profile`: §8.4, how this frame was played.
+- `flags`: MicOpen 1, DirectPlayer 2, FirstAfterMicStart 4, HfConsent 8, AudibleConsent 16 (the last two tell the receiver which tiers the run includes).
+- `amplitude`: digital peak × 200.
+- `pattern`: a fixed function of (run, step, index); the receiver recomputes it.
+
+DIAG frames are broadcast, never acknowledged and never answered.
+
+### 8.6 LINK (kind 12, V9.4): return-profile exchange
+
+| op | Direction | Payload | Meaning |
+|---:|---|---|---|
+| 1 Offer | B → A | `seq u8 · k u8 · n u8 · remainingMs u16 · profile u8` | Try `k` of `n` of B's search, played with `profile`; `remainingMs` more of this train follows |
+| 2 Report | A → B | `seq u8 · heardMask u16 · bestK u8 · snrDb i8 · rxMask u8` | Of train `seq`, A decoded the tries in `heardMask`; `bestK` was best. `rxMask`: bit i set = A listens on channel i |
+| 3 Set | A → B | `profile u8 · snrDb i8 · rxMask u8` | A diagnostic on A decoded B's frames sent with `profile` |
+
+Rules:
+
+- **Train.** B sends one Offer per candidate, back to back, without carrier sense between them, at most 4.4 s in total. Candidates are ordered quiet tier first: main band automatic, main band robust, 17.5–19 kHz robust, the same with the microphone released (where the device can), then the high-frequency compatibility channels and the audible channel if B's user allowed them.
+- **Silence.** A device that decodes an Offer transmits nothing for `remainingMs` + 300 ms, then sends one Report on its own working profile. A device that decoded no Offer sends nothing.
+- **Result.** B applies `bestK`, stores it for A, and sends one HELLO Reply with it (name and capabilities). The Report itself is proof that A decodes B.
+- **When B searches.** Its answers to A stayed unconfirmed; A announced again within 15 s; A repeated a connection check within 8 s; or the user pressed Test connection. At most one automatic search per device every 45 s.
+- **Set.** Applied by B only if B's user has allowed the tier of `profile`; otherwise B records it as a suggestion, transmits nothing on that tier, and asks its user. When applied, B acknowledges *with the new profile*, so the acknowledgement proves the direction.
+- **Receive-only mode.** A device running a receive test transmits no frame of any kind, including Reports and acknowledgements.
+
+### 8.7 Response windows (V9.4)
+
+Windows of §5 are computed with the longest answer the other device can send (24-byte name, device id, 300 ms wake-up pilot) plus 350 ms for its hardware turnaround, and remain capped at 4.5 s. A frame sent with the microphone released occupies its air time plus 0.7 s.
+
+### 8.8 File-transfer control answers (V9.4)
+
+A receiver's control answers (completion, repair requests) are V6 control bursts as before. A 9.4 receiver that holds a validated return profile sends them on that profile's band, with its wake-up pilot, and with the microphone released if the profile says so. A 9.4 sender listens for answers on the main quiet band and on the other listening bands. Without a validated profile nothing changes (main quiet band, 80 ms pilot), which is what a V8.2–V9.3 sender expects.

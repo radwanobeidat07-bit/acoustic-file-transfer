@@ -71,9 +71,13 @@ export type LinkCommand =
   | { cmd: 'announce' };
 
 export type ToWorker =
-  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean; spectrum?: SpectrumRequest; quiet6?: Q6Band[]; mfskPrefilterHz?: number | null; q6Threshold?: number; q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean }; audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number }; repairAnswers?: RepairAnswerConfig; ranging?: boolean; platform?: boolean }
+  | { type: 'init'; profiles: LinkProfile[]; sampleRate: number; maxFileSize: number; detectionThreshold: number; acceptData?: boolean; spectrum?: SpectrumRequest; quiet6?: Q6Band[]; mfskPrefilterHz?: number | null; q6Threshold?: number; q6Stages?: { blanking?: boolean; notch?: boolean; refine?: boolean }; audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number }; repairAnswers?: RepairAnswerConfig; ranging?: boolean; platform?: boolean; diagTones?: boolean }
   /** V5: clear the test-tone maxima collected so far. */
   | { type: 'spectrum-reset' }
+  /** V9.4: start the structured tone measurement again from now. */
+  | { type: 'diag-reset' }
+  /** V9.4 receive-only mode: play nothing (file-completion answers, session replies). */
+  | { type: 'mute'; on: boolean }
   /** A MessagePort on which raw Float32Array sample blocks arrive (from the capture AudioWorklet). */
   | { type: 'port'; port: MessagePort }
   | { type: 'samples'; samples: Float32Array }
@@ -94,6 +98,14 @@ export type ToWorker =
 export interface RepairAnswerConfig {
   amplitude: number;
   turnaroundMs: number;
+  /** V9.4: band of the answers (key of a V6 band); absent = the main quiet band. */
+  band?: string;
+  /** V9.4: wake-up pilot of the answers (ms); absent = 80. */
+  leadMs?: number;
+  /** V9.4: the microphone is released around each answer (the page does it; the worker allows for the delay). */
+  micRelease?: boolean;
+  /** V9.4: answers are played through a "playback"-class output (the page does it). */
+  direct?: boolean;
 }
 
 /** V5 quiet receive: analyse the input spectrum (and optional test tones) about once a second. */
@@ -148,7 +160,9 @@ export type FromWorker =
   /** V8.1: a quiet preamble was acquired (an answer may be arriving). */
   | { type: 'q6sync' }
   /** V9: an APP frame was decoded (stream time t, seconds). */
-  | { type: 'app'; data: Uint8Array; t: number; band: string; snrDb: number }
+  | { type: 'app'; data: Uint8Array; t: number; band: string; snrDb: number; levelDb?: number; modeId?: number }
+  /** V9.4: structured tone measurement (two tone sets: A = sender's microphone off, B = sender's microphone on). */
+  | { type: 'diag'; seconds: number; a: import('../diag/toneSweep').ToneResult[]; b: import('../diag/toneSweep').ToneResult[] }
   /** V24: ranging capture result (chirp arrival times in this device's sample clock). */
   | { type: 'ranging'; result: import('../platform/ranging').RangingCapture }
   /** V4 link-layer state (discovery, connection, session, queue). */

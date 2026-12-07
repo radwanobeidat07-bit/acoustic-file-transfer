@@ -172,7 +172,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
       onSnapshot: (s) => { setSnap(s); platform.noteTransfers(s.transfers); platform.noteSnapshot(s); if (s.sync !== 'searching') platform.noteActivity(); },
       onLogs: () => {},
       // V9: messages, presence, games and ranging frames heard while receiving files.
-      onApp: (d, snr, band) => platform.ingest(d, snr, band),
+      onApp: (d, snr, band, extra) => platform.ingest(d, snr, band, extra),
       onQ6Sync: () => platform.noteActivity(),
       onFile: (f, acceptSecure) => {
         const add = (e: ReceivedEntry) => {
@@ -180,6 +180,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           setShownId(e.transferId);
         };
         if (f.mime !== SEALED_MIME) {
+          platform.noteFile(f.name, f.bytes); // V9.4: a diagnostic test file is also recorded in the link report
           const url = urls.current.get(String(f.transferId), () => new Blob([f.bytes.buffer as ArrayBuffer], { type: f.mime || 'application/octet-stream' }));
           add({ ...f, url, receivedAt: performance.now(), security: null });
           return;
@@ -243,9 +244,12 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
           maxFileSize: maxFileSize(settings),
           detectionThreshold: settings.v5.detectionThreshold,
           spectrum: { ...bandShown, testTones: TEST_TONES, filteredHz: v6 ? 16000 : undefined },
-          ...(v6 ? { quiet6: Q6_BANDS, mfskPrefilterHz: settings.v6.v5Prefilter ? 16000 : null, q6Threshold: settings.v6.threshold, q6Stages: { blanking: settings.v6.blanking, notch: settings.v6.notch } } : {}),
+          // V9.4: the same bands, threshold and stages as the platform's own listener (src/platform/rxConfig.ts).
+          // The V8.2 comparison mode keeps exactly the V8.2 band list.
+          ...(v6 ? { quiet6: v82ReceiverMode() ? Q6_BANDS : platform.listenBands(), mfskPrefilterHz: settings.v6.v5Prefilter ? 16000 : null, q6Threshold: settings.v6.threshold, q6Stages: { blanking: settings.v6.blanking, notch: settings.v6.notch } } : {}),
           ...(auto ? { profiles: [...PROFILES, ...listen.profiles], audibleGate: {} } : {}),
-          ...(v6 && settings.v7.answerRepairs ? { repairAnswers: { amplitude: quietAmplitude(settings), turnaroundMs: 250 } } : {}),
+          // V9.4: file-completion answers use the return profile validated for this device.
+          ...(v6 && settings.v7.answerRepairs ? { repairAnswers: { amplitude: quietAmplitude(settings), turnaroundMs: 250, ...(v82ReceiverMode() ? {} : platform.answerTransport()) } } : {}),
           // V9.2 diagnostic comparison: Lab → Diagnostics can start this receiver with exactly the V8.2 configuration.
           ...(v6 && !v82ReceiverMode() ? { ranging: true, platform: true } : {}),
         }
@@ -260,7 +264,7 @@ export function QuietReceivePanel({ settings, onBusy }: { settings: AppSettings;
     platform.yieldMicrophone(); // never two capture streams: Chats/Nearby listening hands over
     platform.ensurePlayer(); // V9.2: inside this tap, so automatic answers (announcement replies, acknowledgements) can play
     try {
-      const info = await receiverRef.current!.start(cfg);
+      const info = await receiverRef.current!.start(cfg, undefined, { deviceId: platform.linkPrefs.inputDeviceId });
       setMic(info);
       setMicDiag(info.diagnostics);
       setListening(true);

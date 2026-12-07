@@ -1,11 +1,28 @@
-# Known limitations (V9.3)
+# Known limitations (V9.4)
+
+## V9.4
+
+- **The reported failure is not explained yet.** Phone → laptop discovery fails on the user's devices. 9.4 contains no fix that is known to apply to them. It contains the measurements that show where the direction stops, and the correction for each outcome. Until the V9.4 procedure in PHYSICAL_TESTING.md has been run, every explanation (the phone's output with its microphone open, the laptop's capture path, software) is a hypothesis.
+- **Nothing in 9.4 was tested with real sound.** The unit tests use modelled channels; the browser checks use a recorded file as the microphone and a muted output. The development machine's own microphone and speaker were not used.
+- **A pair of devices cannot tell which side loses a frequency.** If the phone's quiet tones do not arrive at the laptop, the phone's speaker and the laptop's capture path are both candidates. The self-test on each device, a different microphone, or a third device separates them. The app says so instead of blaming a device.
+- **The self-test is a short-distance test.** A device hears its own speaker loudly and through its casing; clipping or the system's echo cancellation can make its own frames undecodable although its tones are captured. A third device playing a transmit test during a self-test would be counted as the device itself.
+- **"Playback completed" is not proof of emission.** The browser reports that it scheduled the samples and that its output clock passed their end. Whether the speaker emitted them is visible only on another device (or in the self-test).
+- **Band meters overlap.** A frame on one band raises the level meter of neighbouring bands by about 20 dB. The diagnosis discounts energy on a band next to one that decoded frames, so "energy, no preamble" is reported for a band only when no neighbour explains it.
+- **Microphone release costs reception time.** While a frame is sent with the microphone released, the device hears nothing for roughly 0.7 s longer than the frame. Distance measurement cannot use it (it must record its own signal) and reports that instead.
+- **Microphone release is tried automatically only on Android.** That is where browsers are known to change the audio route while a page captures. On other systems it is a manual choice in Developer Mode, or applied when a receive test on the other device shows it is needed.
+- **Compatibility modes are not quiet.** High-frequency compatibility (15.25–18 kHz) is audible to many people and to pets; Audible compatibility (2.25–3.75 kHz) is audible to everyone. Both need the user's permission on the transmitting device every time they are enabled, are experimental, and have never been used between physical devices. Short frames use them (answers, acknowledgements, messages, game moves); file data always keeps the quiet modem.
+- **The search takes time when only a later candidate works.** Quiet candidates are always tried first. In simulation, with only a compatibility profile working, the first "Find devices" reports that no device answered after about 14 s, and the other device appears as connected after about 17–21 s.
+- **The device-wide profile is one profile.** A device remembers one validated profile for transmissions to everyone, and one per known device. Two peers that need different profiles are handled per peer; announcements use the device-wide one.
+- **An older version cannot take part.** Return-profile search, test frames and compatibility bands need 9.4 on both devices. With a 9.3 device the behaviour is that of 9.3.
+- **Windows troubleshooting text is general.** It lists the usual places where speech processing is switched on (Windows audio enhancements, the manufacturer's audio application). It was not checked against the user's laptop model.
+- **File answers on a compatibility band** are decoded only by a 9.4 sender, which listens on every control band while it sends.
 
 ## V9.3
 
 - **Not verified on the laptop and phone:** the cause of the reported asymmetric discovery. The protocol defect that loses consecutive messages is confirmed and fixed in simulation. Whether the phone's speaker, the laptop's microphone, or iOS audio routing also weakens phone → laptop is not known: only the diagnostic ladder on the real devices can show it.
 - **Escalation needs the frequencies to get through:** escalating to 17.5–19 kHz robust helps only if that band gets through better on the real hardware. It never raises the volume and never uses audible sound. If no quiet level works, the device shows One-way and explains it.
 - **Simultaneous bursts:** two devices sending at the same instant still collide on the first attempt. Random back-off resolves this in most cases (simulation: 19/20 pairs arrive, 18/20 both confirmed), not always.
-- **Transmit levels are per session:** they are relearned after a reload.
+- **Transmit levels are per session:** they are relearned after a reload. *(9.4: a validated return profile is stored per device.)*
 - **Distance calibration:** stores one offset for this device (the last pair calibrated), not one per device pair. It assumes the speaker and microphone positions do not change, and accuracy on real devices is unknown.
 - **Interface:** Developer Mode shows everything; the consumer view hides it. No usability test with users has been done.
 

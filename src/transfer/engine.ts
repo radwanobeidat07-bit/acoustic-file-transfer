@@ -100,6 +100,10 @@ export interface Q6BandSnapshot extends Q6DemodStatus {
   label: string;
   /** In-band (filtered) input level, passband RMS equivalent (dBFS). */
   bandRmsDb: number;
+  /** V9.4 (diagnostics): frames on this band with a valid CRC-32, with a failed one, and valid APP frames. */
+  framesOk: number;
+  crcFailed: number;
+  appFrames: number;
 }
 
 /**
@@ -111,6 +115,8 @@ export interface Q6JournalEntry {
   /** Stream time of the burst start (s). */
   t: number;
   band: string;
+  /** V9.4: band key (the label above is for display). */
+  bandKey?: string;
   /** header-rejected: preamble found, header CRC-8 failed. crc-failed: header OK, frame CRC-32 or parse failed.
    *  decoded: valid frame. superseded: a pending body abandoned because a new burst started inside it. */
   stage: 'header-rejected' | 'crc-failed' | 'decoded' | 'superseded';
@@ -213,7 +219,7 @@ export type EngineEvent =
   /** V7.2: a V6 burst was acquired but not decoded (header CRC-8 or frame CRC-32 failed): lets a repair sender tell "an answer arrived but was unreadable" from silence. */
   | { kind: 'q6undecoded'; t: number; stage: 'header-rejected' | 'crc-failed' }
   /** V9: an APP frame (messaging, presence, receipts, games, ranging) — never enters file reassembly. */
-  | { kind: 'app'; data: Uint8Array; t: number; band: Q6Band['key']; snrDb: number; startSample: number };
+  | { kind: 'app'; data: Uint8Array; t: number; band: Q6Band['key']; snrDb: number; startSample: number; t0: number; modeId: number; levelDb: number };
 
 interface MfskChannel {
   profile: MfskLinkProfile;
@@ -252,7 +258,7 @@ export class ReceiverEngine {
   private mfskOn = true;
   readonly listeningFor: string[];
   private readonly prefilter: BiquadCascade | null = null;
-  private readonly q6: Array<{ band: Q6Band; fe: QuietFrontEnd; demod: Q6Demodulator; bandE: number; bandN: number }> = [];
+  private readonly q6: Array<{ band: Q6Band; fe: QuietFrontEnd; demod: Q6Demodulator; bandE: number; bandN: number; ok: number; crc: number; app: number }> = [];
   private q6Rejections: Q6Snapshot['rejections'] = [];
   private q6Corrupt = 0;
   private q6Journal: Q6JournalEntry[] = [];
@@ -291,7 +297,7 @@ export class ReceiverEngine {
     for (const band of options.quiet6 ?? []) {
       if (validateBand(band, options.sampleRate).length) continue;
       const fe = new QuietFrontEnd({ sampleRate: options.sampleRate, centerHz: band.centerHz });
-      const entry = { band, fe, demod: null as unknown as Q6Demodulator, bandE: 0, bandN: 0 };
+      const entry = { band, fe, demod: null as unknown as Q6Demodulator, bandE: 0, bandN: 0, ok: 0, crc: 0, app: 0 };
       entry.demod = new Q6Demodulator(
         band,
         {
@@ -304,13 +310,13 @@ export class ReceiverEngine {
             this.stats.abandoned++;
             this.noteQ6Rejection(band, r.sample / Q6_FB, r.score, `header: ${r.reason}`);
             this.q6Stages.headerRejected++;
-            this.journal({ t: (r.sample - 271) / Q6_FB, band: band.label, stage: 'header-rejected', score: r.score, reason: r.reason });
+            this.journal({ t: (r.sample - 271) / Q6_FB, band: band.label, bandKey: band.key, stage: 'header-rejected', score: r.score, reason: r.reason });
             this.onEvent({ kind: 'q6activity', t: r.sample / Q6_FB });
             this.onEvent({ kind: 'q6undecoded', t: r.sample / Q6_FB, stage: 'header-rejected' });
           },
           superseded: (r) => {
             this.q6Stages.superseded++;
-            this.journal({ t: r.sample / Q6_FB, band: band.label, stage: 'superseded', score: r.score, reason: `header claimed ${r.bodyBytes} B; a new burst started at ${(r.bySample / Q6_FB).toFixed(2)} s` });
+            this.journal({ t: r.sample / Q6_FB, band: band.label, bandKey: band.key, stage: 'superseded', score: r.score, reason: `header claimed ${r.bodyBytes} B; a new burst started at ${(r.bySample / Q6_FB).toFixed(2)} s` });
             this.log('warn', `V6 (${band.label}): pending ${r.bodyBytes}-byte body abandoned — a new burst started inside it (bogus or interrupted burst)`, r.bySample / Q6_FB);
           },
         },
@@ -556,7 +562,8 @@ export class ReceiverEngine {
     const t0 = info.startSample / Q6_FB;
     const t1 = info.endSample / Q6_FB;
     this.onEvent({ kind: 'q6activity', t: t1 });
-    const entry: Q6JournalEntry = { t: t0, band: band.label, stage: 'decoded', score: info.score, snrDb: info.snrDb, levelDb: info.levelDb, cfoHz: info.cfoHz, evmDb: info.evmDb, correctedBits: info.correctedBits, impulseCells: info.impulseCells };
+    const counters = this.q6.find((q) => q.band.key === band.key);
+    const entry: Q6JournalEntry = { t: t0, band: band.label, bandKey: band.key, stage: 'decoded', score: info.score, snrDb: info.snrDb, levelDb: info.levelDb, cfoHz: info.cfoHz, evmDb: info.evmDb, correctedBits: info.correctedBits, impulseCells: info.impulseCells };
     const quality = `${info.mode.label}, SNR ${info.snrDb.toFixed(1)} dB, EVM ${info.evmDb.toFixed(1)} dB, offset ${info.cfoHz.toFixed(1)} Hz, sync ${info.score.toFixed(2)}, bits corrected ${info.correctedBits}${info.impulseCells ? `, impulse cells ${info.impulseCells}` : ''}${info.weakCarriers ? `, weak carriers ${info.weakCarriers}` : ''}`;
     let r = decodeQ6Frame(body, this.options.maxFileSize);
     let combinedCopy = false;
@@ -574,6 +581,7 @@ export class ReceiverEngine {
         combinedCopy = true;
       } else this.q6Failed.set(band.key, cur);
     }
+    if (counters) { if (r.ok) counters.ok++; else counters.crc++; }
     if (r.ok && r.frame.type === 'control') {
       // V7 quiet control message (connected workflow): routed like any CONTROL frame.
       this.stats.valid++;
@@ -585,8 +593,9 @@ export class ReceiverEngine {
     if (r.ok && r.frame.type === 'app') {
       this.stats.valid++;
       this.q6Stages.decoded++;
+      if (counters) counters.app++;
       this.journal({ ...entry, frame: 'APP', outcome: 'control' });
-      this.onEvent({ kind: 'app', data: r.frame.data, t: t1, band: band.key, snrDb: info.snrDb, startSample: info.startSample });
+      this.onEvent({ kind: 'app', data: r.frame.data, t: t1, band: band.key, snrDb: info.snrDb, startSample: info.startSample, t0, modeId: info.mode.id, levelDb: info.levelDb });
       return;
     }
     if (!r.ok) {
@@ -684,7 +693,7 @@ export class ReceiverEngine {
         const lv = i === 0 ? raw : q.fe.takeStats();
         if (st.state !== 'search') q6State = st.state;
         q6Peak = Math.max(q6Peak, st.recentPeak);
-        return { ...st, key: q.band.key, label: q.band.label, bandRmsDb: 20 * Math.log10(Math.max(lv.bandRms, 1e-10)) };
+        return { ...st, key: q.band.key, label: q.band.label, bandRmsDb: 20 * Math.log10(Math.max(lv.bandRms, 1e-10)), framesOk: q.ok, crcFailed: q.crc, appFrames: q.app };
       });
       q6snap = {
         bands,

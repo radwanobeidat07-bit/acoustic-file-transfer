@@ -36,6 +36,10 @@ export const AppKind = {
   Read: 9,
   /** V9.2 diagnostic test frame (Developer → diagnostic ladder). Older versions ignore it. */
   Probe: 10,
+  /** V9.4 transmit-test frame (Nearby → Fix connection). Older versions ignore it. */
+  Diag: 11,
+  /** V9.4 return-profile exchange (offer / report / result). Older versions ignore it. */
+  Link: 12,
 } as const;
 export type AppKindValue = (typeof AppKind)[keyof typeof AppKind];
 export const APP_KIND_NAMES: Record<number, string> = Object.fromEntries(Object.entries(AppKind).map(([k, v]) => [v, k.toUpperCase()]));

@@ -2,6 +2,48 @@
 
 Earlier versions (V1–V8.2) are described in README.md and in docs/V3.md … docs/V8.2.md.
 
+## 9.4.0 (2026-12-07), reverse-link diagnosis and hardware-adaptive link, not physically tested
+
+Report after 9.3: the Android phone lists the Windows laptop as "One-way: return link unavailable"; the laptop lists no device. Laptop → phone works; phone → laptop does not. **The cause is not established.** 9.4 adds the instruments that establish it on the real devices, and the correction each possible result calls for. It adds no stronger retries and does not raise any output level.
+
+The file-transfer modem, the V8.2 transfer path, cryptography and the maximum output level (0.70) are unchanged. Every default is still Quiet Mode on the main quiet band with the 80 ms wake-up pilot.
+
+### Added
+- **Fix connection** (Nearby; works without a connection):
+  - **Microphone:** selected input, live level, samples from the microphone, samples at the decoder, audio-context state, capture rate, processing the browser applied. "Live" is stated only from arriving samples, never from the permission. Microphone selection in Developer Mode; Windows troubleshooting text.
+  - **Receive test:** the device transmits nothing (no announcement, answer, acknowledgement, receipt, file answer or distance signal) while it measures. Result per band: no received energy / energy, no preamble / header rejected / payload not completed / CRC failed / complete valid frame / valid application frame; plus conclusions in plain words.
+  - **Transmit test:** quiet tones at 17.5–20.5 kHz, test frames on every quiet band with the microphone open and released, with 80/150/250/300 ms wake-up pilots, through the platform player and the direct file player, then one real quiet file through the direct sender. With separate consent: 15, 16, 17 kHz tones and the high-frequency compatibility bands; 3, 8, 12 kHz reference tones and audible test frames.
+  - **Self-test:** the device plays quiet tones and frames and measures its own microphone.
+  - **Output levels in use**, and a **copyable report** (build, device, levels, settings, link state, test results, event log; no message text, keys or audio).
+- **Direction-specific return profiles.** A profile is band + robust mode + microphone released while sending + wake-up pilot + player, one byte on the wire. Each direction of a link has its own.
+  - A device that is not heard offers its permitted candidates back to back (a "train"); the other device stays silent for the train, then reports which ones it decoded; the best one is applied, used for the answer, and stored per device. No return link is needed to start, so there is no circular dependency.
+  - Started automatically when answers stay unconfirmed, when the other device announces again, or when it repeats a connection check.
+  - A receive-test result can be sent to the other device ("Send the result to …"); it is acknowledged *with the new profile*, which proves the direction.
+- **Microphone release while transmitting** (automatic candidate on Android, selectable elsewhere): the capture track is stopped around a frame and reopened.
+- **Compatibility modes, experimental, consent only.** High-frequency compatibility (15.25–18 kHz, three bands; not silent) and Audible compatibility (2.25–3.75 kHz, for short frames: answers, acknowledgements, messages, game moves; never file data). Never part of Quiet Mode, never chosen without the user's permission on the transmitting device; without it the device shows what the other device measured and asks.
+- **Event log** of every transmission (queued, played, playback completed or failed, with output latency and context state) and of every decoded frame (accepted, or rejected and why). "Playback completed" is labelled as not being proof of emission.
+- **File-completion answers, repair requests, acknowledgements and receipts** use the validated return profile.
+- APP frame kinds DIAG (11) and LINK (12), capability bit LinkAdapt (128), physical channels 4–7. Older versions ignore them.
+
+### Fixed (defects confirmed in the source)
+- **Two receiver configurations.** Home → Receive passed the user's acquisition threshold and receiver stages to the decoder; the platform's own listener (Nearby, Messages, games) used the decoder defaults. Both now build their configuration in one place (`src/platform/rxConfig.ts`).
+- **Response windows were measured with the wrong frame.** The window after an announcement or a connection check was built from this device's own HELLO (its own name and id), not from the answer it waits for, and had no allowance for the answering device's output start-up. An answer from a device with a longer name is up to 0.4 s longer (about 0.1 s with the default device names, measured from the encoded frames); the 400 ms guard had to absorb that together with the output start-up. Windows now use the longest answer the other device can send, plus a 350 ms hardware allowance, and stay below the 4.5 s cap (tested from the encoded air time). Whether this contributed to the reported failure is not known.
+- **A failed connection check after an older success still showed "Connected".** The most recent evidence now decides.
+- **File-completion answers could only use the path that fails.** They always went out on the main quiet band, 80 ms pilot, platform player, microphone open. If that is what the other device cannot decode, a file arrived but its sender never learned so.
+- **Advice without evidence.** "One-way" told the user to move closer and raise the volume. It now says what was measured and where to measure the rest.
+- **Phone top bar** overflowed the screen by 7 px at 320 px width (worse with a longer build id).
+- **Build identifier of an uncommitted build** equalled the commit below it; such builds now end in `-dirty`.
+
+### Changed
+- One answer sequence per announcing device; offers of a train are queued together and played back to back.
+- A failed *automatic* search keeps the state "Discovered" and says that no return-link profile has been validated; "One-way" still means that an explicit connection test failed.
+- A device heard only through test frames or offers introduces itself once a profile is validated (name and capabilities).
+
+### Tests
+- **Unit and simulation:** 687 of 687 pass in 45 files. The 628 tests of 9.3 pass unchanged. New: `v94link` (23, protocol simulation with a per-direction hardware model) and `v94diag` (36, real waveforms through the real receiver: every test frequency, every band, 44.1/48/32 kHz, low-pass paths, speakers that start late, damaged frames, the direct file sender, the shared receiver configuration, file answers on a validated band).
+- **Browser (headless Chromium, built app, fake microphone, muted output):** `npm run e2e:rx` (historical receive check) passes; new `npm run e2e:fix` passes 16 checks of the receive test and 8 of the transmit test and self-test.
+- None of this is a physical test. See PHYSICAL_TESTING.md, "V9.4 procedure".
+
 ## 9.3.0 (2026-12-06), stabilisation release, not physically tested
 
 Based on preliminary physical feedback:

@@ -36,6 +36,8 @@ for (const [label, opts] of [['phone', { ...devices['iPhone SE'] }], ['desktop',
   await page.getByRole('tab', { name: /Receive/ }).filter({ visible: true }).first().click({ timeout: 5000 }).catch(() => {}); await shot('receive');
   await go(['Messages', 'Chats']); await shot('messages');
   await go(['Nearby']); await shot('nearby');
+  // V9.4: the Fix connection panel (opened from Nearby, closed again before the next screen).
+  if (await go(['Fix connection'])) { await shot('fix'); await go(['Close']); }
   if (await go(['Settings'])) await shot('settings');
   if (errors.length) console.log('page errors:', errors.join(' | '));
   await ctx.close();

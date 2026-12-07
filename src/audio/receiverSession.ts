@@ -32,8 +32,10 @@ export interface SessionCallbacks {
   onQ6Sync?(): void;
   /** V8: the live microphone pipeline changed health (interruption, mute, end, recovery). */
   onAudioState?(h: AudioHealth): void;
-  /** V9: an APP frame (messaging, presence, games, ranging…) was decoded. */
-  onApp?(data: Uint8Array, snrDb: number, band: string): void;
+  /** V9: an APP frame (messaging, presence, games, ranging…) was decoded. V9.4: with its level, mode and stream time. */
+  onApp?(data: Uint8Array, snrDb: number, band: string, extra?: { levelDb?: number; modeId?: number; t: number }): void;
+  /** V9.4: structured tone measurement (receivers started with diagTones). */
+  onDiag?(m: Extract<FromWorker, { type: 'diag' }>): void;
   /** V9.2: the decoder worker itself failed (script not loadable, uncaught error). */
   onWorkerFailed?(message: string): void;
 }
@@ -61,6 +63,30 @@ export interface MicInfo {
 
 /** ms to wait for the first microphone samples before reporting "no samples". */
 export const FIRST_SAMPLES_TIMEOUT_MS = 2500;
+/** V9.4: pause between releasing the microphone and playing (the output route needs time to change). */
+export const RELEASE_SETTLE_MS = 250;
+
+/** V9.4: options of one start. */
+export interface MicStartOptions {
+  /** Capture from this input (MediaDeviceInfo.deviceId); null or absent: the system default. */
+  deviceId?: string | null;
+}
+
+/** V9.4: what the live input actually is (shown before anything is called "Listening"). */
+export interface InputFacts {
+  label: string;
+  deviceId: string | null;
+  /** The selected input was not available and the default was opened. */
+  fallback: boolean;
+  trackRate: number | null;
+  contextRate: number;
+  contextState: string;
+  channelCount: number | null;
+  echoCancellation: unknown;
+  noiseSuppression: unknown;
+  autoGainControl: unknown;
+  released: boolean;
+}
 
 export interface DecoderConfig {
   /** Physical layers to listen for (all of them in "auto" mode). */
@@ -81,6 +107,8 @@ export interface DecoderConfig {
   audibleGate?: { preRollSec?: number; holdSec?: number; thresholdDb?: number };
   /** V7.1: answer quiet senders that listen for repair requests (needs the speaker). */
   repairAnswers?: RepairAnswerConfig;
+  /** V9.4: run the structured tone measurement (src/diag/toneSweep.ts). */
+  diagTones?: boolean;
   /** V24: keep recent input for ranging captures. */
   ranging?: boolean;
   /** V9: report quiet preambles (carrier sense for the platform's listen-before-talk). */
@@ -101,7 +129,8 @@ function spawnWorker(cb: SessionCallbacks, onTransmit?: (id: number, samples: Fl
     else if (m.type === 'q6control') cb.onQ6Control?.(m.transferId, m.payload, m.seq);
     else if (m.type === 'q6undecoded') cb.onQ6Undecoded?.(m.stage);
     else if (m.type === 'q6sync') cb.onQ6Sync?.();
-    else if (m.type === 'app') cb.onApp?.(m.data, m.snrDb, m.band);
+    else if (m.type === 'app') cb.onApp?.(m.data, m.snrDb, m.band, { levelDb: m.levelDb, modeId: m.modeId, t: m.t });
+    else if (m.type === 'diag') cb.onDiag?.(m);
     else if (m.type === 'ranging') onRanging?.(m.result);
     else if (m.type === 'snapshot') cb.onSnapshot(m.snapshot);
     else if (m.type === 'logs') cb.onLogs(m.entries);
@@ -143,6 +172,122 @@ export class MicReceiver {
   private unwatch: (() => void) | null = null;
   private healthState: AudioHealth['state'] = 'stopped';
   private controlKeys: Record<string, Uint8Array> = {};
+  // V9.4
+  private source: MediaStreamAudioSourceNode | null = null;
+  private deviceId: string | null = null;
+  private bindTrack: ((t: MediaStreamTrack) => void) | null = null;
+  private releaseDepth = 0;
+  private releaseGate: Promise<void> = Promise.resolve();
+  private isReleased = false;
+  private muted = false;
+  private releaseForTx = false;
+  private levelBuf: Float32Array<ArrayBuffer> | null = null;
+
+  /** V9.4 receive-only mode: nothing this receiver's worker decides to send is played. */
+  setMuted(on: boolean): void {
+    this.muted = on;
+    if (this.worker) send(this.worker, { type: 'mute', on });
+  }
+
+  /** V9.4: start the structured tone measurement again from now. */
+  resetDiag(): void {
+    if (this.worker) send(this.worker, { type: 'diag-reset' });
+  }
+
+  /** V9.4: the microphone track is released for a transmission right now. */
+  get released(): boolean {
+    return this.isReleased;
+  }
+
+  /**
+   * V9.4: full-band level of the live input over the last ~85 ms (dBFS), straight from the capture
+   * graph. null when not listening or while the microphone is released.
+   */
+  inputLevel(): { rmsDb: number; peakDb: number } | null {
+    const a = this.analyser;
+    if (!a || this.isReleased) return null;
+    const buf = (this.levelBuf ??= new Float32Array(a.fftSize));
+    a.getFloatTimeDomainData(buf);
+    let sq = 0, pk = 0;
+    for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > pk) pk = v; sq += buf[i] * buf[i]; }
+    return { rmsDb: 20 * Math.log10(Math.max(Math.sqrt(sq / buf.length), 1e-7)), peakDb: 20 * Math.log10(Math.max(pk, 1e-7)) };
+  }
+
+  /** V9.4: the live input as the browser reports it (null when not listening). */
+  inputFacts(): InputFacts | null {
+    if (!this.ctx) return null;
+    const tr = this.stream?.getAudioTracks()[0];
+    const st = (tr?.getSettings?.() ?? {}) as MediaTrackSettings;
+    return {
+      label: tr?.label || (this.isReleased ? 'released for a transmission' : 'default microphone'),
+      deviceId: st.deviceId ?? null,
+      fallback: !!this.diag?.deviceFallback,
+      trackRate: typeof st.sampleRate === 'number' ? st.sampleRate : null,
+      contextRate: this.ctx.sampleRate,
+      contextState: this.ctx.state,
+      channelCount: typeof st.channelCount === 'number' ? st.channelCount : null,
+      echoCancellation: st.echoCancellation,
+      noiseSuppression: st.noiseSuppression,
+      autoGainControl: st.autoGainControl,
+      released: this.isReleased,
+    };
+  }
+
+  /**
+   * V9.4: run `fn` (a playback) with the microphone track released, then reopen it. The capture
+   * context, the worklet and the decoder (with every packet it holds) stay; only the input stream
+   * is closed, which is what makes some phones leave their "call" audio route. Nested calls share
+   * one release. This device hears nothing from the release until the reopen.
+   */
+  async withRelease<T>(fn: () => Promise<T>): Promise<T> {
+    if (!this.ctx) return fn();
+    if (this.releaseDepth++ === 0) {
+      this.releaseGate = this.releaseGate.catch(() => undefined).then(() => this.releaseTrack()).then(() => new Promise<void>((r) => setTimeout(r, RELEASE_SETTLE_MS)));
+    }
+    await this.releaseGate.catch(() => undefined);
+    try {
+      return await fn();
+    } finally {
+      if (--this.releaseDepth === 0) this.releaseGate = this.releaseGate.catch(() => undefined).then(() => this.reacquireTrack()).catch(() => undefined);
+    }
+  }
+
+  /** Resolves once a pending release/reopen has finished. */
+  settled(): Promise<void> {
+    return this.releaseGate.catch(() => undefined);
+  }
+
+  private async releaseTrack(): Promise<void> {
+    if (!this.ctx || !this.stream || this.isReleased) return;
+    this.isReleased = true;
+    if (this.diag) this.diag.releases++;
+    try { this.source?.disconnect(); } catch { /* already disconnected */ }
+    this.source = null;
+    this.stream.getTracks().forEach((t) => t.stop());
+  }
+
+  private async reacquireTrack(): Promise<void> {
+    const ctx = this.ctx;
+    if (!ctx || !this.isReleased) return;
+    const token = this.startToken;
+    try {
+      const scratch = emptyDiagnostics();
+      const stream = await openMicrophone(scratch, { deviceId: this.deviceId });
+      if (token !== this.startToken || this.ctx !== ctx) { stream.getTracks().forEach((t) => t.stop()); return; }
+      const source = ctx.createMediaStreamSource(stream);
+      if (this.node) source.connect(this.node);
+      if (this.analyser) source.connect(this.analyser);
+      this.stream = stream;
+      this.source = source;
+      this.isReleased = false;
+      this.bindTrack?.(stream.getAudioTracks()[0]);
+      if (ctx.state !== 'running') void ctx.resume().catch(() => undefined);
+    } catch (e) {
+      if (token !== this.startToken) return;
+      if (this.diag) this.diag.reopenFailures++;
+      this.setHealth('ended', `The microphone could not be reopened after transmitting (${(e as Error).message}). Packets received so far are kept: press Resume listening.`, true);
+    }
+  }
 
   /** V8: keys used to authenticate repair replies to paired senders (kept across restarts). */
   setControlKeys(keys: Record<string, Uint8Array>): void {
@@ -220,17 +365,24 @@ export class MicReceiver {
    *   5. capture worklet; resolves once the context runs. `diagnostics.timing.firstSamples`
    *      and onAudioState('running') follow when samples actually arrive.
    */
-  async start(cfg: DecoderConfig, session?: SessionInit): Promise<MicInfo> {
+  async start(cfg: DecoderConfig, session?: SessionInit, opts: MicStartOptions = {}): Promise<MicInfo> {
     if (this.ctx || this.starting) throw new Error('already listening');
     const token = ++this.startToken;
     this.starting = true;
+    this.deviceId = opts.deviceId ?? null;
+    this.releaseForTx = !!cfg.repairAnswers?.micRelease;
+    this.releaseDepth = 0;
+    this.releaseGate = Promise.resolve();
+    this.isReleased = false;
     const cancelled = () => token !== this.startToken;
     const t0 = performance.now();
     const diag = emptyDiagnostics();
     this.diag = diag;
     this.releaseSession?.();
     this.releaseSession = audioSession.acquire('capture', 'microphone');
-    if ((session || cfg.repairAnswers) && !this.player) this.player = new WaveformPlayer(); // inside the user gesture
+    const playerMode = cfg.repairAnswers?.direct ? 'playback' : 'interactive';
+    if (this.player && this.player.mode !== playerMode) { this.player.close(); this.player = null; }
+    if ((session || cfg.repairAnswers) && !this.player) this.player = new WaveformPlayer(playerMode); // inside the user gesture
     const permission = microphonePermission();
     let ctx: AudioContext | null = null;
     let stream: MediaStream | null = null;
@@ -252,7 +404,7 @@ export class MicReceiver {
       return fail(new MicError('worklet-failed', micErrorMessage('worklet-failed', (e as Error).message), null, null, diag));
     }
     try {
-      stream = await openMicrophone(diag, { cancelled });
+      stream = await openMicrophone(diag, { cancelled, deviceId: this.deviceId });
     } catch (e) {
       diag.permission = await permission;
       return fail(e);
@@ -313,7 +465,10 @@ export class MicReceiver {
         const w = this.worker;
         if (!w) return;
         if (!this.player) { send(w, { type: 'tx-done', id, error: 'Speaker unavailable' }); return; }
-        void this.player.play(samples, finishBy).then(
+        if (this.muted) { send(w, { type: 'tx-done', id, error: 'receive-only mode: nothing is played' }); return; }
+        const player = this.player;
+        // V9.4: answers use the return profile validated for this device (microphone released while they play).
+        void (this.releaseForTx ? this.withRelease(() => player.play(samples, finishBy)) : player.play(samples, finishBy)).then(
           (playback) => send(w, { type: 'tx-done', id, playback }),
           (e) => {
             send(w, { type: 'tx-done', id, error: (e as Error).message });
@@ -328,6 +483,7 @@ export class MicReceiver {
       this.workerKey = key;
       send(this.worker, { type: 'init', ...cfg, sampleRate: ctx.sampleRate });
       send(this.worker, { type: 'control-keys', keys: this.controlKeys });
+      if (this.muted) send(this.worker, { type: 'mute', on: true });
     }
     if (session) {
       const transfer: Transferable[] = session.role === 'sender' ? [session.bytes.buffer] : [];
@@ -358,6 +514,7 @@ export class MicReceiver {
 
     this.ctx = ctx;
     this.stream = stream;
+    this.source = source;
     this.node = node;
     this.analyser = analyser;
     this.starting = false;
@@ -428,9 +585,15 @@ export class MicReceiver {
       if (diag.timing.firstSamples === null) this.setHealth('no-samples', 'The microphone opened but delivers no audio. Another app may hold it, or the browser paused it. Press Stop, then Start listening.', true);
     }, FIRST_SAMPLES_TIMEOUT_MS);
     offs.push(() => window.clearTimeout(firstTimer));
-    on(track, 'mute', () => { diag.interruptions++; this.setHealth('muted', 'The system muted the microphone (another app, a call or Siri may be using it). Reception resumes automatically when it is released.'); });
-    on(track, 'unmute', () => this.setHealth('running', 'Microphone audio resumed'));
-    on(track, 'ended', () => { diag.interruptions++; this.setHealth('ended', 'The microphone stopped (disconnected, permission revoked or taken by the system). Packets received so far are kept: press Resume listening.', true); });
+    // V9.4: the track is replaced when the microphone is released around a transmission.
+    const bind = (tr: MediaStreamTrack) => {
+      track = tr;
+      on(tr, 'mute', () => { if (tr !== track) return; diag.interruptions++; this.setHealth('muted', 'The system muted the microphone (another app, a call or Siri may be using it). Reception resumes automatically when it is released.'); });
+      on(tr, 'unmute', () => { if (tr === track) this.setHealth('running', 'Microphone audio resumed'); });
+      on(tr, 'ended', () => { if (tr !== track || this.isReleased) return; diag.interruptions++; this.setHealth('ended', 'The microphone stopped (disconnected, permission revoked or taken by the system). Packets received so far are kept: press Resume listening.', true); });
+    };
+    bind(track);
+    this.bindTrack = bind;
     const onCtx = () => {
       const st = ctx.state as string;
       diag.contextState = st;
@@ -450,7 +613,7 @@ export class MicReceiver {
     const onVisible = () => {
       if (document.visibilityState !== 'visible') return;
       if (ctx.state !== 'running') void ctx.resume().catch(() => this.setHealth('interrupted', 'Audio processing is paused: press Resume listening.', true));
-      if (track.readyState === 'ended') this.setHealth('ended', 'The microphone stopped while the page was in the background. Packets received so far are kept: press Resume listening.', true);
+      if (track.readyState === 'ended' && !this.isReleased) this.setHealth('ended', 'The microphone stopped while the page was in the background. Packets received so far are kept: press Resume listening.', true);
     };
     on(document, 'visibilitychange', onVisible);
     on(window, 'pageshow', onVisible);
@@ -486,6 +649,10 @@ export class MicReceiver {
     void this.ctx?.close();
     void this.wakeLock?.release();
     this.node = null;
+    this.source = null;
+    this.bindTrack = null;
+    this.isReleased = false;
+    this.releaseDepth = 0;
     this.stream = null;
     this.ctx = null;
     this.analyser = null;

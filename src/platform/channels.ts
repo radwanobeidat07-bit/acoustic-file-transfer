@@ -17,7 +17,7 @@
  * simultaneous use is verified by a rendered-waveform test rather than assumed). Narrower
  * bands carry fewer carriers: B and C have 21 carriers instead of 32, about 2/3 of the rate.
  */
-import { bandEdges, carrierCount, Q6_BANDS, Q6_MODES, rawBitrate, validateBand, type Q6Band, type Q6Mode } from '../modem/quiet6/params';
+import { bandEdges, bandTier, carrierCount, HF_COMPAT_BANDS, Q6_BANDS, Q6_MODES, rawBitrate, SPEECH_BAND, validateBand, type BandTier, type Q6Band, type Q6Mode } from '../modem/quiet6/params';
 
 export interface PhysicalChannel {
   index: number;
@@ -35,8 +35,30 @@ export const PHYSICAL_CHANNELS: PhysicalChannel[] = [
   { index: 3, name: 'Channel C (20–21 kHz, experimental)', band: band('ultra'), experimental: true },
 ];
 
+/**
+ * V9.4 compatibility channels (indices 4–7). Never offered for rooms or chosen automatically: a
+ * device transmits on one only through a link profile the user allowed and a diagnostic frame
+ * validated (src/platform/linkProfile.ts). 4–6 are perceptible to many people; 7 is plainly audible.
+ */
+export const COMPAT_CHANNELS: PhysicalChannel[] = [
+  { index: 4, name: 'High-frequency compatibility (16.5–18 kHz)', band: HF_COMPAT_BANDS[0], experimental: true },
+  { index: 5, name: 'High-frequency compatibility (16–17.5 kHz)', band: HF_COMPAT_BANDS[1], experimental: true },
+  { index: 6, name: 'High-frequency compatibility (15.25–16.75 kHz)', band: HF_COMPAT_BANDS[2], experimental: true },
+  { index: 7, name: 'Audible compatibility (2.25–3.75 kHz)', band: SPEECH_BAND },
+];
+
 export function physicalChannel(i: number): PhysicalChannel {
-  return PHYSICAL_CHANNELS[i] ?? PHYSICAL_CHANNELS[0];
+  return PHYSICAL_CHANNELS[i] ?? COMPAT_CHANNELS[i - PHYSICAL_CHANNELS.length] ?? PHYSICAL_CHANNELS[0];
+}
+
+/** Channel index of a band key (−1: not a channel). */
+export function channelOfBand(key: string): number {
+  return [...PHYSICAL_CHANNELS, ...COMPAT_CHANNELS].find((c) => c.band.key === key)?.index ?? -1;
+}
+
+/** How perceptible a channel is: 'quiet' (Quiet Mode), 'hf' (may be heard), 'audible'. */
+export function channelTier(i: number): BandTier {
+  return bandTier(physicalChannel(i).band);
 }
 
 export function channelsOverlap(a: number, b: number): boolean {

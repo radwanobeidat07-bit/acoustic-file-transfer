@@ -72,6 +72,13 @@ export interface MicDiagnostics {
   samplesReceived: number;
   interruptions: number;
   sessionEvents: string[];
+  /** V9.4: the input the user selected (null: the system default was requested). */
+  deviceRequested: string | null;
+  /** V9.4: the selected input was not available and the default was opened instead. */
+  deviceFallback: boolean;
+  /** V9.4: how often the microphone was released and reopened around a transmission, and failures to reopen. */
+  releases: number;
+  reopenFailures: number;
 }
 
 const RAW: MediaTrackConstraints = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 };
@@ -126,6 +133,10 @@ export function emptyDiagnostics(session: AudioSessionManager = audioSession): M
     samplesReceived: 0,
     interruptions: 0,
     sessionEvents: [],
+    deviceRequested: null,
+    deviceFallback: false,
+    releases: 0,
+    reopenFailures: 0,
   };
 }
 
@@ -190,7 +201,41 @@ export interface OpenMicOptions {
   now?: () => number;
   /** Abort between attempts (Stop pressed during start). */
   cancelled?: () => boolean;
+  /** V9.4: capture from this input (MediaDeviceInfo.deviceId); absent or null: the system default. */
+  deviceId?: string | null;
 }
+
+export interface MicrophoneChoice {
+  deviceId: string;
+  label: string;
+  /** The entry the system marks as its default input. */
+  isDefault: boolean;
+}
+
+/**
+ * V9.4: audio inputs the browser offers. Labels are only available after microphone permission
+ * was granted, so call this after a successful start.
+ */
+export async function listMicrophones(): Promise<MicrophoneChoice[]> {
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    return all
+      .filter((d) => d.kind === 'audioinput' && d.deviceId)
+      .map((d, i) => ({ deviceId: d.deviceId, label: d.label || `Microphone ${i + 1}`, isDefault: d.deviceId === 'default' }));
+  } catch {
+    return [];
+  }
+}
+
+/** V9.4: what to check on Windows when the microphone delivers samples but no quiet-band signal. */
+export const WINDOWS_MIC_HELP = [
+  'Windows Settings › System › Sound › Input: choose the microphone you want and check that its level moves when you speak.',
+  'In the same page, open the microphone’s properties and turn off “Audio enhancements” (noise suppression, voice focus, beam forming). These effects are designed for speech and can remove 17.5–20 kHz completely.',
+  'Laptop maker’s audio app (Realtek Audio Console, ASUS/Dolby/DTS, Nahimic, MyASUS “AI noise-cancelling microphone”): turn microphone noise cancelling off.',
+  'Windows Settings › Privacy & security › Microphone: allow desktop apps and this browser.',
+  'If the default device format is 16 kHz or 32 kHz, quiet bands cannot be captured: in Sound › More sound settings › Recording › Properties › Advanced, choose 48000 Hz.',
+  'A different microphone (a USB or headset microphone, selected under Fix connection › Microphone) often passes the quiet band when a laptop array does not.',
+];
 
 /**
  * Request the microphone. The caller must already hold a capture session
@@ -206,11 +251,17 @@ export async function openMicrophone(diag: MicDiagnostics, opts: OpenMicOptions 
     throw new MicError(kind, micErrorMessage(kind), null, null, diag);
   }
   diag.sessionTypeRequested = session.desired();
-  const ladder: Array<{ label: string; constraints: MediaTrackConstraints | true }> = [
+  // V9.4: an explicitly selected input is requested exactly; if it is gone, the default is used and the report says so.
+  let device = opts.deviceId || null;
+  diag.deviceRequested = device;
+  diag.deviceFallback = false;
+  const withDevice = (c: MediaTrackConstraints | true): MediaTrackConstraints | true => (device ? { ...(c === true ? {} : c), deviceId: { exact: device } } : c);
+  const base: Array<{ label: string; constraints: MediaTrackConstraints | true }> = [
     { label: 'raw audio (processing off, mono)', constraints: RAW },
     { label: 'raw audio (processing off)', constraints: RAW_STEREO_OK },
     { label: 'browser defaults', constraints: true },
   ];
+  let ladder = base.map((x) => ({ label: device ? `${x.label}, selected input` : x.label, constraints: withDevice(x.constraints) }));
   let step = 0;
   let sessionRetried = false;
   let last: unknown = null;
@@ -237,6 +288,20 @@ export async function openMicrophone(diag: MicDiagnostics, opts: OpenMicOptions 
       }
       if (kind === 'constraints') {
         step++;
+        if (step >= ladder.length && device) {
+          // The selected input rejected every request (unplugged, renamed): fall back to the default once.
+          device = null;
+          diag.deviceFallback = true;
+          ladder = base;
+          step = 0;
+        }
+        continue;
+      }
+      if (kind === 'unavailable' && device) {
+        device = null;
+        diag.deviceFallback = true;
+        ladder = base;
+        step = 0;
         continue;
       }
       break; // permission, missing device, device in use, unknown: another request will not help
@@ -288,6 +353,7 @@ export function micDiagnosticsText(d: MicDiagnostics): string {
     `track: ${yn(d.trackState)}${d.trackMuted ? ' (muted)' : ''} · track rate ${yn(d.trackRate)} Hz · AudioContext ${yn(d.contextState)} at ${yn(d.contextRate)} Hz · worklet ${d.worklet}`,
     `timing: stream ${yn(d.timing.stream)} ms · context running ${yn(d.timing.context)} ms · first samples ${yn(d.timing.firstSamples)} ms`,
     `samples received: ${d.samplesReceived} · interruptions: ${d.interruptions}`,
+    `input selection: ${d.deviceRequested ? 'a specific input was selected' : 'system default'}${d.deviceFallback ? ' · the selected input was NOT available, the default was opened' : ''} · microphone released around transmissions: ${d.releases}${d.reopenFailures ? ` (${d.reopenFailures} failed to reopen)` : ''}`,
   ];
   if (d.sessionEvents.length) lines.push(`audio session events: ${d.sessionEvents.join(' | ')}`);
   return lines.join('\n');

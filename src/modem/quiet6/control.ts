@@ -22,20 +22,27 @@ export const Q6_CONTROL_GAP_MS = 25;
 
 const mods = new Map<string, Q6Modulator>();
 
+/** V9.4: where and how a control answer is sent (default: the main quiet band, 80 ms wake-up pilot). */
+export interface Q6ControlTx {
+  band?: Q6Band;
+  leadMs?: number;
+}
+
 export function q6ControlBody(transferId: number, seq: number, payload: Uint8Array): Uint8Array {
   return encodeQ6Frame({ type: 'control', transferId: transferId >>> 0, seq: seq >>> 0, payload });
 }
 
 /** Render one quiet control message (default 48 kHz, the session rate). */
-export function renderQ6Control(transferId: number, seq: number, payload: Uint8Array, amplitude: number, sampleRate = 48000): Float32Array {
-  const key = `${sampleRate}:${amplitude}`;
+export function renderQ6Control(transferId: number, seq: number, payload: Uint8Array, amplitude: number, sampleRate = 48000, tx: Q6ControlTx = {}): Float32Array {
+  const band = tx.band ?? Q6_CONTROL_BAND;
+  const key = `${band.key}:${sampleRate}:${amplitude}`;
   let mod = mods.get(key);
   if (!mod) {
-    mod = new Q6Modulator(Q6_CONTROL_BAND, sampleRate, amplitude);
+    mod = new Q6Modulator(band, sampleRate, amplitude);
     mods.set(key, mod);
   }
   const burst = mod.render(q6ControlBody(transferId, seq, payload), Q6_CONTROL_MODE);
-  const lead = q6LeadIn(DEFAULT_Q6_PROFILE, sampleRate, Q6_CONTROL_LEAD_MS, amplitude);
+  const lead = q6LeadIn({ ...DEFAULT_Q6_PROFILE, band }, sampleRate, Math.max(0, Math.min(300, tx.leadMs ?? Q6_CONTROL_LEAD_MS)), amplitude);
   const gap = Math.round((Q6_CONTROL_GAP_MS / 1000) * sampleRate);
   const out = new Float32Array(lead.length + burst.length + gap);
   out.set(lead);
@@ -44,7 +51,7 @@ export function renderQ6Control(transferId: number, seq: number, payload: Uint8A
 }
 
 /** Air time (ms) of a quiet control message with a payload of `payloadBytes`. */
-export function q6ControlAirtimeMs(payloadBytes: number): number {
+export function q6ControlAirtimeMs(payloadBytes: number, tx: Q6ControlTx = {}): number {
   const body = 1 + 4 + 4 + payloadBytes + 4;
-  return Q6_CONTROL_LEAD_MS + burstSeconds(Q6_CONTROL_BAND, Q6_CONTROL_MODE, body) * 1000 + Q6_CONTROL_GAP_MS;
+  return Math.max(0, Math.min(300, tx.leadMs ?? Q6_CONTROL_LEAD_MS)) + burstSeconds(tx.band ?? Q6_CONTROL_BAND, Q6_CONTROL_MODE, body) * 1000 + Q6_CONTROL_GAP_MS;
 }

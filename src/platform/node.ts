@@ -17,8 +17,14 @@
  * Room and open broadcast messages have no acknowledgement and end as "sent acoustically".
  */
 import { AEAD_NONCE, AEAD_TAG, AppKind, BROADCAST, decodeApp, openApp, sealApp, type AppFrame, type AppHeader, type DecodedApp } from './appFrame';
-import { appAirtimeMs } from './air';
+import { APP_LEAD_MAX_MS, appAirInfo, appAirtimeMs } from './air';
+import { channelOfBand, channelTier } from './channels';
 import {
+  DEFAULT_LINK_PREFS, decodeProfile, encodeProfile, ladderIndex, PEER_LINK_MAX_AGE_MS, profileLabel, profilePermitted, profileTier, sameProfile, txLadder,
+  type LinkEnv, type LinkPrefs, type LinkStore, type PeerLinkRecord, type TxProfile,
+} from './linkProfile';
+import {
+  decodeDiag, decodeLink, encodeDiag, encodeLink, LinkOp, type DiagFrame, type LinkMsg,
   Cap, decodeProbe, encodeProbe, decodeAck, decodeConfig, decodeGame, decodeHello, decodeRange, decodeRead, decodeReceipt, decodeRoom, decodeText, encodeAck, encodeGame, encodeHello,
   encodeRange, encodeRead, encodeReceipt, encodeRoom, encodeText, fragmentText, HelloOp, RangeOp, ReceiptStatus, RoomOp,
   decodeClockReport, encodeClockReport, encodeConfig, decodeRoomGrant, encodeRoomGrant, ROOM_KEY_BYTES, type ClockReport, type GameMsg, type Receipt,
@@ -80,6 +86,12 @@ export interface Peer {
   txProven?: number | null;
   /** V9.3: last escalation time (rate limit). */
   txRaisedAt?: number;
+  /** V9.4: physical channel on which this device last decoded the peer (the incoming direction). */
+  rxChannel?: number;
+  /** V9.4: the last search for a return profile the peer can decode. */
+  returnSearch?: { state: 'searching' | 'found' | 'failed'; at: number; tried: number; detail?: string } | null;
+  /** V9.4: a profile the peer reported as working that this device may not use without the user's consent. */
+  suggested?: TxProfile | null;
 }
 
 /**
@@ -98,6 +110,29 @@ export const TX_RAISE_MIN_MS = 3000;
 export const RESPONSE_GUARD_MS = 400;
 /** V9.3: longest response window (a relayed exchange is not held for longer). */
 export const MAX_RESPONSE_WINDOW_MS = 4500;
+/**
+ * V9.4: allowance in every response window for the answering device's hardware turnaround (output
+ * start-up, releasing and reopening its microphone). Answer air times in windows are computed
+ * with the longest wake-up pilot the answering device may use.
+ */
+export const HW_TURNAROUND_MS = 350;
+/** V9.4: extra time one frame needs when the microphone is released around it (settle, then reopen). */
+export const MIC_RELEASE_OVERHEAD_MS = 700;
+/** V9.4: a train of return-profile offers is at most this long; the other device stays silent for it. */
+export const TRAIN_WINDOW_MS = 4400;
+/** V9.4: after a train, its report arrives within this (turnaround, air time, guard). */
+export const REPORT_WINDOW_MS = 2800;
+/** V9.4: a report is sent this long after the last offer of a train should have ended. */
+export const REPORT_TURNAROUND_MS = 300;
+/** V9.4: an automatic return-profile search for the same device at most this often. */
+export const SEARCH_MIN_INTERVAL_MS = 45_000;
+/** V9.4: an announcer may announce again 6.3–8.3 s after its first announcement was heard: repliers keep that slot free. */
+export const REANNOUNCE_SLOT_END_MS = 8600;
+/** V9.4: a connection check repeated within this time means the previous answer was not heard. */
+export const CHECK_REPEAT_MS = 8000;
+/** V9.4: a second announcement of the same device within this time is "the same search for devices, repeated". */
+export const ANNOUNCE_REPEAT_MS = 15_000;
+const SILENT_ERROR = 'This device is in receive-only test mode: it transmits nothing until the test ends.';
 
 /** V9.2 link states shown in Nearby. "Connected" requires proof in BOTH directions. */
 export type LinkStateKind = 'discovered' | 'checking' | 'connected' | 'one-way' | 'expired' | 'unavailable';
@@ -158,7 +193,7 @@ export interface PlatformIO {
   clearTimer(id: number): void;
   random(): number;
   /** Play one frame (resolves when played). `tail` appends a ranging chirp. */
-  transmit(frame: AppFrame, o: { channel: number; robust?: boolean; tail?: 'up' | 'down' }): Promise<void>;
+  transmit(frame: AppFrame, o: { channel: number; robust?: boolean; tail?: 'up' | 'down'; micRelease?: boolean; leadMs?: number; path?: 'platform' | 'direct'; seq?: number }): Promise<void>;
   /** Play a bare ranging chirp. */
   chirp?(kind: 'up' | 'down'): Promise<void>;
   /** Record and analyse for ranging. */
@@ -194,6 +229,81 @@ export interface PlatformOptions {
   onConfig?: (schema: number, body: string, from: number, secure: boolean) => void;
   /** Persistent replay guard for encrypted frames (V9.1); without it, duplicates are tracked per session only. */
   replayGuard?: AppReplayGuard;
+  /**
+   * V9.4 directional link profiles (src/platform/linkProfile.ts). Without it the node behaves as
+   * V9.3: three quiet transmit levels, no microphone release, no compatibility bands.
+   */
+  link?: {
+    prefs: () => LinkPrefs;
+    env: () => LinkEnv;
+    store?: LinkStore;
+    /** Channels this device listens on now (bit i = physical channel i). */
+    rxMask?: () => number;
+    /** A profile was validated: let the device keep what is specific to its hardware. */
+    adopt?: (p: TxProfile, source: PeerLinkRecord['source'], peer: number) => void;
+  };
+  /** V9.4 event log: every transmission, from queueing to the end of playback. */
+  onTxEvent?: (e: TxEvent) => void;
+  /** V9.4 event log: what happened to every decoded APP frame. */
+  onRxEvent?: (e: RxEvent) => void;
+  /** V9.4: this device's own frame was decoded by its own microphone (transmit self-monitor). */
+  onSelfHeard?: (f: AppFrame, meta: RxMeta) => void;
+}
+
+export interface TxEvent {
+  phase: 'queued' | 'started' | 'played' | 'failed' | 'suppressed';
+  seq: number;
+  kind: number;
+  id: number;
+  dst: number;
+  profile: TxProfile;
+  path: 'platform' | 'direct';
+  bandLabel: string;
+  modeName: string;
+  bodyBytes: number;
+  airMs: number;
+  error?: string;
+}
+
+export interface RxMeta {
+  snrDb?: number;
+  /** Band key the frame was decoded on. */
+  band?: string;
+  levelDb?: number;
+}
+
+export type RxOutcome = 'accepted' | 'own' | 'malformed' | 'duplicate' | 'auth-failed' | 'replay' | 'not-for-me';
+export interface RxEvent {
+  outcome: RxOutcome;
+  kind: number;
+  id: number;
+  src: number;
+  dst: number;
+  secure: boolean;
+  band?: string;
+  snrDb?: number;
+  levelDb?: number;
+  /** HELLO frames: the operation (announce, reply, confirm, check). */
+  hello?: number;
+}
+
+export interface ReturnSearchResult {
+  ok: boolean;
+  profile?: TxProfile;
+  snrDb?: number;
+  tried: TxProfile[];
+  reason?: string;
+}
+
+/** One diagnostic frame decoded by this device. */
+export interface DiagRx extends DiagFrame {
+  from: number;
+  /** Monotonic ms on this device. */
+  at: number;
+  band: string | null;
+  snrDb: number | null;
+  levelDb: number | null;
+  intact: boolean;
 }
 
 /** Timing constants (ms). */
@@ -221,7 +331,7 @@ export const RECEIPT_ROUNDS = 3;
 /** Short ids a later receipt request can list as already heard. */
 export const MAX_RECEIPT_EXCLUDE = 64;
 
-const PRIO = { ack: 0, game: 1, range: 1, text: 2, receipt: 2, room: 3, hello: 3, relay: 4 } as const;
+const PRIO = { train: -1, ack: 0, game: 1, range: 1, text: 2, receipt: 2, room: 3, hello: 3, relay: 4 } as const;
 
 interface TxItem {
   prio: number;
@@ -230,9 +340,15 @@ interface TxItem {
   channel: number;
   robust?: boolean;
   tail?: 'up' | 'down';
+  /** V9.4 */
+  micRelease?: boolean;
+  leadMs?: number;
+  path?: 'platform' | 'direct';
   /** V9.3: after this frame, keep the channel free this long for the expected answer. */
   awaitMs?: number;
   awaitKey?: string;
+  /** V9.4: a later frame of a train: sent back to back with the one before it (no carrier sense in between). */
+  noLbt?: boolean;
   deferrals: number;
   resolve: () => void;
   reject: (e: Error) => void;
@@ -315,7 +431,7 @@ export class PlatformNode {
   receipts: ReceiptSummary | null = null;
   ranging: RangingRun | null = null;
   clock: ClockRun | null = null;
-  stats = { framesIn: 0, framesOut: 0, authFailures: 0, malformed: 0, duplicates: 0, replays: 0, relayed: 0, airtimeMs: 0, hellosIn: 0, hellosOut: 0 };
+  stats = { framesIn: 0, framesOut: 0, authFailures: 0, malformed: 0, duplicates: 0, replays: 0, relayed: 0, airtimeMs: 0, hellosIn: 0, hellosOut: 0, suppressed: 0, selfHeard: 0 };
 
   private readonly io: PlatformIO;
   private o: PlatformOptions;
@@ -332,6 +448,8 @@ export class PlatformNode {
   private relayPending = new Map<string, { timer: number; heard: number }>();
   private relayLast = new Map<string, number>();
   private helloReplied = new Map<number, number>();
+  /** V9.4: the answer sequence in progress per announcing device (when it was heard, answers sent). */
+  private answering = new Map<number, { at: number; replies: number }>();
   private receiptReq: { tid: number; tag: Uint8Array; until: number; summary: ReceiptSummary } | null = null;
   private rangingWait = new Map<number, (m: { interval: number; quality: number; heardAt?: number } | null) => void>();
   private nextId: number;
@@ -437,13 +555,33 @@ export class PlatformNode {
     return { ...header, payload: plaintext };
   }
 
-  private enqueue(frame: AppFrame, prio: number, channel = 0, extra: { robust?: boolean; tail?: 'up' | 'down'; awaitMs?: number; awaitKey?: string } = {}): Promise<void> {
+  private enqueue(frame: AppFrame, prio: number, channel = 0, extra: { robust?: boolean; tail?: 'up' | 'down'; awaitMs?: number; awaitKey?: string; micRelease?: boolean; leadMs?: number; path?: 'platform' | 'direct'; noLbt?: boolean } = {}): Promise<void> {
     if (this.disposed) return Promise.reject(new Error('stopped'));
+    const seq = this.txSeq++;
+    const item: TxItem = { prio, seq, frame, channel, deferrals: 0, resolve: () => undefined, reject: () => undefined, ...extra };
+    // V9.4 receive-only mode: the single place every transmission passes through.
+    if (this.silent) {
+      this.stats.suppressed++;
+      this.txEvent('suppressed', item);
+      return Promise.reject(new Error(SILENT_ERROR));
+    }
+    // V9.4: a more perceptible band is never used without the user's consent on THIS device.
+    if (!this.channelPermitted(channel)) return Promise.reject(new Error(`${channelTier(channel) === 'audible' ? 'Audible' : 'High-frequency'} compatibility mode is not enabled on this device`));
     if (this.txq.length >= MAX_QUEUE) return Promise.reject(new Error('transmit queue full'));
     return new Promise((resolve, reject) => {
-      this.txq.push({ prio, seq: this.txSeq++, frame, channel, deferrals: 0, resolve, reject, ...extra });
+      item.resolve = resolve;
+      item.reject = reject;
+      this.txq.push(item);
+      this.txEvent('queued', item);
       this.pump();
     });
+  }
+
+  private txEvent(phase: TxEvent['phase'], item: TxItem, error?: string): void {
+    if (!this.o.onTxEvent) return;
+    const profile: TxProfile = { channel: item.channel, robust: !!item.robust, ...(item.micRelease ? { micRelease: true } : {}), ...(item.leadMs !== undefined ? { leadMs: item.leadMs } : {}), ...(item.path === 'direct' ? { direct: true } : {}) };
+    const info = appAirInfo(item.frame, { channel: item.channel, robust: item.robust, leadMs: item.leadMs });
+    this.o.onTxEvent({ phase, seq: item.seq, kind: item.frame.kind, id: item.frame.id, dst: item.frame.dst, profile, path: item.path ?? 'platform', bandLabel: info.band.label, modeName: info.mode.label, bodyBytes: info.bodyBytes, airMs: info.airMs, error });
   }
 
   private pump(): void {
@@ -451,7 +589,7 @@ export class PlatformNode {
     this.txq.sort((a, b) => a.prio - b.prio || a.seq - b.seq);
     const item = this.txq[0];
     // Listen before talk: defer while another quiet transmission is in progress (bounded).
-    if (this.io.channelBusy?.() && item.deferrals < LBT_MAX_DEFERRALS) {
+    if (!item.noLbt && this.io.channelBusy?.() && item.deferrals < LBT_MAX_DEFERRALS) {
       item.deferrals++;
       const wait = 150 + Math.floor(this.io.random() * 300);
       this.lbtTimer = this.io.setTimer(wait, () => {
@@ -462,8 +600,9 @@ export class PlatformNode {
     }
     this.txq.shift();
     this.txBusy = true;
-    const air = appAirtimeMs(item.frame, { channel: item.channel, robust: item.robust });
+    const air = appAirtimeMs(item.frame, { channel: item.channel, robust: item.robust, leadMs: item.leadMs }) + (item.micRelease ? MIC_RELEASE_OVERHEAD_MS : 0);
     this.stats.airtimeMs += air;
+    this.txEvent('started', item);
     // V9.2 watchdog: a playback that never finishes (paused audio output, a lost callback) must not
     // hold the queue forever. Up to V9.1 one stuck playback silenced every later answer, message
     // acknowledgement and announcement of this device without any error.
@@ -476,10 +615,12 @@ export class PlatformNode {
       if (e) {
         this.txError = { at: this.io.now(), message: e.message };
         this.ev(`transmission failed: ${e.message}`);
+        this.txEvent('failed', item, e.message);
         this.changed();
         item.reject(e);
       } else {
         this.stats.framesOut++;
+        this.txEvent('played', item);
         if (this.txError) { this.txError = null; this.changed(); }
         // V9.3 half-duplex response window: the answer to this frame (acknowledgement, reply) comes
         // next. Up to V9.2 the next queued frame started at once and played over the answer, and a
@@ -490,7 +631,7 @@ export class PlatformNode {
       this.pump();
     };
     const watchdog = this.io.setTimer(air + TX_WATCHDOG_MARGIN_MS, () => finish(new Error('the sound did not finish playing (audio output paused or blocked)')));
-    this.io.transmit(item.frame, { channel: item.channel, robust: item.robust, tail: item.tail }).then(() => finish(), (e: Error) => finish(e));
+    this.io.transmit(item.frame, { channel: item.channel, robust: item.robust, tail: item.tail, micRelease: item.micRelease, leadMs: item.leadMs, path: item.path, seq: item.seq }).then(() => finish(), (e: Error) => finish(e));
   }
 
   private holdFor(key: string, ms: number): void {
@@ -511,11 +652,81 @@ export class PlatformNode {
     this.pump();
   }
 
+  /**
+   * V9.4: the ordered transmit candidates of this device (src/platform/linkProfile.ts). Entries
+   * 0–2 are the V9.3 levels; later ones exist only where the device and the user allow them.
+   */
+  ladder(): TxProfile[] {
+    const l = this.o.link;
+    return l ? txLadder(l.prefs(), l.env()) : txLadder({ ...DEFAULT_LINK_PREFS, micRelease: 'never' }, { canRelease: false });
+  }
+
+  private bootstrapLevel(lad: TxProfile[]): number {
+    const i = ladderIndex(lad, this.o.link?.prefs().bootstrap);
+    return i < 0 ? 0 : i;
+  }
+
   /** V9.3: how frames to `peer` are sent now (control frames are at least robust). */
-  txFor(peer: number, minLevel = 0): { channel: number; robust: boolean; level: number } {
+  txFor(peer: number, minLevel = 0): TxProfile & { level: number } {
+    const lad = this.ladder();
     const p = this.peers.get(peer >>> 0);
-    const level = Math.min(TX_LEVELS.length - 1, Math.max(minLevel, p?.txLevel ?? 0));
-    return { channel: TX_LEVELS[level].channel, robust: TX_LEVELS[level].robust, level };
+    const level = Math.min(lad.length - 1, Math.max(minLevel, p?.txLevel ?? this.bootstrapLevel(lad)));
+    return { ...lad[level], level };
+  }
+
+  /** V9.4: the queue options that carry a profile. */
+  private px(tx: TxProfile): { robust: boolean; micRelease?: boolean; leadMs?: number; path?: 'platform' | 'direct' } {
+    return { robust: tx.robust, micRelease: tx.micRelease, leadMs: tx.leadMs, ...(tx.direct ? { path: 'direct' as const } : {}) };
+  }
+
+  /** V9.4: frames to everyone keep what is specific to this device's hardware (microphone release, wake-up pilot). */
+  private deviceTx(channel: number, robust: boolean): TxProfile {
+    const lad = this.ladder();
+    const boot = lad[this.bootstrapLevel(lad)];
+    return { ...boot, channel, robust };
+  }
+
+  /** V9.4: where a frame to everyone on logical channel 0 goes: the device's validated profile when it has one. */
+  private broadcastTx(): TxProfile {
+    const lad = this.ladder();
+    return lad[this.bootstrapLevel(lad)];
+  }
+
+  private diagConsent: { hf: boolean; audible: boolean } | null = null;
+
+  /** V9.4: consent for ONE diagnostic run to play test frames on more perceptible bands (not stored). */
+  setDiagConsent(c: { hf: boolean; audible: boolean } | null): void {
+    this.diagConsent = c;
+  }
+
+  private channelPermitted(channel: number): boolean {
+    const tier = channelTier(channel);
+    if (tier === 'quiet') return true;
+    const prefs = this.o.link?.prefs();
+    return tier === 'hf' ? !!(prefs?.allowHf || this.diagConsent?.hf) : !!(prefs?.allowAudible || this.diagConsent?.audible);
+  }
+
+  private silent = false;
+
+  /**
+   * V9.4 receive-only mode: this device transmits NOTHING (no announcement, reply, confirmation,
+   * acknowledgement, receipt, relay or ranging answer) while reception and decoding continue.
+   * Frames already queued are dropped.
+   */
+  setSilent(on: boolean): void {
+    if (this.silent === on) return;
+    this.silent = on;
+    if (on) {
+      for (const t of this.txq) t.reject(new Error(SILENT_ERROR));
+      this.txq = [];
+      if (this.hold) { this.io.clearTimer(this.hold.timer); this.hold = null; }
+    }
+    this.ev(on ? 'receive-only mode on: this device transmits nothing' : 'receive-only mode off');
+    this.changed();
+  }
+
+  get isSilent(): boolean {
+    return this.silent;
   }
 
   /** V9.3: evidence that `peer` did not hear this device: use the next more robust level (bounded). */
@@ -525,11 +736,15 @@ export class PlatformNode {
     const now = this.io.now();
     if (now - (p.txRaisedAt ?? -Infinity) < TX_RAISE_MIN_MS) return;
     // `used`: the level the unheard frame actually went out at (control frames are at least 1).
-    const cur = Math.max(p.txLevel ?? 0, used);
-    if (cur >= TX_LEVELS.length - 1) return;
+    const lad = this.ladder();
+    const cur = Math.max(p.txLevel ?? this.bootstrapLevel(lad), used);
+    if (cur >= lad.length - 1) return;
+    // V9.4: a single automatic step never enters a more perceptible tier with a V9.4 peer: that is
+    // decided by a return-profile search, which the peer answers with what it actually decoded.
+    if (profileTier(lad[cur + 1]) !== profileTier(lad[cur]) && (p.caps & Cap.LinkAdapt)) return;
     p.txLevel = cur + 1;
     p.txRaisedAt = now;
-    this.ev(`${p.name} does not seem to hear this device (${why}): frames to it now use ${TX_LEVELS[p.txLevel].label}`);
+    this.ev(`${p.name} does not seem to hear this device (${why}): frames to it now use ${profileLabel(lad[p.txLevel])}`);
     this.changed();
   }
 
@@ -620,17 +835,18 @@ export class PlatformNode {
         if (msg) { msg.state = 'transmitting'; this.changed(); }
         // V9.3: a directed frame goes out at the level this peer last needed; each retry is one level
         // more robust (a lost frame or a lost acknowledgement both point to a weak link).
-        const tx = o.reliable && o.channel === 0 ? this.txFor(o.dst, g.attempt) : { channel: o.channel, robust: false, level: 0 };
+        const tx: TxProfile & { level: number } = o.reliable && o.channel === 0 ? this.txFor(o.dst, g.attempt) : { ...this.deviceTx(o.channel, false), level: 0 };
         g.level = tx.level;
         const missing = frames.map((_, i) => i).filter((i) => !(g.acked & (1 << i)));
         const relayedAck = !!frames[0].relay;
-        const ackAirMs = appAirtimeMs({ kind: AppKind.Ack, secure: frames[0].secure, src: frames[0].dst, dst: this.id, chan: frames[0].chan, id: 0, payload: new Uint8Array(5 + (frames[0].secure ? AEAD_NONCE + AEAD_TAG : 0)) }, { robust: true });
-        const window = TURNAROUND_MS + ACK_JITTER_MS + ackAirMs + RESPONSE_GUARD_MS + (frames.length > 1 ? PARTIAL_ACK_DELAY_MS - TURNAROUND_MS : 0);
+        // V9.4: the real air time of the acknowledgement at the longest wake-up pilot the peer may use, plus its hardware turnaround.
+        const ackAirMs = appAirtimeMs({ kind: AppKind.Ack, secure: frames[0].secure, src: frames[0].dst, dst: this.id, chan: frames[0].chan, id: 0, payload: new Uint8Array(5 + (frames[0].secure ? AEAD_NONCE + AEAD_TAG : 0)) }, { robust: true, leadMs: APP_LEAD_MAX_MS });
+        const window = TURNAROUND_MS + ACK_JITTER_MS + ackAirMs + RESPONSE_GUARD_MS + HW_TURNAROUND_MS + (frames.length > 1 ? PARTIAL_ACK_DELAY_MS - TURNAROUND_MS : 0);
         try {
           for (const i of missing) {
             if (g.done) return;
             const last = i === missing[missing.length - 1];
-            await this.enqueue(frames[i], msg ? PRIO.text : PRIO.game, tx.channel, { robust: tx.robust, ...(o.reliable && last && !relayedAck ? { awaitMs: window, awaitKey: `ack:${id}` } : {}) });
+            await this.enqueue(frames[i], msg ? PRIO.text : PRIO.game, tx.channel, { ...this.px(tx), ...(o.reliable && last && !relayedAck ? { awaitMs: window, awaitKey: `ack:${id}` } : {}) });
           }
         } catch (e) {
           this.ev(`transmit failed: ${(e as Error).message}`);
@@ -643,8 +859,8 @@ export class PlatformNode {
         // allowed, two more hops (relay hold-off + forwarded air time, there and back).
         const relayed = !!frames[0].relay;
         // The acknowledgement's own air time: an encrypted ACK carries 28 more bytes (nonce + tag).
-        const ackAir = appAirtimeMs({ kind: AppKind.Ack, secure: frames[0].secure, src: frames[0].dst, dst: this.id, chan: frames[0].chan, id: 0, payload: new Uint8Array(5 + (frames[0].secure ? AEAD_NONCE + AEAD_TAG : 0)) }, { robust: true });
-        const wait = TURNAROUND_MS + ACK_JITTER_MS + ackAir + 600 + (relayed ? 2 * (RELAY_HOLD_MAX_MS + appAirtimeMs(frames[frames.length - 1])) : 0);
+        const ackAir = appAirtimeMs({ kind: AppKind.Ack, secure: frames[0].secure, src: frames[0].dst, dst: this.id, chan: frames[0].chan, id: 0, payload: new Uint8Array(5 + (frames[0].secure ? AEAD_NONCE + AEAD_TAG : 0)) }, { robust: true, leadMs: APP_LEAD_MAX_MS });
+        const wait = TURNAROUND_MS + ACK_JITTER_MS + ackAir + 600 + HW_TURNAROUND_MS + (relayed ? 2 * (RELAY_HOLD_MAX_MS + appAirtimeMs(frames[frames.length - 1])) : 0);
         g.timer = this.io.setTimer(wait + Math.floor(this.io.random() * RETRY_JITTER_MS * (g.attempt + 1)), () => {
           g.timer = null;
           if (g.done) return;
@@ -771,8 +987,8 @@ export class PlatformNode {
     try {
       const frame = await this.build({ kind: AppKind.Ack, dst: to, chan, id: this.newId(), secure: secure && !!this.keyFor(to), relay: viaRelay && this.o.relay ? { ttl: RELAY_TTL, via: this.id } : undefined }, encodeAck({ acked, bitmap }));
       const roomBand = chan ? (this.rooms.get(chan)?.band ?? 0) : null;
-      const tx = roomBand !== null ? { channel: roomBand, robust: true } : this.txFor(to, 1);
-      await this.enqueue(frame, PRIO.ack, tx.channel, { robust: tx.robust });
+      const tx: TxProfile = roomBand !== null ? this.deviceTx(roomBand, true) : this.txFor(to, 1);
+      await this.enqueue(frame, PRIO.ack, tx.channel, this.px(tx));
     } catch (e) {
       this.ev(`acknowledgement not sent: ${(e as Error).message}`);
     }
@@ -789,7 +1005,7 @@ export class PlatformNode {
     if (this.o.readReceipts && c.kind === 'direct' && c.peer && unread.length) {
       const peer = c.peer;
       void this.build({ kind: AppKind.Read, dst: peer, chan: 0, id: this.newId(), secure: this.canEncryptTo(peer) }, encodeRead(unread.map((m) => m.id)))
-        .then((f) => this.enqueue(f, PRIO.text)).catch(() => undefined);
+        .then((f) => { const tx = this.txFor(peer); return this.enqueue(f, PRIO.text, tx.channel, this.px(tx)); }).catch(() => undefined);
     }
   }
 
@@ -825,6 +1041,12 @@ export class PlatformNode {
     if (!p) {
       p = { id, name: this.peerName(id), caps: 0, deviceId: null, firstSeen: now, lastSeen: now, snrDb: null, direct };
       this.peers.set(id, p);
+      // V9.4: start from the return profile this peer decoded last time (not a proof for this session).
+      const rec = this.linkRecords()[linkKey(id)];
+      if (rec && this.io.wallClock() - rec.provenAt < PEER_LINK_MAX_AGE_MS && profilePermitted(rec.tx, this.o.link!.prefs())) {
+        const i = ladderIndex(this.ladder(), rec.tx);
+        if (i >= 0) { p.txLevel = i; this.ev(`stored return profile for ${rec.name ?? p.name}: ${profileLabel(rec.tx)}`); }
+      }
     }
     p.lastSeen = now;
     if (direct) p.direct = true;
@@ -833,7 +1055,7 @@ export class PlatformNode {
   }
 
   private caps(): number {
-    return Cap.Messaging | Cap.Games | Cap.Receipts | Cap.LinkCheck | (this.o.keyFor ? Cap.Secure : 0) | (this.io.armRanging ? Cap.Ranging : 0) | (this.o.relay ? Cap.Relay : 0);
+    return Cap.Messaging | Cap.Games | Cap.Receipts | Cap.LinkCheck | Cap.LinkAdapt | (this.o.keyFor ? Cap.Secure : 0) | (this.io.armRanging ? Cap.Ranging : 0) | (this.o.relay ? Cap.Relay : 0);
   }
 
   private wait(ms: number): Promise<void> {
@@ -843,13 +1065,28 @@ export class PlatformNode {
   private async sendHello(op: number, dst: number, o: { level?: number; awaitMs?: number } = {}): Promise<void> {
     const f = await this.build({ kind: AppKind.Hello, dst, chan: 0, id: this.newId() }, encodeHello({ op, caps: this.caps(), name: this.name, deviceId: this.o.deviceId ?? null }));
     this.stats.hellosOut++;
-    const tx = dst === BROADCAST ? { ...TX_LEVELS[Math.min(TX_LEVELS.length - 1, o.level ?? 0)] } : this.txFor(dst, Math.max(1, o.level ?? 0));
-    await this.enqueue(f, PRIO.hello, tx.channel, { robust: tx.robust, ...(o.awaitMs ? { awaitMs: o.awaitMs, awaitKey: `hello:${dst}` } : {}) });
+    const lad = this.ladder();
+    const tx: TxProfile = dst === BROADCAST ? lad[Math.min(lad.length - 1, o.level ?? 0)] : this.txFor(dst, Math.max(1, o.level ?? 0));
+    await this.enqueue(f, PRIO.hello, tx.channel, { ...this.px(tx), ...(o.awaitMs ? { awaitMs: o.awaitMs, awaitKey: `hello:${dst}` } : {}) });
   }
 
-  /** V9.3: air time of one HELLO (response windows). */
+  /**
+   * V9.3: air time of one HELLO (response windows). V9.4: the longest HELLO the answering device
+   * can send (24-byte name, device id, 300 ms wake-up pilot) plus its hardware turnaround: the
+   * window is built from what the answer really takes, not from this device's own HELLO.
+   */
   private helloAirMs(): number {
-    return appAirtimeMs({ kind: AppKind.Hello, secure: false, src: this.id, dst: 0, chan: 0, id: 0, payload: encodeHello({ op: 0, caps: this.caps(), name: this.name, deviceId: this.o.deviceId ?? null }) }, { robust: true });
+    return appAirtimeMs({ kind: AppKind.Hello, secure: false, src: this.id, dst: 1, chan: 0, id: 0, payload: encodeHello({ op: 0, caps: this.caps(), name: 'x'.repeat(24), deviceId: new Uint8Array(8) }) }, { robust: true, leadMs: APP_LEAD_MAX_MS }) + HW_TURNAROUND_MS;
+  }
+
+  /** V9.4: wait up to `ms`, ending early once `done()` holds (checked every 200 ms). */
+  private async waitUntil(ms: number, done: () => boolean): Promise<void> {
+    const end = this.io.now() + ms;
+    while (!done() && !this.disposed) {
+      const left = end - this.io.now();
+      if (left <= 0) return;
+      await this.wait(Math.min(200, left));
+    }
   }
 
   /** Peers with proof that they heard us since `t`. */
@@ -867,11 +1104,15 @@ export class PlatformNode {
   async announce(): Promise<{ answered: number[]; attempts: number }> {
     const t0 = this.io.now();
     let attempts = 0;
+    // V9.4: the first announcement uses the profile validated for this device when there is one
+    // (otherwise the main band); the repeat uses 17.5–19 kHz robust, or the main band if that was first.
+    const first = this.bootstrapLevel(this.ladder());
+    const levels = first === 2 ? [2, 1] : [first, 2];
     while (attempts < ANNOUNCE_ATTEMPTS) {
       attempts++;
       this.ev(attempts === 1 ? 'announced this device' : 'nobody answered: announced again after a random back-off');
       // V9.3: the repeat uses the most robust level (17.5–19 kHz): a weak speaker may only get that through.
-      await this.sendHello(HelloOp.Announce, BROADCAST, { level: attempts === 1 ? 0 : TX_LEVELS.length - 1, awaitMs: HELLO_REPLY_MIN_MS + HELLO_REPLY_SPREAD_MS + this.helloAirMs() + RESPONSE_GUARD_MS });
+      await this.sendHello(HelloOp.Announce, BROADCAST, { level: levels[attempts - 1], awaitMs: HELLO_REPLY_MIN_MS + HELLO_REPLY_SPREAD_MS + this.helloAirMs() + RESPONSE_GUARD_MS });
       await this.wait(ANNOUNCE_WINDOW_MS);
       if (this.answeredSince(t0).length || this.disposed) break;
       if (attempts < ANNOUNCE_ATTEMPTS) await this.wait(300 + Math.floor(this.io.random() * 900));
@@ -894,6 +1135,312 @@ export class PlatformNode {
     return seq;
   }
 
+  // ------------------------------------------------------------------ V9.4 diagnostics
+
+  /** Diagnostic frames decoded by this device (newest last). */
+  readonly diagRx: DiagRx[] = [];
+
+  /**
+   * Send one frame of a transmit test on an explicit profile (to everyone: no return link is
+   * needed to read the result on the other device). More perceptible bands need setDiagConsent or
+   * the stored permission. Resolves when it was played.
+   */
+  async sendDiag(d: Omit<DiagFrame, 'profile'>, profile: TxProfile, o: { path?: 'platform' | 'direct' } = {}): Promise<void> {
+    const f = await this.build({ kind: AppKind.Diag, dst: BROADCAST, chan: 0, id: this.newId() }, encodeDiag({ ...d, profile: encodeProfile(profile) }));
+    await this.enqueue(f, PRIO.hello, profile.channel, { robust: profile.robust, micRelease: profile.micRelease, leadMs: profile.leadMs, path: o.path ?? (profile.direct ? 'direct' : undefined) });
+  }
+
+  // ------------------------------------------------------------------ V9.4 return-profile search
+
+  private records: Record<string, PeerLinkRecord> | null = null;
+  private searching = new Map<number, Promise<ReturnSearchResult>>();
+  private searchWait = new Map<string, (m: Extract<LinkMsg, { op: 2 }>) => void>();
+  private lastSearch = new Map<number, { at: number; group: number }>();
+  private searchSeq = 0;
+  private offers = new Map<number, { seq: number; heard: Map<number, number>; timer: number | null; reported: boolean }>();
+  private linkAcked = new Set<string>();
+  /** Ends the wait for a report early (the peer checked again: it heard none of the offers). */
+  private searchAbort = new Map<number, () => void>();
+
+  /** The user allowed a profile the peer reported (the consent itself is stored by the caller first). */
+  acceptSuggested(peer: number): boolean {
+    const p = this.peers.get(peer >>> 0);
+    if (!p?.suggested) return false;
+    return this.applyReturnProfile(peer >>> 0, p.suggested, 'diagnostic');
+  }
+
+  private linkRecords(): Record<string, PeerLinkRecord> {
+    if (!this.o.link?.store) return {};
+    this.records ??= this.o.link.store.load();
+    return this.records;
+  }
+
+  /** The stored return profile for a peer (null: none). */
+  storedLink(peer: number): PeerLinkRecord | null {
+    return this.linkRecords()[linkKey(peer)] ?? null;
+  }
+
+  private saveLink(p: Peer, tx: TxProfile, source: PeerLinkRecord['source']): void {
+    const store = this.o.link?.store;
+    if (!store) return;
+    const all = this.linkRecords();
+    all[linkKey(p.id)] = { tx, provenAt: this.io.wallClock(), source, name: p.name, ...(p.rxChannel !== undefined ? { rxChannel: p.rxChannel } : {}), ...(p.snrDb != null ? { rxSnrDb: Math.round(p.snrDb) } : {}) };
+    const keys = Object.keys(all);
+    if (keys.length > 64) for (const k of keys.sort((a, b) => all[a].provenAt - all[b].provenAt).slice(0, keys.length - 64)) delete all[k];
+    store.save(all);
+  }
+
+  /**
+   * The peer decoded frames sent with `prof`: use it for this peer from now on and remember it.
+   * Returns false (and changes nothing) when this device may not use the profile: a more
+   * perceptible band needs the user's consent here, whatever the other device reports.
+   */
+  private applyReturnProfile(peer: number, prof: TxProfile, source: PeerLinkRecord['source'], snrDb?: number): boolean {
+    const p = this.peers.get(peer);
+    if (!p) return false;
+    const prefs = this.o.link?.prefs() ?? { ...DEFAULT_LINK_PREFS, micRelease: 'never' as const };
+    if (!profilePermitted(prof, prefs)) {
+      p.suggested = prof;
+      p.returnSearch = { state: 'failed', at: this.io.now(), tried: p.returnSearch?.tried ?? 0, detail: `${p.name} decoded this device with “${profileLabel(prof)}”, which is not enabled here` };
+      this.ev(`${p.name} reports it decodes this device with ${profileLabel(prof)}: not enabled on this device, nothing changed`);
+      this.changed();
+      return false;
+    }
+    this.o.link?.adopt?.(prof, source, peer);
+    const lad = this.ladder();
+    let i = ladderIndex(lad, prof);
+    if (i < 0) i = lad.findIndex((x) => x.channel === prof.channel && x.robust === prof.robust && !!x.micRelease === !!prof.micRelease);
+    if (i < 0) i = lad.findIndex((x) => x.channel === prof.channel && x.robust === prof.robust);
+    if (i < 0) return false;
+    p.txLevel = i;
+    p.txProven = i;
+    p.suggested = null;
+    p.returnSearch = { state: 'found', at: this.io.now(), tried: p.returnSearch?.tried ?? 0, detail: profileLabel(lad[i]) };
+    this.saveLink(p, lad[i], source);
+    this.ev(`return profile for ${p.name} validated (${source}${snrDb !== undefined ? `, SNR ${snrDb} dB there` : ''}): ${profileLabel(lad[i])}`);
+    this.changed();
+    return true;
+  }
+
+  /** The user chose a profile for this peer by hand (Developer Mode). */
+  setReturnProfile(peer: number, prof: TxProfile): boolean {
+    return this.applyReturnProfile(peer >>> 0, prof, 'manual');
+  }
+
+  /**
+   * Find a profile on which `peer` can decode THIS device. Sends each candidate once, back to back
+   * (a "train" of short LINK offers, quiet candidates first); the peer stays silent for the train,
+   * then reports which offers it decoded. A more perceptible tier is tried only after the quieter
+   * one got no report, and only where the user allowed it. Bounded: every candidate once.
+   *   solicited  answer to a repeated connection check: one tier, fitted into the checker's window.
+   *   auto       started by the node itself (rate-limited; only candidates not tried yet).
+   */
+  findReturnProfile(peer: number, o: { reason?: string; solicited?: boolean; auto?: boolean; candidates?: TxProfile[] } = {}): Promise<ReturnSearchResult> {
+    peer >>>= 0;
+    const running = this.searching.get(peer);
+    if (running) return running;
+    const run = this.runSearch(peer, o).finally(() => this.searching.delete(peer));
+    this.searching.set(peer, run);
+    return run;
+  }
+
+  private async runSearch(peer: number, o: { reason?: string; solicited?: boolean; auto?: boolean; candidates?: TxProfile[] }): Promise<ReturnSearchResult> {
+    const p = this.peers.get(peer);
+    if (!p) return { ok: false, tried: [], reason: 'This device has not heard that device.' };
+    if (!(p.caps & Cap.LinkAdapt)) return { ok: false, tried: [], reason: `${p.name} runs a version without return-profile search: update it to V9.4.` };
+    const now = this.io.now();
+    const last = this.lastSearch.get(peer);
+    if (o.auto && last && now - last.at < SEARCH_MIN_INTERVAL_MS) return { ok: false, tried: [], reason: 'searched recently' };
+    const lad = this.ladder();
+    // Control frames are sent robust: entry 0 (automatic mode) is never a candidate. An automatic
+    // search offers only what this peer has not been sent yet.
+    const all = o.candidates ?? lad.filter((_, i) => i >= 1 && (!o.auto || i > (p.txLevel ?? 0)));
+    const groups = (['quiet', 'hf', 'audible'] as const).map((t) => all.filter((x) => profileTier(x) === t && this.channelPermitted(x.channel))).filter((g) => g.length);
+    if (!groups.length) {
+      if (!o.auto) return { ok: false, tried: [], reason: 'No candidate profile is available.' };
+      p.returnSearch = { state: 'failed', at: now, tried: 0, detail: 'every permitted profile was already tried' };
+      this.lastSearch.set(peer, { at: now, group: 0 });
+      this.changed();
+      return { ok: false, tried: [], reason: 'every permitted profile was already tried' };
+    }
+    const next = last && now - last.at < 20_000 ? (last.group + 1) % groups.length : 0;
+    const order = o.solicited ? [groups[next]] : groups;
+    p.returnSearch = { state: 'searching', at: now, tried: 0 };
+    this.ev(`searching for a return profile ${p.name} can decode${o.reason ? ` (${o.reason})` : ''}`);
+    this.changed();
+    const tried: TxProfile[] = [];
+    for (const g of order) {
+      if (this.disposed || this.silent) break;
+      let res: { sent: TxProfile[]; report: Extract<LinkMsg, { op: 2 }> | null };
+      try {
+        res = await this.offerTrain(peer, g, o.solicited ? TRAIN_WINDOW_MS : undefined);
+      } catch (e) {
+        this.ev(`return-profile search stopped: ${(e as Error).message}`);
+        break;
+      }
+      tried.push(...res.sent);
+      this.lastSearch.set(peer, { at: this.io.now(), group: groups.indexOf(g) });
+      p.returnSearch = { state: 'searching', at: this.io.now(), tried: tried.length };
+      if (res.report) {
+        const prof = res.sent[res.report.bestK];
+        if (prof && this.applyReturnProfile(peer, prof, 'exchange', res.report.snrDb)) {
+          this.markHearsUs(peer, 'it reported which of this device\'s profiles it decoded');
+          this.introduce(peer);
+          return { ok: true, profile: prof, snrDb: res.report.snrDb, tried };
+        }
+      }
+    }
+    if ((p.hearsUsAt ?? -Infinity) >= now) {
+      // The link was proven another way while the search ran (an answer was confirmed after all).
+      p.returnSearch = undefined;
+      this.changed();
+      return { ok: false, tried, reason: 'The link was confirmed while the search ran.' };
+    }
+    p.returnSearch = { state: 'failed', at: this.io.now(), tried: tried.length, detail: `${p.name} reported none of ${tried.length} profile${tried.length === 1 ? '' : 's'}` };
+    this.ev(`no return profile found for ${p.name}: it reported none of ${tried.length} candidate(s)`);
+    this.changed();
+    return { ok: false, tried, reason: tried.length ? `${p.name} decoded none of the ${tried.length} profile${tried.length === 1 ? '' : 's'} this device may use.` : 'Nothing could be sent.' };
+  }
+
+  /** Send one train of offers and wait for its report. `fitMs`: keep the whole train within this. */
+  private async offerTrain(peer: number, profiles: TxProfile[], fitMs?: number): Promise<{ sent: TxProfile[]; report: Extract<LinkMsg, { op: 2 }> | null }> {
+    const seq = (this.searchSeq = (this.searchSeq + 1) & 255);
+    const template = (k: number, n: number, remainingMs: number, pr: TxProfile) => this.build({ kind: AppKind.Link, dst: peer, chan: 0, id: this.newId() }, encodeLink({ op: LinkOp.Offer, seq, k, n, remainingMs, profile: encodeProfile(pr) }));
+    const probe = await template(0, 1, 0, profiles[0]);
+    const airOf = (pr: TxProfile) => appAirtimeMs(probe, { channel: pr.channel, robust: true, leadMs: pr.leadMs }) + (pr.micRelease ? MIC_RELEASE_OVERHEAD_MS : 0);
+    let list = profiles.slice(0, 16);
+    if (fitMs !== undefined) {
+      let total = 0;
+      const fit: TxProfile[] = [];
+      for (const pr of list) { total += airOf(pr); if (total > fitMs - REPORT_TURNAROUND_MS && fit.length) break; fit.push(pr); }
+      list = fit;
+    }
+    const n = list.length;
+    const key = `${peer}:${seq}`;
+    let got: Extract<LinkMsg, { op: 2 }> | null = null;
+    let wake: (() => void) | null = null;
+    this.searchWait.set(key, (m) => { got = m; wake?.(); });
+    try {
+      // The train is ONE unit on the air: every offer is built first and queued together ahead of
+      // everything else, so that no other frame of this device (an answer, an acknowledgement) can
+      // play between two offers. The receiver's silence and its report are timed from `remainingMs`,
+      // which is only true for offers sent back to back.
+      const frames: AppFrame[] = [];
+      for (let k = 0; k < n; k++) frames.push(await template(k, n, list.slice(k + 1).reduce((a, pr) => a + airOf(pr), 0), list[k]));
+      const sent = await Promise.allSettled(frames.map((f, k) => this.enqueue(f, PRIO.train, list[k].channel, { ...this.px(list[k]), robust: true, noLbt: k > 0, ...(k === n - 1 ? { awaitMs: REPORT_WINDOW_MS, awaitKey: `link:${peer}` } : {}) })));
+      const failed = sent.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+      if (failed) throw failed.reason instanceof Error ? failed.reason : new Error(String(failed.reason));
+      this.ev(`sent ${n} return-profile offer(s) to ${this.peerName(peer)}`);
+      if (!got) {
+        await new Promise<void>((resolve) => {
+          const timer = this.io.setTimer(REPORT_WINDOW_MS + 300, () => resolve());
+          wake = () => { this.io.clearTimer(timer); resolve(); };
+          this.searchAbort.set(peer, wake);
+        });
+      }
+    } finally {
+      this.searchWait.delete(key);
+      this.searchAbort.delete(peer);
+    }
+    return { sent: list, report: got };
+  }
+
+  /**
+   * Tell `peer` which of ITS profiles a diagnostic on this device decoded (the result of a transmit
+   * test, sent on this device's own working direction). The peer applies it only if its user has
+   * allowed that profile, and acknowledges WITH it: "delivered" therefore means the return
+   * direction now works.
+   */
+  async sendLinkResult(peer: number, profile: TxProfile, snrDb: number): Promise<MsgState> {
+    peer >>>= 0;
+    const secure = this.canEncryptTo(peer);
+    const frame = await this.build({ kind: AppKind.Link, dst: peer, chan: 0, id: this.newId(), secure }, encodeLink({ op: LinkOp.Set, profile: encodeProfile(profile), snrDb, rxMask: this.o.link?.rxMask?.() ?? 0x0f }));
+    this.ev(`sending the diagnostic result to ${this.peerName(peer)}: it was decoded with ${profileLabel(profile)}`);
+    return this.sendFrames(null, [frame], { dst: peer, channel: 0, secure, reliable: true });
+  }
+
+  private onLink(f: AppFrame, plain: Uint8Array, secure: boolean, meta: RxMeta): void {
+    const m = decodeLink(plain);
+    if (!m) return void this.stats.malformed++;
+    if (f.dst !== this.id || f.relay) return;
+    if (m.op === LinkOp.Offer) {
+      const p = this.touchPeer(f.src, meta.snrDb, true);
+      p.caps |= Cap.LinkAdapt | Cap.LinkCheck;
+      // An offer addressed to this device: the peer heard this device, and this device now hears it.
+      this.markHearsUs(f.src, 'it sent its return-profile candidates to this device');
+      let s = this.offers.get(f.src);
+      if (!s || s.seq !== m.seq) {
+        if (s?.timer != null) this.io.clearTimer(s.timer);
+        s = { seq: m.seq, heard: new Map(), timer: null, reported: false };
+        this.offers.set(f.src, s);
+      }
+      if (s.reported) return;
+      s.heard.set(m.k, meta.snrDb ?? 0);
+      this.ev(`return-profile offer ${m.k + 1} of ${m.n} from ${p.name} decoded${meta.band ? ` on ${meta.band}` : ''} (${profileLabel(decodeProfile(m.profile))})`);
+      if (s.timer !== null) this.io.clearTimer(s.timer);
+      // Stay silent until its train has ended, then report once.
+      const waitMs = m.remainingMs + REPORT_TURNAROUND_MS;
+      const state = s;
+      this.holdFor(`offer:${f.src}`, Math.min(waitMs, MAX_RESPONSE_WINDOW_MS));
+      state.timer = this.io.setTimer(waitMs, () => {
+        state.timer = null;
+        state.reported = true;
+        this.release(`offer:${f.src}`);
+        void this.sendReport(f.src, state);
+      });
+      return;
+    }
+    // Report and Set change how this device transmits: from a paired device they must be authenticated.
+    if (!secure && this.canEncryptTo(f.src)) {
+      this.stats.authFailures++;
+      this.ev(`unauthenticated link message claiming to be from paired device ${this.peerName(f.src)} dropped`);
+      return;
+    }
+    if (m.op === LinkOp.Report) {
+      this.release(`link:${f.src}`);
+      const w = this.searchWait.get(`${f.src}:${m.seq}`);
+      if (!w) return this.ev(`late or unexpected link report from ${this.peerName(f.src)} ignored`);
+      w(m);
+      return;
+    }
+    // Set: the result of a transmit test on the other device.
+    const p = this.touchPeer(f.src, meta.snrDb, true);
+    p.caps |= Cap.LinkAdapt | Cap.LinkCheck;
+    const prof = decodeProfile(m.profile);
+    if (this.applyReturnProfile(f.src, prof, 'diagnostic', m.snrDb)) {
+      // Acknowledge WITH the new profile: the sender's "delivered" is then proof it works.
+      this.linkAcked.add(`${f.src}:${f.id}:${f.kind}`);
+      void this.sendAck(f.src, f.id, 1, secure, 0);
+      this.introduce(f.src);
+    }
+  }
+
+  /**
+   * A return profile was just validated for `peer`, which may know this device only from offers or
+   * test frames (no name, no capabilities). One answer on the validated profile introduces this
+   * device; the peer's confirmation is a second, independent proof of the profile.
+   */
+  private introduce(peer: number): void {
+    void this.sendHello(HelloOp.Reply, peer, { awaitMs: CHECK_TURNAROUND_MS + this.helloAirMs() + RESPONSE_GUARD_MS }).catch(() => undefined);
+  }
+
+  private async sendReport(to: number, s: { seq: number; heard: Map<number, number> }): Promise<void> {
+    const entries = [...s.heard.entries()].sort((a, b) => a[0] - b[0]);
+    if (!entries.length) return;
+    const max = Math.max(...entries.map((e) => e[1]));
+    // The earliest (least intrusive) offer that was decoded with a usable margin.
+    const best = entries.find(([, snr]) => snr >= Math.min(10, max - 8)) ?? entries[0];
+    const heardMask = entries.reduce((a, [k]) => a | (1 << k), 0);
+    try {
+      const frame = await this.build({ kind: AppKind.Link, dst: to, chan: 0, id: this.newId(), secure: this.canEncryptTo(to) }, encodeLink({ op: LinkOp.Report, seq: s.seq, heardMask, bestK: best[0], snrDb: best[1], rxMask: this.o.link?.rxMask?.() ?? 0x0f }));
+      const tx = this.txFor(to, 1);
+      await this.enqueue(frame, PRIO.ack, tx.channel, this.px(tx));
+      this.ev(`reported to ${this.peerName(to)}: decoded ${entries.length} of its offers, best number ${best[0] + 1}`);
+    } catch (e) {
+      this.ev(`link report not sent: ${(e as Error).message}`);
+    }
+  }
+
   /** V9.2: record proof that `src` hears this device. */
   private markHearsUs(src: number, why: string): void {
     // The proof itself was heard directly from `src`: it is a heard device.
@@ -901,6 +1448,13 @@ export class PlatformNode {
     const first = !p.hearsUsAt || this.io.now() - p.hearsUsAt > LINK_FRESH_MS;
     p.hearsUsAt = this.io.now();
     p.txProven = p.txLevel ?? 0;
+    // V9.4: a proof on a profile other than the main band is remembered for this peer (the next
+    // session starts from it). The device-wide validated profile changes only through a search or
+    // a diagnostic: one confirmed answer may owe its predecessor's loss to a collision.
+    if (this.o.link?.store && p.txProven >= 2) {
+      const prof = this.ladder()[p.txProven];
+      if (prof && !sameProfile(this.storedLink(src)?.tx ?? null, prof)) this.saveLink(p, prof, 'exchange');
+    }
     this.release(`hello:${src}`);
     if (first) this.ev(`two-way link with ${p.name} confirmed (${why})`);
     this.changed();
@@ -913,9 +1467,33 @@ export class PlatformNode {
     if (!p) return { state: 'unavailable', label: 'Unavailable', detail: 'Not heard by this device.' };
     if (p.check?.state === 'checking') return { state: 'checking', label: 'Connecting…', detail: 'Asking the device to answer this device (up to 3 tries, each more robust).' };
     if (now - p.lastSeen > LINK_FRESH_MS) return { state: 'expired', label: 'Expired', detail: `Not heard for ${Math.round((now - p.lastSeen) / 60_000)} min: it may have left or stopped listening.` };
-    if (p.hearsUsAt != null && now - p.hearsUsAt < LINK_FRESH_MS) return { state: 'connected', label: 'Connected', detail: 'Two-way: this device hears it, and it answered this device.' };
-    if (p.check?.state === 'no-answer' && now - p.check.at < LINK_FRESH_MS) {
-      return { state: 'one-way', label: 'One-way: return link unavailable', detail: (p.caps & Cap.LinkCheck) ? 'This device hears it, but it did not answer: it may not hear this device (try moving closer or raising this device’s volume).' : 'This device hears it, but it did not answer the announcement. It runs an older version (V9.2 needed for a full check) or does not answer announcements.' };
+    // V9.4: the most recent evidence decides. A connection check or a return-profile search that
+    // failed AFTER the last proof means the return direction is not working now.
+    const proof = p.hearsUsAt ?? -Infinity;
+    const checkFailed = p.check?.state === 'no-answer' && now - p.check.at < LINK_FRESH_MS && p.check.at > proof;
+    const searched = p.returnSearch?.state === 'failed' && now - p.returnSearch.at < LINK_FRESH_MS && p.returnSearch.at > proof;
+    if (now - proof < LINK_FRESH_MS && !checkFailed && !searched) return { state: 'connected', label: 'Connected', detail: 'Two-way: this device hears it, and it answered this device.' };
+    if (checkFailed) {
+      return {
+        state: 'one-way', label: 'One-way: return link unavailable',
+        detail: !(p.caps & Cap.LinkCheck)
+          ? 'This device hears it, but it did not answer the announcement. It runs an older version (V9.2 needed for a full check) or does not answer announcements.'
+          : p.suggested
+            ? `This device hears it. It decodes this device only with “${profileLabel(p.suggested)}”, which is not enabled here: open Fix connection to allow it.`
+            : searched
+              ? `This device hears it, but no return-link profile has been validated (${p.returnSearch?.detail ?? 'it reported none'}). Open Fix connection to measure what it captures from this device.`
+              : 'This device hears it, but it did not answer the connection test. Open Fix connection to find where the return direction stops.',
+      };
+    }
+    // An automatic return-profile search that found nothing is not a connection test (the state
+    // stays "Discovered" until the user tests the connection), but it is said plainly.
+    if (searched) {
+      return {
+        state: 'discovered', label: 'Discovered',
+        detail: p.suggested
+          ? `Heard by this device. It decodes this device only with “${profileLabel(p.suggested)}”, which is not enabled here: open Fix connection to allow it.`
+          : `Heard by this device. It confirmed none of this device’s answers: no return-link profile has been validated (${p.returnSearch?.detail ?? 'it reported none'}). Press Test connection, or open Fix connection to measure what it captures from this device.`,
+      };
     }
     return { state: 'discovered', label: 'Discovered', detail: 'Heard by this device. Whether it hears this device has not been checked yet.' };
   }
@@ -924,12 +1502,13 @@ export class PlatformNode {
   directions(id: number): { incoming: string; outgoing: string; txLabel: string } {
     const p = this.peers.get(id);
     const now = this.io.now();
-    if (!p) return { incoming: 'never heard', outgoing: 'unverified', txLabel: TX_LEVELS[0].label };
+    const lad = this.ladder();
+    if (!p) return { incoming: 'never heard', outgoing: 'unverified', txLabel: profileLabel(lad[0]) };
     const ago = (t: number) => `${Math.max(0, Math.round((now - t) / 1000))} s ago`;
     return {
-      incoming: `heard ${ago(p.lastSeen)}${p.snrDb != null ? `, SNR ${p.snrDb.toFixed(0)} dB` : ''}`,
-      outgoing: p.hearsUsAt != null ? `confirmed ${ago(p.hearsUsAt)} at ${TX_LEVELS[p.txProven ?? 0].label}` : 'unverified (it has not answered this device)',
-      txLabel: TX_LEVELS[this.txFor(id).level].label,
+      incoming: `heard ${ago(p.lastSeen)}${p.snrDb != null ? `, SNR ${p.snrDb.toFixed(0)} dB` : ''}${p.rxChannel !== undefined ? `, on channel ${p.rxChannel}` : ''}`,
+      outgoing: p.hearsUsAt != null ? `confirmed ${ago(p.hearsUsAt)} with ${profileLabel(lad[Math.min(lad.length - 1, p.txProven ?? 0)])}` : 'unverified (it has not answered this device)',
+      txLabel: profileLabel(this.txFor(id)),
     };
   }
 
@@ -946,11 +1525,20 @@ export class PlatformNode {
     this.changed();
     const modern = !!(p.caps & Cap.LinkCheck);
     const attempts = modern ? CHECK_ATTEMPTS : 1;
+    const proven = () => (p.hearsUsAt ?? -Infinity) >= t0;
     for (let i = 0; i < attempts && !this.disposed; i++) {
+      // V9.4: a V9.4 peer answers a REPEATED check with a train of its candidate return profiles
+      // (up to TRAIN_WINDOW_MS of short frames): this device stays silent for all of it.
+      const train = i > 0 && !!(p.caps & Cap.LinkAdapt);
       // V9.3: each repeated check is one level more robust; the window keeps the channel free for the answer.
-      await this.sendHello(modern ? HelloOp.Check : HelloOp.Announce, modern ? id : BROADCAST, { level: i, awaitMs: modern ? CHECK_TURNAROUND_MS + this.helloAirMs() + RESPONSE_GUARD_MS : undefined });
-      await this.wait(modern ? CHECK_WINDOW_MS : ANNOUNCE_WINDOW_MS);
-      if ((p.hearsUsAt ?? -Infinity) >= t0) break;
+      try {
+        await this.sendHello(modern ? HelloOp.Check : HelloOp.Announce, modern ? id : BROADCAST, { level: i, awaitMs: modern ? (train ? TRAIN_WINDOW_MS : CHECK_TURNAROUND_MS + this.helloAirMs() + RESPONSE_GUARD_MS) : undefined });
+      } catch (e) {
+        this.ev(`connection check not sent: ${(e as Error).message}`);
+        break;
+      }
+      await this.waitUntil(modern ? (train ? TRAIN_WINDOW_MS + 300 : CHECK_WINDOW_MS) : ANNOUNCE_WINDOW_MS, proven);
+      if (proven()) break;
     }
     const ok = (p.hearsUsAt ?? -Infinity) >= t0;
     p.check = { state: ok ? 'answered' : 'no-answer', at: this.io.now() };
@@ -981,9 +1569,19 @@ export class PlatformNode {
       if (!mayAnswer) return;
       const last = this.helloReplied.get(f.src) ?? -Infinity;
       if (this.io.now() - last < 1000) return;
-      // V9.3: a new check soon after our answer means the answer was not heard.
-      if (this.io.now() - last < CHECK_WINDOW_MS * 2) this.raiseTx(f.src, 'it checked again after this device answered');
+      const repeated = this.io.now() - last < CHECK_REPEAT_MS;
       this.helloReplied.set(f.src, this.io.now());
+      if (repeated && (h.caps & Cap.LinkAdapt)) {
+        // A train still waiting for its report: the new check says none of its offers was heard.
+        this.searchAbort.get(f.src)?.();
+        this.release(`link:${f.src}`);
+        // V9.4: its check came again, so this device's answer was not heard. Answer with every
+        // candidate return profile of one tier, back to back; it reports which it decoded.
+        this.io.setTimer(CHECK_TURNAROUND_MS, () => void this.findReturnProfile(f.src, { reason: 'it checked again after this device answered', solicited: true }).catch(() => undefined));
+        return;
+      }
+      // V9.3: a new check soon after our answer means the answer was not heard.
+      if (repeated) this.raiseTx(f.src, 'it checked again after this device answered');
       // Only the addressed device answers: a short fixed turnaround, no random spread needed.
       this.io.setTimer(CHECK_TURNAROUND_MS, () => void this.sendHello(HelloOp.Reply, f.src).catch(() => undefined));
       return;
@@ -995,18 +1593,49 @@ export class PlatformNode {
     // Spread replies so several devices answering one announcement rarely collide.
     const wait = HELLO_REPLY_MIN_MS + Math.floor(this.io.random() * HELLO_REPLY_SPREAD_MS);
     const modern = !!(h.caps & Cap.LinkCheck);
+    const adaptive = !!(h.caps & Cap.LinkAdapt);
+    const heardAt = this.io.now();
     const confirmWindow = CHECK_TURNAROUND_MS + this.helloAirMs() + RESPONSE_GUARD_MS;
+    // V9.4: ONE answer sequence per device. A newer announcement of a V9.4 device replaces the steps
+    // still pending for its previous one (two sequences running side by side put an answer between
+    // the offers of a train, and the report then collided with the rest of the train).
+    const prev = this.answering.get(f.src);
+    const st = { at: heardAt, replies: 0 };
+    this.answering.set(f.src, st);
+    const current = () => !this.disposed && (!adaptive || this.answering.get(f.src) === st);
+    if (adaptive && prev && prev.replies > 0 && heardAt - prev.at < ANNOUNCE_REPEAT_MS && (p.hearsUsAt ?? -Infinity) < prev.at) {
+      // It announced AGAIN after this device answered: none of the answers was heard. Answer with
+      // every permitted candidate back to back, quiet tier first (each offer is an answer too, and
+      // its report says which candidate arrived). Same random spread as an ordinary answer.
+      this.io.setTimer(wait, () => {
+        if (!current() || (this.peers.get(f.src)?.hearsUsAt ?? -Infinity) >= prev.at) return;
+        void this.findReturnProfile(f.src, { reason: 'it announced again: none of this device\'s answers was heard' }).catch(() => undefined);
+      });
+      return;
+    }
     const reply = (again: boolean) => {
+      if (!current()) return;
       const t0 = this.io.now();
+      st.replies++;
       void this.sendHello(HelloOp.Reply, f.src, modern ? { awaitMs: confirmWindow } : {}).then(() => {
         // V9.3: a V9.2+ announcer confirms every answer it hears. No confirmation: answer once more,
         // one level more robust (bounded: one repeat per announcement).
-        if (!modern || again) return;
+        if (!modern) return;
         this.io.setTimer(confirmWindow + 300, () => {
           const pp = this.peers.get(f.src);
-          if (!pp || (pp.hearsUsAt ?? -Infinity) >= t0 || this.disposed) return;
-          this.raiseTx(f.src, 'no confirmation of this device\'s answer');
-          reply(true);
+          if (!pp || (pp.hearsUsAt ?? -Infinity) >= t0 || !current()) return;
+          if (!again) {
+            this.raiseTx(f.src, 'no confirmation of this device\'s answer');
+            return reply(true);
+          }
+          if (!adaptive) return;
+          // V9.4: still no confirmation. Offer the remaining permitted return profiles once, after
+          // the slot in which the announcer may announce again (it cannot hear while it plays).
+          this.io.setTimer(Math.max(0, heardAt + REANNOUNCE_SLOT_END_MS - this.io.now()), () => {
+            const q = this.peers.get(f.src);
+            if (!q || (q.hearsUsAt ?? -Infinity) >= t0 || !current()) return;
+            void this.findReturnProfile(f.src, { reason: 'no confirmation of this device\'s answers', auto: true }).catch(() => undefined);
+          });
         });
       }, () => undefined);
     };
@@ -1015,6 +1644,11 @@ export class PlatformNode {
 
   forgetPeer(id: number): void {
     this.peers.delete(id);
+    const store = this.o.link?.store;
+    if (store && this.linkRecords()[linkKey(id)]) {
+      delete this.linkRecords()[linkKey(id)];
+      store.save(this.linkRecords());
+    }
     this.changed();
   }
 
@@ -1035,7 +1669,8 @@ export class PlatformNode {
     const r = this.rooms.get(id);
     if (!r) return;
     const f = await this.build({ kind: AppKind.Room, dst: 0, chan: 0, id: this.newId() }, encodeRoom({ op: RoomOp.Announce, room: r.id, band: r.band, name: r.name }));
-    await this.enqueue(f, PRIO.room);
+    const tx = this.broadcastTx();
+    await this.enqueue(f, PRIO.room, tx.channel, this.px(tx));
   }
 
   async joinRoom(id: number): Promise<void> {
@@ -1046,7 +1681,8 @@ export class PlatformNode {
     this.roomConversation(id);
     this.changed();
     const f = await this.build({ kind: AppKind.Room, dst: 0, chan: 0, id: this.newId() }, encodeRoom({ op: RoomOp.Join, room: r.id, band: r.band, name: r.name }));
-    await this.enqueue(f, PRIO.room);
+    const tx = this.broadcastTx();
+    await this.enqueue(f, PRIO.room, tx.channel, this.px(tx));
   }
 
   async leaveRoom(id: number): Promise<void> {
@@ -1056,7 +1692,8 @@ export class PlatformNode {
     r.members.delete(this.id);
     this.changed();
     const f = await this.build({ kind: AppKind.Room, dst: 0, chan: 0, id: this.newId() }, encodeRoom({ op: RoomOp.Leave, room: r.id, band: r.band, name: r.name }));
-    await this.enqueue(f, PRIO.room).catch(() => undefined);
+    const tx = this.broadcastTx();
+    await this.enqueue(f, PRIO.room, tx.channel, this.px(tx)).catch(() => undefined);
   }
 
   /**
@@ -1191,7 +1828,8 @@ export class PlatformNode {
       summary.rounds = round + 1;
       summary.windowMs = roundMs;
       this.changed();
-      try { await this.enqueue(f, PRIO.receipt); } catch { break; }
+      const btx = this.broadcastTx();
+      try { await this.enqueue(f, PRIO.receipt, btx.channel, this.px(btx)); } catch { break; }
       req.until = this.io.now() + roundMs;
       await new Promise<void>((done) => this.io.setTimer(roundMs, done));
       if (round > 0 && heard() === before) break;
@@ -1216,7 +1854,8 @@ export class PlatformNode {
       const wait = TURNAROUND_MS + Math.floor(this.io.random() * slots) * RECEIPT_SLOT_MS + Math.floor(this.io.random() * 200);
       this.io.setTimer(wait, () => {
         const payload = encodeReceipt({ tid: r.tid, status: st.status === 'verified' ? ReceiptStatus.Verified : ReceiptStatus.Incomplete, deficit: st.deficit, tag: r.tag });
-        void this.build({ kind: AppKind.Receipt, dst: f.src, chan: 0, id: this.newId(), secure: this.canEncryptTo(f.src) }, payload).then((x) => this.enqueue(x, PRIO.receipt)).catch(() => undefined);
+        // V9.4: a receipt is addressed to the sender: it uses the return profile validated for it.
+        void this.build({ kind: AppKind.Receipt, dst: f.src, chan: 0, id: this.newId(), secure: this.canEncryptTo(f.src) }, payload).then((x) => { const tx = this.txFor(f.src); return this.enqueue(x, PRIO.receipt, tx.channel, this.px(tx)); }).catch(() => undefined);
       });
       return;
     }
@@ -1260,6 +1899,8 @@ export class PlatformNode {
     if (!(p.caps & Cap.Ranging)) return `${p.name} does not offer distance measurement (it runs an older version, or is not listening).`;
     const st = this.linkState(peer).state;
     if (st !== 'connected') return `Distance needs a working two-way connection, and ${p.name} has not answered this device yet. Press Test connection first.`;
+    // V9.4: ranging records this device's own timing signal, so its microphone must stay open while it sends.
+    if (this.txFor(peer, 1).micRelease) return `Distance is not available on this link: ${p.name} decodes this device only while this device’s microphone is released, and distance measurement needs the microphone open during the timing signal.`;
     return null;
   }
 
@@ -1297,7 +1938,8 @@ export class PlatformNode {
           this.io.setTimer(9000, () => { if (this.rangingWait.delete(session)) resolve(null); });
         });
         const req = await this.build({ kind: AppKind.Range, dst: peer, chan: 0, id: this.newId() }, encodeRange({ op: RangeOp.Request, session, interval: 0, quality: 0 }));
-        await this.enqueue(req, PRIO.range, 0, { robust: true, tail: 'up' });
+        const rtx = this.txFor(peer, 1);
+        await this.enqueue(req, PRIO.range, rtx.channel, { robust: true, leadMs: rtx.leadMs, tail: 'up' });
         run.detail = `Exchange ${k + 1} of ${repeats}: waiting for the other device's timing report`;
         this.changed();
         const [mine, theirs] = await Promise.all([capture, reply]);
@@ -1420,6 +2062,8 @@ export class PlatformNode {
     // Request / ClockRequest: record (the initiator's chirp follows the request burst), answer
     // with our chirp, report (ClockRequest: plus the capture-clock time we heard the chirp).
     if (!this.io.armRanging || !this.io.chirp) return;
+    // V9.4 receive-only mode: the ranging answer is a sound too.
+    if (this.silent) { this.stats.suppressed++; return this.ev('ranging request not answered: receive-only mode'); }
     const clockMode = m.op === RangeOp.ClockRequest;
     const capture = this.io.armRanging(m.session, 'responder', 1.4, 1.8);
     this.io.setTimer(450, () => {
@@ -1435,7 +2079,8 @@ export class PlatformNode {
               ? encodeClockReport({ session: m.session, interval: iB, quality, heardAt: c.startSec! + c.up.sample / c.sampleRate })
               : encodeRange({ op: RangeOp.Report, session: m.session, interval: iB, quality });
           const r = await this.build({ kind: AppKind.Range, dst: f.src, chan: 0, id: this.newId() }, payload);
-          await this.enqueue(r, PRIO.range, 0, { robust: true });
+          const rtx = this.txFor(f.src, 1);
+          await this.enqueue(r, PRIO.range, rtx.channel, this.px(rtx));
         } catch (e) {
           this.ev(`ranging response failed: ${(e as Error).message}`);
         }
@@ -1476,12 +2121,38 @@ export class PlatformNode {
   // ------------------------------------------------------------------ input
 
   /** Handle one decoded APP body (from the receiver engine). */
-  async receive(data: Uint8Array, meta: { snrDb?: number } = {}): Promise<void> {
+  async receive(data: Uint8Array, meta: RxMeta = {}): Promise<void> {
     if (this.disposed) return;
+    const s0 = { ...this.stats };
     const d = decodeApp(data);
+    await this.handle(data, meta, d);
+    const s = this.stats;
+    if (!d.ok) return void this.o.onRxEvent?.({ outcome: 'malformed', kind: -1, id: 0, src: 0, dst: 0, secure: false, band: meta.band, snrDb: meta.snrDb });
+    const f = d.frame;
+    const outcome: RxOutcome = f.src === this.id ? 'own'
+      : s.authFailures > s0.authFailures ? 'auth-failed'
+        : s.replays > s0.replays ? 'replay'
+          : s.malformed > s0.malformed ? 'malformed'
+            : s.duplicates > s0.duplicates ? 'duplicate'
+              : f.dst !== BROADCAST && f.dst !== this.id ? 'not-for-me' : 'accepted';
+    // V9.4: where this device decodes the peer (the incoming direction of the link).
+    if (outcome === 'accepted' && !f.relay && meta.band) {
+      const pp = this.peers.get(f.src);
+      const ch = channelOfBand(meta.band);
+      if (pp && ch >= 0) pp.rxChannel = ch;
+    }
+    this.o.onRxEvent?.({ outcome, kind: f.kind, id: f.id, src: f.src, dst: f.dst, secure: f.secure, band: meta.band, snrDb: meta.snrDb, levelDb: meta.levelDb, ...(f.kind === AppKind.Hello && !f.secure ? { hello: decodeHello(f.payload)?.op } : {}) });
+  }
+
+  private async handle(data: Uint8Array, meta: RxMeta, d: ReturnType<typeof decodeApp>): Promise<void> {
     if (!d.ok) { this.stats.malformed++; return; }
     const f = d.frame;
-    if (f.src === this.id) return; // our own transmission heard by our microphone
+    if (f.src === this.id) {
+      // Our own transmission heard by our microphone: evidence that the speaker emitted it.
+      this.stats.selfHeard++;
+      this.o.onSelfHeard?.(f, meta);
+      return;
+    }
     this.stats.framesIn++;
     // A relay copy of something we are already relaying.
     const rp = this.relayPending.get(`${f.src}:${f.id}:${f.kind}`);
@@ -1501,7 +2172,8 @@ export class PlatformNode {
         this.stats.duplicates++;
         // V9.1: an acknowledged frame repeated by its sender means our acknowledgement was lost:
         // acknowledge again (same protection as the original), without processing it twice.
-        if (f.dst === this.id && (f.kind === AppKind.Game || f.kind === AppKind.Config || f.kind === AppKind.Room) && f.secure === this.canEncryptTo(f.src)) {
+        // (A LINK result is acknowledged again only if it was applied: its acknowledgement is the proof.)
+        if (f.dst === this.id && (f.kind === AppKind.Game || f.kind === AppKind.Config || f.kind === AppKind.Room || (f.kind === AppKind.Link && this.linkAcked.has(k))) && f.secure === this.canEncryptTo(f.src)) {
           void this.sendAck(f.src, f.id, 1, f.secure, 0);
         }
         return;
@@ -1556,6 +2228,16 @@ export class PlatformNode {
         this.changed();
         return;
       }
+      case AppKind.Diag: {
+        const dg = decodeDiag(plain);
+        if (!dg) return void this.stats.malformed++;
+        this.touchPeer(f.src, meta.snrDb, !f.relay);
+        this.diagRx.push({ ...dg, from: f.src, at: this.io.now(), band: meta.band ?? null, snrDb: meta.snrDb ?? null, levelDb: meta.levelDb ?? null });
+        if (this.diagRx.length > 600) this.diagRx.splice(0, 100);
+        this.changed();
+        return;
+      }
+      case AppKind.Link: return this.onLink(f, plain, secure, meta);
       case AppKind.Room: return this.onRoom(f, plain, secure);
       case AppKind.Receipt: return this.onReceipt(f, plain, meta.snrDb);
       case AppKind.Range: return this.onRange(f, plain);
@@ -1618,6 +2300,10 @@ export class PlatformNode {
     }
     this.changed();
   }
+}
+
+function linkKey(id: number): string {
+  return (id >>> 0).toString(16).padStart(8, '0');
 }
 
 function popcount(x: number): number {

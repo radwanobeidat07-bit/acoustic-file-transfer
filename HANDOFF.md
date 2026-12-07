@@ -1,6 +1,111 @@
-# V9.3 handoff
+# V9.4 handoff
 
-State: version **9.3.0**, committed locally on top of 9.2.0 (`efdf822`, deployed). Recovery tag: `pre-v9.3-checkpoint`. **Not pushed or deployed.** Typecheck clean, production build OK, **628 of 628 automated tests pass** (43 files). **Nothing in V9.0–V9.3 has been tested between physical devices.** Your feedback (phone hears laptop, laptop does not hear phone, 2 of 3 messages, calibration does nothing) was used as preliminary evidence only; no physical result below is invented.
+State: version **9.4.0**, committed locally on branch `release/v9.4`, on top of 9.3.0 (`79c62c0`, deployed). Recovery tag: `pre-v9.4-checkpoint` (= `79c62c0`, local). **Not pushed, not deployed.** Typecheck clean, production build OK, **687 of 687 automated tests pass** (45 files), browser checks pass. **Nothing in 9.4 has been tested between physical devices, and the cause of the reported failure is not established.**
+
+The report that started this release: after 9.3 the Android phone lists the Windows laptop as "One-way: return link unavailable", and the laptop lists no device. Laptop → phone works; phone → laptop does not.
+
+9.4 does two things. It measures where the reverse direction stops (Nearby → Fix connection), and it lets each direction of a link use its own way of transmitting, chosen by what the other device actually decoded. It does not add retries and does not raise any level.
+
+## 1. Engineering report
+
+**1. Source-code defects confirmed (and corrected).** Each is visible in the 9.3 source; none is known to be the cause of the reported failure.
+- *Two receiver configurations.* Home → Receive passed the user's acquisition threshold and receiver stages to the decoder; the platform's own listener (Nearby, Messages, games) used the decoder defaults. Now one function builds both (`src/platform/rxConfig.ts`).
+- *Response windows built from the wrong frame.* After an announcement or a connection check, a device kept the channel free for the air time of its **own** HELLO, with no allowance for the other device's output start-up. An answer from a device with a longer name is up to 0.4 s longer (about 0.1 s with the default names). Now: the longest answer the other device can send, plus 350 ms, still under the 4.5 s cap.
+- *A failed connection check after an older success still showed "Connected".* The newest evidence now decides.
+- *File-completion answers had one fixed path:* main quiet band, 80 ms wake-up, platform player, microphone open. If that is the path the other device cannot decode, a file arrives and its sender never learns it. They now use the validated return profile.
+- *Advice without evidence:* "try moving closer, raising the volume".
+- *Phone top bar* wider than a 320 px screen by 7 px.
+- *Build identifier* of an uncommitted build equalled the commit under it (now ends in `-dirty`).
+
+**2. Physical hypotheses that remain.** None is established.
+- **A.** The phone's high-frequency output changes while its own microphone is open. Chrome on Android switches the system to communication mode while a page captures, which changes the output route and volume stream (sources at the end of this file). The laptop plays to the phone with the phone's microphone open and that works, so the phone's *capture* is fine; this is about what the phone's *speaker* emits in that state.
+- **B.** The laptop's microphone array, or an audio effect in Windows or the manufacturer's audio application, removes 17.5–20 kHz before the browser gets samples. The development machine is an ASUS Vivobook with a Realtek microphone array; whether it is the laptop in the report was not confirmed, and its microphone was not tested.
+- **C.** A software difference between the path that works and the path that fails, beyond the defects above.
+- Whether a direct phone → laptop file transfer has ever worked on these devices is not known. It is step 5 of the physical procedure.
+
+**3. Direct file path versus platform path** (from the source):
+
+| | Direct file sender (Transfer) | Platform frames (discovery, messages, answers) |
+|---|---|---|
+| Audio output | a new output context per transfer, latency class "playback", the device's own rate, 150 ms start margin (`src/audio/player.ts`) | one long-lived context, latency class "interactive", forced to 48 kHz, 20 ms start margin (`src/audio/waveformPlayer.ts`) |
+| Microphone while playing | opened as playback starts, to hear the receiver's answers (so it comes up during the first bursts) | already open and decoding |
+| What is played | the bursts of a file plan, one after another | one burst after an 80 ms wake-up pilot |
+| Receiver configuration | user's threshold and stages | decoder defaults (**corrected**: now the same) |
+| Level | the same setting (default 0.35) | the same setting |
+
+The transmit test plays the same test frame through both players, with the microphone open and released, and with four pilot lengths, so each difference is measured on its own.
+
+**4. Diagnostic tools implemented** (Nearby → Fix connection; `src/diag/`, `src/platform/linkDiag.ts`, `src/components/nearby/FixConnection.tsx`): microphone facts and live counters; receive test (receive-only mode, per-band stages, conclusions); transmit test (tones, frames, direct file); self-test; microphone selection; output levels; event log; copyable report; sending a result to the other device.
+
+**5. Frequencies and profiles tested automatically** (waveform simulation, real modulator and real receiver):
+- Tones at 3, 8, 12, 15, 16, 17, 17.5, 18, 18.5, 19, 19.5, 20, 20.5 kHz (both tone sets), at 48, 44.1 and 32 kHz capture.
+- Test frames on all eight bands (18.5–20, 17.5–19, 19–20, 20–21, 16.5–18, 16–17.5, 15.25–16.75, 2.25–3.75 kHz) with 80 and 300 ms pilots; 44.1 ↔ 48 kHz in both directions.
+- Paths: low-pass at 16.5, 17 and 6 kHz; a speaker silent for its first 240 ms; damaged payloads; clipping; a dropped pass.
+- Measured there: an 80 ms pilot survives a speaker that is silent for up to 120 ms, a 150 ms pilot up to 160 ms, 250 and 300 ms pilots up to 320 ms.
+
+**6. Playback initialisation: not changed, because no defect was confirmed.** The platform player is created inside the user's tap and resumed (9.2). 9.4 adds: the output state, the reported output latency and the start delay of every frame in the event log; the message "Playback context interrupted." when a playback fails that way; and a second player configuration equal to the direct file player's, usable as part of a profile.
+
+**7. Receiver configuration discrepancy: corrected** (item 1). Tested: a direct file at 44.1 kHz and an APP frame both decode through the shared configuration.
+
+**8. Speaker wake-up: no change to any default.** Whether these devices need a longer pilot is unknown. The transmit test measures 80, 150, 250 and 300 ms; a longer pilot becomes part of that device's profile only when the other device decoded it and not the shorter one. File transmissions are not lengthened.
+
+**9. Asymmetric profiles: supported.** Each device keeps its own transmit profile per peer (band, robust mode, microphone release, pilot, player), found by an offer train that needs no return link, stored across restarts. A's profile towards B and B's towards A are independent.
+
+**10. Completion acknowledgements: yes, they reuse it.** File-completion answers and repair requests take band, pilot and microphone release from the validated profile; acknowledgements and receipts use the per-peer profile. Tested with real waveforms. A sender older than 9.4 only hears answers on the main quiet band.
+
+**11. Automated results** (2026-12-07, this machine):
+- `npx tsc --noEmit`: clean. `npm run build`: OK.
+- `npx vitest run`: **687 passed, 0 failed, 45 files, 48 s.** The 628 tests of 9.3 pass unchanged; 59 are new (`tests/v94link.test.ts` 23, `tests/v94diag.test.ts` 36).
+- `npm run e2e:rx` (built app, headless Chromium, recorded file as microphone): file verified, device discovered, test frame intact.
+- `npm run e2e:fix` (new): receive test 16 of 16 checks, transmit test and self-test 8 of 8. The recording models a phone that is heard only with its microphone released; that is a model chosen to exercise the conclusions, not a measurement.
+- Not run: the V8.2 timing benchmark (`npm run bench:v82`). The file-transfer modem and sender were not modified; the `v9baseline` timing guard in the suite passes.
+
+**12. Physical tests that remain: all of them.** PHYSICAL_TESTING.md, "V9.4 procedure": eight observations, about ten minutes. Then the dependent functions (files with completion answers, messages, channels, private conversation, game, distance calibration).
+
+**13. Build identifier.** The build is the short git hash of the release commit, shown in the header as `v9.4 · <hash>` and at the top of every report. Read it with `git log -1 --format=%h release/v9.4`. A deployment built from that commit shows the same hash.
+
+## 2. What happens after the physical procedure
+
+| Result on the laptop | Then |
+|---|---|
+| A profile is validated and "Both directions verified" appears | Mutual discovery should follow (step 8). If it does, retest the dependent functions. |
+| Quiet tones arrive only with the phone's microphone released | Hypothesis A, measured. The validated profile releases the microphone; no code change expected. |
+| Audible arrives, nothing quiet | A excluded. Find which side loses the range (self-tests, another microphone). If no quiet profile works, the user may allow a compatibility mode. |
+| Energy but no synchronisation | Audio processing or distortion: Windows enhancements, clipping. The report shows the per-band stages. |
+| Everything decodes in the test, discovery still fails | Software. The two event logs show every frame scheduled, played, decoded and rejected. |
+
+## 3. How to resume
+
+```
+npm install
+npm test                                  # 687 tests
+npm run build && npm run preview          # http://127.0.0.1:4173 (the checks below expect port 4179: npx vite preview --port 4179 --host 127.0.0.1)
+npm run e2e:rx-wav && npm run e2e:rx      # historical browser receive check
+npm run e2e:fix                           # Fix connection in a real browser (fake microphone, muted output)
+node tools/ui-shots.mjs http://127.0.0.1:4179/ test-results/ui/shot   # screenshots, including the Fix connection panel
+```
+
+Where things are:
+- `src/platform/linkProfile.ts`: profiles, the candidate ladder, consent rules, the one-byte codec, persistence.
+- `src/platform/node.ts`: `findReturnProfile`, `offerTrain`, `onLink`, `linkState`, `setSilent` (receive-only), the announce and check handlers.
+- `src/platform/rxConfig.ts`: the shared receiver configuration.
+- `src/diag/toneSweep.ts`, `transmitTest.ts`, `receiveTest.ts`, `linkLog.ts`: test signals, the test plan, the diagnosis rules (pure functions), the event log.
+- `src/platform/linkDiag.ts`: drives the tests on a device. `src/components/nearby/FixConnection.tsx`: the screen.
+- `tests/platformSim.ts`: `m.passes = (tx, to) => boolean` is a per-direction hardware model; `m.sent` lists every transmission. `tests/diagSim.ts`: low-pass, resampling, late speakers, a real receiver.
+
+Things that cost time in this sprint:
+- In protocol tests, never `await` a node transmission before running the virtual clock: start it, run the clock, then await.
+- Vitest hides `console.log`. Write traces to a file.
+- The level meter of a band also rises from frames on a neighbouring band (about 20 dB). Do not read band energy as evidence for that band alone.
+- `npm run bench:v82` rewrites `docs/benchmark-v82-*.json`; restore them with `git checkout` afterwards.
+
+Sources for hypothesis A (Chrome on Android and communication mode while capturing): https://chromium.googlesource.com/chromium/src/+/78d0de138346e6edfc8c33bdd22c45b3eec4f3d0 · https://groups.google.com/g/discuss-webrtc/c/oaEO8EcsO54 · https://devforum.zoom.us/t/google-chrome-android-wired-headset-volume-adjusting-issue/135395 · https://lists.w3.org/Archives/Public/public-webrtc-logs/2019Sep/0251.html
+
+---
+
+# (previous) V9.3 handoff
+
+State: version **9.3.0**, on top of 9.2.0 (`efdf822`). Pushed and deployed (build `79c62c0`). Recovery tag: `pre-v9.3-checkpoint`. Typecheck clean, production build OK, **628 of 628 automated tests pass** (43 files). **Nothing in V9.0–V9.3 has been tested between physical devices.** Your feedback (phone hears laptop, laptop does not hear phone, 2 of 3 messages, calibration does nothing) was used as preliminary evidence only; no physical result below is invented.
 
 ## 1. Answers to the report questions
 

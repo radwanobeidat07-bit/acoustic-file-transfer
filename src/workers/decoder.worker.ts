@@ -18,6 +18,8 @@ import { RepairRequester, type RepairRequesterOptions } from '../v71/repairReque
 import { isFeedbackPayload } from '../v71/repairMessages';
 import type { FromWorker, LinkCommand, SessionInit, SpectrumRequest, ToneReport, ToWorker } from './messages';
 import { analyseCapture, RangingRecorder } from '../platform/ranging';
+import { q6BandByKey } from '../modem/quiet6/params';
+import { DIAG_TONES, DIAG_TONES_B, ToneSweepAnalyzer } from '../diag/toneSweep';
 
 interface WorkerScope {
   postMessage(msg: FromWorker, transfer?: Transferable[]): void;
@@ -43,6 +45,12 @@ let senderMic = false;
 /** V24: recent raw input kept for ranging (only when the receiver was started with ranging). */
 let ranging: RangingRecorder | null = null;
 let platformMode = false;
+/** V9.4 receive-only mode: nothing is handed to the speaker. */
+let muted = false;
+/** V9.4 structured tone measurement (null unless requested). */
+let toneA: ToneSweepAnalyzer | null = null;
+let toneB: ToneSweepAnalyzer | null = null;
+let diagTick = 0;
 const txPending = new Map<number, (msg: Extract<ToWorker, { type: 'tx-done' }>) => void>();
 
 /** Session I/O backed by the main thread's speaker and this worker's timers. */
@@ -52,6 +60,7 @@ const replyIO: RepairRequesterOptions['io'] = {
   clearTimer: (id) => clearTimeout(id),
   transmit: (samples, finishBy) =>
     new Promise((resolve, reject) => {
+      if (muted) return reject(new Error('receive-only mode: nothing is played'));
       const id = ++txSeq;
       txPending.set(id, (msg) => {
         if (msg.error && finishBy !== undefined) reject(new Error(msg.error));
@@ -192,6 +201,7 @@ function flushSpectrum(): void {
 function flushUi(): void {
   if (!engine) return;
   flushSpectrum();
+  if (toneA && toneB && ++diagTick % 2 === 0) post({ type: 'diag', seconds: toneA.seconds, a: toneA.results(), b: toneB.results() });
   if (pendingLogs.length) {
     post({ type: 'logs', entries: pendingLogs });
     pendingLogs = [];
@@ -207,6 +217,8 @@ function flushUi(): void {
 function feed(samples: Float32Array): void {
   ranging?.push(samples);
   if (!engine) return;
+  toneA?.push(samples);
+  toneB?.push(samples);
   specPush(samples);
   try {
     engine.push(samples);
@@ -260,7 +272,7 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
           }
           if (e.kind === 'app') {
             const data = e.data.slice();
-            post({ type: 'app', data, t: e.t, band: e.band, snrDb: e.snrDb }, [data.buffer]);
+            post({ type: 'app', data, t: e.t, band: e.band, snrDb: e.snrDb, levelDb: e.levelDb, modeId: e.modeId }, [data.buffer]);
           }
           if (e.kind === 'trailer') requester?.trailer(e.transferId, e.listening, e.pass, e.listenMs, e.scope);
           else if (e.kind === 'q6activity') requester?.activity();
@@ -298,7 +310,13 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
       ranging = msg.ranging ? new RangingRecorder(msg.sampleRate, 4) : null;
       platformMode = !!msg.platform;
       requester?.dispose();
-      requester = msg.repairAnswers ? new RepairRequester({ io: replyIO, receiver: engine.receiver, amplitude: msg.repairAnswers.amplitude, turnaroundMs: msg.repairAnswers.turnaroundMs, controlKeys: () => controlKeys, requireSecureVerification: true }) : null;
+      requester = msg.repairAnswers ? new RepairRequester({
+        io: replyIO, receiver: engine.receiver, amplitude: msg.repairAnswers.amplitude, turnaroundMs: msg.repairAnswers.turnaroundMs, controlKeys: () => controlKeys, requireSecureVerification: true,
+        tx: { band: msg.repairAnswers.band ? q6BandByKey(msg.repairAnswers.band) : undefined, leadMs: msg.repairAnswers.leadMs }, muted: () => muted,
+        extraLatencyMs: msg.repairAnswers.micRelease ? 500 : 0,
+      }) : null;
+      toneA = msg.diagTones ? new ToneSweepAnalyzer(msg.sampleRate, DIAG_TONES) : null;
+      toneB = msg.diagTones ? new ToneSweepAnalyzer(msg.sampleRate, DIAG_TONES_B) : null;
       spectrumReq = msg.spectrum ?? null;
       specRing = spectrumReq ? new Float32Array(1 << 15) : null;
       specPos = specFilled = specTick = 0;
@@ -328,6 +346,15 @@ scope.onmessage = (ev: MessageEvent<ToWorker>) => {
       break;
     case 'spectrum-reset':
       toneBest = [];
+      break;
+    case 'diag-reset':
+      if (toneA && toneB) {
+        toneA = new ToneSweepAnalyzer(engineRate, DIAG_TONES);
+        toneB = new ToneSweepAnalyzer(engineRate, DIAG_TONES_B);
+      }
+      break;
+    case 'mute':
+      muted = msg.on;
       break;
     case 'session-init':
       startSession(msg.init).catch((err) => post({ type: 'error', message: `Could not start session: ${(err as Error).message}` }));

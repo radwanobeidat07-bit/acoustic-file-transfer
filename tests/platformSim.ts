@@ -10,7 +10,9 @@
  * signals are not mixed in that mode).
  */
 import { appAirtimeMs, renderApp } from '../src/platform/air';
-import { channelsOverlap } from '../src/platform/channels';
+import { channelsOverlap, physicalChannel } from '../src/platform/channels';
+import { listenBands } from '../src/platform/rxConfig';
+import { MIC_RELEASE_OVERHEAD_MS } from '../src/platform/node';
 import { PlatformNode, type PlatformIO, type PlatformOptions } from '../src/platform/node';
 import type { AppFrame } from '../src/platform/appFrame';
 import { decodeApp } from '../src/platform/appFrame';
@@ -87,7 +89,21 @@ async function flush(): Promise<void> {
   await new Promise((r) => setImmediate(r));
 }
 
-interface Tx { from: number; frame: AppFrame; channel: number; robust?: boolean; start: number; end: number }
+interface Tx { from: number; frame: AppFrame; channel: number; robust?: boolean; start: number; end: number; micRelease?: boolean; leadMs?: number; path?: 'platform' | 'direct' }
+
+/** V9.4: how one frame was transmitted (what a receiver-side model may depend on). */
+export interface SimTx {
+  from: number;
+  kind: number;
+  id: number;
+  dst: number;
+  channel: number;
+  robust: boolean;
+  micRelease: boolean;
+  leadMs: number;
+  path: 'platform' | 'direct';
+  at: number;
+}
 
 export interface SimNodeSpec {
   id: number;
@@ -129,6 +145,14 @@ export class AcousticMedium {
   /** V9.3: carrier sense needs this long after a transmission's arrival before it reports "busy" (preamble detection plus capture latency). */
   senseDelayMs = 0;
   phy: 'protocol' | 'waveform' = 'protocol';
+  /** V9.4: every transmission, with the profile it was sent on. */
+  readonly sent: SimTx[] = [];
+  /**
+   * V9.4: hardware model per directed link. Return false to lose the frame at `to` (for example
+   * "this laptop only decodes the phone below 18 kHz" or "only while the phone's microphone is
+   * released"). Applied on top of range, loss and collisions.
+   */
+  passes: ((tx: SimTx, to: number) => boolean) | null = null;
   /** Chirps emitted (global ms) for the chirp model. */
   readonly chirps: Array<{ from: number; kind: 'up' | 'down'; at: number }> = [];
   noiseRms = 0.004;
@@ -145,7 +169,7 @@ export class AcousticMedium {
       setTimer: (ms, cb) => this.clock.setTimer(ms, cb),
       clearTimer: (id) => this.clock.clearTimer(id),
       random: () => this.rand(),
-      transmit: (frame, o) => this.transmit(spec.id, frame, o.channel, o.robust, o.tail),
+      transmit: (frame, o) => this.transmit(spec.id, frame, o.channel, o.robust, o.tail, o),
       channelBusy: () => this.busyFor(spec.id),
     };
     if (spec.capture) {
@@ -193,9 +217,11 @@ export class AcousticMedium {
     return this.onAir.some((x) => x.from !== id && x.start + (this.distance(x.from, id) / 343) * 1000 + this.senseDelayMs <= t && t < x.end && this.hears(x.from, id) && (this.directedLoss.get(`${x.from}>${id}`) ?? 0) < 1);
   }
 
-  private transmit(from: number, frame: AppFrame, channel: number, robust?: boolean, tail?: 'up' | 'down'): Promise<void> {
-    const dur = appAirtimeMs(frame, { channel, robust });
-    const tx: Tx = { from, frame, channel, robust, start: this.clock.t, end: this.clock.t + dur };
+  private transmit(from: number, frame: AppFrame, channel: number, robust?: boolean, tail?: 'up' | 'down', o: { micRelease?: boolean; leadMs?: number; path?: 'platform' | 'direct' } = {}): Promise<void> {
+    // V9.4: a frame sent with the microphone released takes the release and reopen time as well.
+    const dur = appAirtimeMs(frame, { channel, robust, leadMs: o.leadMs }) + (o.micRelease ? MIC_RELEASE_OVERHEAD_MS : 0);
+    const tx: Tx = { from, frame, channel, robust, start: this.clock.t, end: this.clock.t + dur, micRelease: o.micRelease, leadMs: o.leadMs, path: o.path };
+    this.sent.push(simTx(tx));
     this.onAir.push(tx);
     return new Promise((resolve) => {
       this.clock.setTimer(dur, () => {
@@ -220,28 +246,34 @@ export class AcousticMedium {
     const collided = all.some((o) => o !== tx && o.from !== to && this.hears(o.from, to) && channelsOverlap(o.channel, tx.channel) && o.start < tx.end && tx.start < o.end);
     const deaf = this.halfDuplex && all.some((o) => o.from === to && o.start < tx.end && tx.start < o.end);
     const dl = this.configLoss.get(`${tx.from}>${to}@${tx.channel}${tx.robust ? '.r' : ''}`) ?? this.configLoss.get(`${tx.from}>${to}@${tx.channel}`) ?? this.directedLoss.get(`${tx.from}>${to}`);
-    const lost = collided || deaf || this.rand() < this.loss || (dl !== undefined && this.rand() < dl);
-    this.delivered.push({ from: tx.from, to, id: tx.frame.id, kind: tx.frame.kind, lost, reason: collided ? 'collision' : deaf ? 'receiver was transmitting' : lost ? 'loss' : undefined });
+    const blockedByModel = !!this.passes && !this.passes(simTx(tx), to);
+    const lost = collided || deaf || blockedByModel || this.rand() < this.loss || (dl !== undefined && this.rand() < dl);
+    this.delivered.push({ from: tx.from, to, id: tx.frame.id, kind: tx.frame.kind, lost, reason: collided ? 'collision' : deaf ? 'receiver was transmitting' : blockedByModel ? 'hardware model' : lost ? 'loss' : undefined });
     if (lost) return;
     let bytes = (await import('../src/platform/appFrame')).encodeApp(tx.frame);
     if (this.phy === 'waveform') {
-      const got = await waveformHop(tx.frame, tx.channel, this.distance(tx.from, to), this.noiseRms, Math.floor(this.rand() * 1e9));
+      const got = await waveformHop(tx.frame, tx.channel, this.distance(tx.from, to), this.noiseRms, Math.floor(this.rand() * 1e9), { robust: tx.robust, leadMs: tx.leadMs });
       if (!got) { this.delivered[this.delivered.length - 1].lost = true; this.delivered[this.delivered.length - 1].reason = 'waveform decode failed'; return; }
       bytes = got;
     }
-    await node.receive(bytes, { snrDb: 20 });
+    await node.receive(bytes, { snrDb: 20, band: physicalChannel(tx.channel).band.key });
   }
 }
 
+function simTx(tx: Tx): SimTx {
+  return { from: tx.from, kind: tx.frame.kind, id: tx.frame.id, dst: tx.frame.dst, channel: tx.channel, robust: !!tx.robust, micRelease: !!tx.micRelease, leadMs: tx.leadMs ?? 80, path: tx.path ?? 'platform', at: tx.start };
+}
+
 /** Render one frame, attenuate by distance, add noise, decode with a full ReceiverEngine. */
-export async function waveformHop(frame: AppFrame, channel: number, distanceM: number, noiseRms: number, seed: number): Promise<Uint8Array | null> {
+export async function waveformHop(frame: AppFrame, channel: number, distanceM: number, noiseRms: number, seed: number, o: { robust?: boolean; leadMs?: number } = {}): Promise<Uint8Array | null> {
   const sr = 48000;
   const g = Math.min(1, 0.5 / Math.max(0.25, distanceM));
-  const audio = renderApp(frame, { sampleRate: sr, amplitude: 0.35, channel });
+  const audio = renderApp(frame, { sampleRate: sr, amplitude: 0.35, channel, robust: o.robust, leadMs: o.leadMs });
   for (let i = 0; i < audio.length; i++) audio[i] *= g;
   const sig = addNoise(concatF32([silence(0.2, sr), audio, silence(0.3, sr)]), noiseRms, seed);
   let out: Uint8Array | null = null;
-  const e = new ReceiverEngine({ profiles: [], sampleRate: sr, maxFileSize: 1 << 20, quiet6: Q6_BANDS }, (ev) => {
+  // V9.4: the compatibility channels are decoded by the bands every V9.4 listener has.
+  const e = new ReceiverEngine({ profiles: [], sampleRate: sr, maxFileSize: 1 << 20, quiet6: channel < 4 ? Q6_BANDS : listenBands({ audible: true }) }, (ev) => {
     if (ev.kind === 'app' && decodeApp(ev.data).ok) out ??= ev.data;
   });
   for (let o = 0; o < sig.length; o += 4096) e.push(sig.subarray(o, o + 4096));

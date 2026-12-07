@@ -51,7 +51,10 @@ function buildId(): string {
   const env = process.env.VERCEL_GIT_COMMIT_SHA;
   if (env) return env.slice(0, 7);
   try {
-    return execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    const head = execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    // A build from uncommitted changes must not carry the identifier of the commit below it.
+    const dirty = execSync('git status --porcelain --untracked-files=no', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim().length > 0;
+    return dirty ? `${head}-dirty` : head;
   } catch {
     return 'dev';
   }

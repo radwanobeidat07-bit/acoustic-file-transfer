@@ -1,16 +1,79 @@
-# Physical testing guide (V9.3)
+# Physical testing guide (V9.4)
 
 Nothing in V9 has been tested on physical devices yet. This guide lists the tests that would turn simulation results into evidence, in priority order. The earlier V8.2 procedure (docs/V8.2.md, "Physical validation") still applies to file transfers.
 
 ## Setup (every session)
 
 1. Build and serve: `npm run build`, then `npm run preview` (localhost), or `npm run dev:lan` (HTTPS on the local network, needed for phones). Load the app once on each device; after that the network can be turned off. All communication between devices is acoustic.
-2. On each device, check the badge at the top of the screen reads **v9.2 · <build>**, the same build on both devices (Settings → About this version shows the details).
+2. On each device, check the badge at the top of the screen reads **v9.4 · <build>**, the same build on both devices (Settings → About this version shows the details).
 3. Record: device models, OS and browser versions, distance (tape measure), device volume, room (size, furnishings), background noise (silent / speech / music / machinery), and whether the devices face each other.
 4. Phones: turn off Bluetooth audio and headphones. Keep both apps in the foreground.
 5. For every failure, copy the reports: the receiver report and microphone report (Home → Receive), the sender report (Home → Send, after a transfer), and the platform event log (Lab → Diagnostics). Where possible, record the transmission with another recorder and decode it later with Home → Receive → Import WAV. Keep failed trials; don't discard them.
 
-## V9.3 procedure (do this first)
+## V9.4 procedure (do this first): eight observations
+
+The report after 9.3 was: the phone lists the laptop as "One-way: return link unavailable"; the laptop lists no device. So laptop → phone works and phone → laptop does not. **Why is not known.** Three explanations fit the report, and none is established:
+
+- **A.** The phone's high-frequency output changes while its own microphone is open (Android routes audio differently while a page captures).
+- **B.** The laptop's microphone array, or a Windows or manufacturer audio effect, removes 17.5–20 kHz before the browser gets the samples.
+- **C.** Something in software differs between the path that works (direct file transfer, laptop → phone) and the path that fails (scheduling, playback path, receiver configuration, discovery handling).
+
+The procedure below takes about ten minutes and separates them. Everything is in **Nearby → Fix connection**, which needs no connection. Each step produces one of the eight observations; write down what the screen says, and press **Copy report** on both devices at the end (the report holds measurements and settings: no message text, no keys, no audio).
+
+Before starting: both badges read `v9.4 · <same build>`. Devices about one metre apart, speaker towards microphone, quiet room, phone media volume where you normally keep it (note the value; do not raise it for this test). No Bluetooth audio or headphones on either device. Keep both screens on and both apps in front.
+
+### Part 1: the laptop's own microphone (observation 1)
+
+1. Laptop: Nearby → Fix connection → **1 · Microphone** → Start listening. Speak.
+   - Expected: "Live: microphone samples arrive and the decoder is processing them", both sample counters rising, "Level now" rising when you speak.
+   - Note **Input**, **Capture rate** and **Processing applied**.
+   - "Samples from microphone" stays at 0: Windows is not delivering this input to the browser (privacy setting, another application, wrong input).
+   - "Microphone samples are not reaching the decoder.": a software defect in this app. Copy the report; nothing else in the procedure can work until this does.
+   - Capture rate below 44 100 Hz: the quiet bands cannot be captured with this input. Follow "Samples arrive but nothing is decoded on this Windows computer" on the same screen.
+2. Laptop (optional, 20 s, nothing audible): **4 · Self-test**, with the phone silent. It reports at which quiet frequencies the laptop captures its own tones. This is the only step that looks at the laptop alone. If it captures none, explanation B gains weight (though the laptop's own speaker could equally be the reason); the next part decides.
+
+### Part 2: the phone transmits, the laptop measures (observations 2–6)
+
+3. Laptop: **2 · Receive test** → Start receive test. From now on the laptop transmits nothing at all.
+4. Phone: Nearby → Fix connection → **3 · Transmit test**. Tick **"Also play audible reference tones (3, 8, 12 kHz) and audible test frames"**: these are clearly audible and are what tells a frequency problem from everything else. Leave the 15–17 kHz option unticked for the first run. Press Start transmit test and wait for "Transmit test finished" (the screen states the duration, a little over a minute).
+5. Phone: when it has finished, press **Find devices** once (Nearby). The laptop will not answer, on purpose; it records what happened to the announcement.
+6. Laptop: **Stop and show the result**.
+
+Read the result on the laptop from top to bottom:
+
+| Observation | Where it appears | What it settles |
+|---|---|---|
+| **1. Ordinary microphone input** | "Microphone input is live and reaches the decoder (…)" | The capture chain up to the decoder works. |
+| **2. The phone's audible test frame** | The row "Audible compatibility (2.25–3.75 kHz)" reaches "valid application frame", and the audible references in the "Tones sent with …" lines | If audible frames decode and quiet ones do not, the screen says "… audible test frame was received, but its quiet test frame was not": playback, capture, scheduling and decoding work; the high-frequency response of this pair fails (A or B). If neither decodes ("Neither the audible nor the quiet test frames were decoded"), frequency is not the cause (C, or capture and playback in general). |
+| **3. Which quiet frequencies arrive** | "Tones sent with the phone's microphone released: quiet range captured at …, missed at …" and the same line for "microphone open" | The frequency response of the pair, twice. If the tones are present with the microphone released and weaker or missing with it open, the screen says "… weaker while its microphone is open": explanation A, measured. If they are missing both times while the audible references arrive: A is excluded, B (or the phone's speaker) remains. |
+| **4. Which complete quiet frames decode** | The band table (furthest stage per band: no received energy / energy received, no preamble found / preamble found, header rejected / header decoded, payload not completed / payload received, CRC failed / complete valid frame / valid application frame) and "Test frames by condition" | Which combination of band, microphone state, wake-up length and player actually gets a frame through. "Quiet-band energy detected; modem synchronization failed." means the sound arrives and the modem does not lock: distortion or processing, not absence. |
+| **5. A direct phone → laptop file** | "A real quiet file sent through the direct file sender was received and verified" or "The direct quiet test file … has not been received" | Whether the existing direct modem works in reverse, independently of discovery. |
+| **6. Discovery frames** | "N discovery frame(s) were decoded and accepted; the device list was updated" or "Valid frame decoded but discovery message rejected. (…)" | Whether a valid frame reaches the discovery handler and is accepted. Accepted here, yet no device in the list in normal use, would be a protocol defect (C), with the rejection reason named. |
+
+### Part 3: establish the return profile (observations 7 and 8)
+
+7. If the result ends with **"Validated by decoding: …"**: make sure the phone is listening (Nearby shows Listening), then on the laptop press **Send the result to <phone>**.
+   - "Both directions verified. <phone> confirmed with the new return profile.": the phone acknowledged *using the new profile*, so the reverse direction is proven by a decoded frame.
+   - If the validated profile is a compatibility mode, the phone shows "… decodes this device only with …, which is not enabled here" with a button **Allow … and use it**. Nothing more perceptible is transmitted until you press it on the phone. Then send again from the laptop.
+   - If the result ends with **"No return-link profile has been validated."**: repeat steps 3–6 once with the 15–17 kHz option ticked as well (not silent: many people and pets hear it). If that run validates a profile, continue with this step.
+8. Close Fix connection on both. Laptop: **Find devices**. Then phone: **Find devices**. Each must list the other as **Connected**. Press Test connection on both. Note that when only a compatibility profile works, the laptop's first "Find devices" can say "no device answered" and the phone appears a few seconds later: the quiet profiles are always tried first.
+
+### If it still fails: which observation is missing
+
+| Result | What it means | What to send back |
+|---|---|---|
+| Step 1 fails | Laptop capture chain. Not an acoustic problem. | Laptop report |
+| "Nothing of a transmit test was observed" | The laptop captured no tone, no energy and no preamble, even the audible ones | Both reports; check that the phone really played (its report lists every playback) and the phone's volume |
+| Audible arrives, no quiet tone with either microphone state | A excluded. The quiet range is lost between the phone's speaker and the laptop's decoder (B, or the phone's speaker). One pair cannot tell which: run the laptop self-test (step 2), the phone self-test, and if possible step 3–6 with a different microphone on the laptop (Developer Mode → "Microphone used by this app") or a third device | Both reports and the self-test results |
+| Quiet tones only with the phone's microphone released | A, measured. The validated profile releases the microphone; step 7 applies it | Both reports |
+| Tones arrive, frames stop at "energy received, no preamble found" or "preamble found, header rejected" | Signal present but distorted: an audio effect, clipping (the result says so), or dropouts | Both reports; repeat at 1.5 m and with Windows audio enhancements off |
+| Frames decode, direct file verified, discovery accepted, but step 8 fails | C: a protocol or scheduling defect that the measurements have now isolated | Both reports after step 8 (the event log shows every frame scheduled, played and decoded) |
+
+After step 8 succeeds, retest what depends on the return link, a few trials each, and note k of n: a 50 B and a 1 KiB file each way (the success card on the sender shows whether the receiver's completion answer arrived), three quick messages each way, a public channel, a private conversation, one game, and distance calibration at 1.00 m. The steps are in the V9.3 procedure below.
+
+**What this procedure is not.** The 687 automated tests and the browser checks exercise this software with simulated and recorded audio. They say nothing about what these two devices do. Only the observations above do.
+
+## V9.3 procedure (after the V9.4 procedure has established both directions)
 
 Use the same laptop and phone as before. Record k of n for each step. If a step fails, turn on Developer Mode (Settings) on both devices, open Lab → Diagnostics, and press "Copy diagnostic report" on both. The report names the first stage without activity and contains no keys or message text.
 
@@ -33,7 +96,7 @@ Use the same laptop and phone as before. Record k of n for each step. If a step 
 
 The physical regression counts as fixed only when steps 3–7 pass on the real devices.
 
-## 0. V9.2 connectivity procedure (do this first)
+## 0. V9.2 connectivity procedure (superseded by the V9.4 procedure; kept for reference)
 
 Same laptop and phone as in the failing report. Open Lab → Diagnostics on the **receiving** device for every step. If a step fails, press "Copy diagnostic report" on **both** devices, and note the first stage marked "no activity".
 

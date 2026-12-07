@@ -18,17 +18,41 @@ export class WaveformPlayer {
   private sources = new Set<AudioBufferSourceNode>();
   private readonly releaseSession: () => void;
 
-  /** V8: a player used next to a live microphone takes no session action of its own (the capture hold decides). */
-  constructor() {
+  /** V9.4: start-up margin before a queued buffer (s): the direct file player's value in 'playback' mode. */
+  private readonly margin: number;
+
+  /**
+   * V8: a player used next to a live microphone takes no session action of its own (the capture hold decides).
+   * V9.4: `mode` 'playback' opens the output the way the direct file player does (native rate,
+   * "playback" latency class) for devices where a diagnostic showed only that player gets through.
+   */
+  constructor(readonly mode: 'interactive' | 'playback' = 'interactive') {
     this.releaseSession = audioSession.acquire('playback', 'reply player');
     let ctx: AudioContext;
-    try {
-      ctx = createAudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
-    } catch {
-      ctx = createAudioContext({ latencyHint: 'interactive' });
+    if (mode === 'playback') {
+      ctx = createAudioContext({ latencyHint: 'playback' });
+    } else {
+      try {
+        ctx = createAudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
+      } catch {
+        ctx = createAudioContext({ latencyHint: 'interactive' });
+      }
     }
+    this.margin = mode === 'playback' ? 0.15 : 0.02;
     this.ctx = ctx;
     void ctx.resume().catch(() => undefined);
+  }
+
+  /** V9.4 (event log): state of the output context. */
+  get state(): string {
+    return this.closed ? 'closed' : this.ctx.state;
+  }
+
+  /** V9.4 (event log): the browser's estimate of the delay between scheduling and the speaker (ms), where it reports one. */
+  get outputLatencyMs(): number | null {
+    const c = this.ctx as AudioContext & { outputLatency?: number };
+    const v = (c.outputLatency ?? 0) + (c.baseLatency ?? 0);
+    return v > 0 ? Math.round(v * 1000) : null;
   }
 
   get sampleRate(): number {
@@ -63,7 +87,7 @@ export class WaveformPlayer {
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     src.connect(this.ctx.destination);
-    const start = Math.max(this.ctx.currentTime + 0.02, this.sources.size ? this.queueEnd : 0);
+    const start = Math.max(this.ctx.currentTime + this.margin, this.sources.size ? this.queueEnd : 0);
     const end = start + buf.duration;
     const stamp = this.ctx.getOutputTimestamp?.();
     const outStart = performance.timeOrigin + (stamp?.performanceTime && stamp.contextTime !== undefined

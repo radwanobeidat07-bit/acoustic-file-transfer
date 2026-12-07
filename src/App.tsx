@@ -88,6 +88,8 @@ export function App() {
     platform.amplitude = quietAmplitude(settings);
     platform.maxFileSize = maxFileSize(settings);
     platform.detectionThreshold = settings.v5.detectionThreshold;
+    // V9.4: the platform's own listener uses the same quiet-receiver settings as Home → Receive.
+    platform.quietRx = { threshold: settings.v6.threshold, blanking: settings.v6.blanking, notch: settings.v6.notch };
   }, [settings]);
   useEffect(() => { document.title = `Acoustic ${SHORT_VERSION}`; }, []);
   useEffect(() => { history.replaceState(null, '', `#${section === 'home' ? homeMode : section}`); }, [section, homeMode]);
@@ -133,7 +135,7 @@ export function App() {
         <span className="brand-mark" aria-hidden="true" />
         <span className="brand-name">Acoustic</span>
         <span className="version-badge" title={APP_VERSION_LABEL}>{HEADER_VERSION}</span>
-        <span className="topbar-status small"><span className={`status-dot ${listening ? 'status-on' : 'status-off'}`} aria-hidden="true" /> {listening ? 'Listening' : 'Mic off'}</span>
+        <span className="topbar-status small"><span className={`status-dot ${listening ? 'status-on' : 'status-off'}`} aria-hidden="true" /> <span className="topbar-status-text">{listening ? 'Listening' : 'Mic off'}</span></span>
         <button type="button" className={`icon-button topbar-settings ${section === 'settings' ? 'active' : ''}`} aria-label="Settings" aria-current={section === 'settings' ? 'page' : undefined} onClick={() => navigate({ section: 'settings' })}><IconSettings /></button>
       </header>
       <main className="content">
