@@ -653,4 +653,8 @@ npm run e2e:rx         # historical: file receive, discovery, diagnostic ladder
 npm run e2e:fix        # Fix connection: receive test (16 checks), transmit test and self-test (8 checks)
 ```
 
+`e2e:fix` prints `WARN` instead of `PASS` for observation 4 when exactly one of the 22 test frames
+was lost, with the counters of that run. This happens in roughly one run in five and is not
+explained (KNOWN_LIMITATIONS.md, "Rare corrupted bursts"). Anything worse fails.
+
 Physical procedure: [PHYSICAL_TESTING.md](../PHYSICAL_TESTING.md), "V9.4 procedure". Physical V9.4 results: **none yet**.

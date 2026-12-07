@@ -45,6 +45,8 @@ export interface RxTest {
   outcomes: RxEvidence['app']['outcomes'];
   helloAccepted: number;
   peersBefore: number;
+  /** The capture track's dropout count when the test's listener started (the count is per track). */
+  dropped0: { frames: number; ms: number } | null;
 }
 
 export interface RxReport {
@@ -77,6 +79,9 @@ export interface TxTest {
   seconds: number | null;
   fileSent: boolean;
 }
+
+/** The direct test file is played this many times in a transmit test. */
+export const DIRECT_FILE_COPIES = 2;
 
 export interface SelfTest {
   state: 'running' | 'done' | 'failed';
@@ -151,7 +156,7 @@ export class LinkDiagnostics {
     const node = rt.node!;
     node.setSilent(true);
     this.report = null;
-    this.rx = { startedAt: performance.now(), tracker: new BandTracker(), tonesA: null, tonesB: null, diagFrom: node.diagRx.length, directFile: 'not-received', outcomes: {}, helloAccepted: 0, peersBefore: node.peers.size };
+    this.rx = { startedAt: performance.now(), tracker: new BandTracker(), tonesA: null, tonesB: null, diagFrom: node.diagRx.length, directFile: 'not-received', outcomes: {}, helloAccepted: 0, peersBefore: node.peers.size, dropped0: null };
     rt.stopListening();
     await rt.startListening();
     if (!rt.ownListening) {
@@ -160,6 +165,7 @@ export class LinkDiagnostics {
       throw new Error(rt.ownError ?? 'The microphone could not be started.');
     }
     rt.ownReceiver()?.setMuted(true);
+    this.rx.dropped0 = rt.ownReceiver()?.inputFacts()?.dropped ?? null;
     rt.linkLog.add('note', 'receive test started: receive-only mode, this device transmits nothing');
     rt.touch();
   }
@@ -193,6 +199,8 @@ export class LinkDiagnostics {
         rawMinDb: rx.tracker.rawMinDb,
         rawMaxDb: rx.tracker.rawMaxDb,
         clipped: rx.tracker.clipped,
+        dropped: facts?.dropped ? { frames: Math.max(0, facts.dropped.frames - (rx.dropped0?.frames ?? 0)), ms: Math.max(0, facts.dropped.ms - (rx.dropped0?.ms ?? 0)) } : null,
+        gaps: { count: rx.tracker.gaps, samples: rx.tracker.gapSamples },
       },
       tonesA: rx.tonesA,
       tonesB: rx.tonesB,
@@ -246,7 +254,7 @@ export class LinkDiagnostics {
   estimateSeconds(consent: DiagConsent): number {
     const frames = (phaseConditions(true, consent).length + phaseConditions(false, consent).length) * DIAG_COPIES;
     const tones = sweepTones(48000, consent, 'a').length;
-    return Math.round(frames * 1.15 + 2 * sweepSeconds(tones) + 8);
+    return Math.round(frames * 1.15 + 2 * sweepSeconds(tones) + 8 + 3 * (DIRECT_FILE_COPIES - 1));
   }
 
   cancelTransmitTest(): void {
@@ -322,13 +330,17 @@ export class LinkDiagnostics {
     };
     const file = async () => {
       if (stopped()) return;
-      step('real quiet file through the direct file sender');
-      try {
-        const r = await rt.sendDirectFile({ name: diagFileName(run), mime: 'application/octet-stream', bytes: diagFileBytes(run) });
-        tx.fileSent = true;
-        rt.linkLog.add('tx', `direct test file played through the direct file sender: ${r.seconds.toFixed(1)} s at ${r.sampleRate} Hz, level ${rt.amplitude.toFixed(2)} (playback completed; not proof of emission)`);
-      } catch (e) {
-        fail('direct test file', e);
+      // Played twice, like every test frame: one burst lost to a momentary glitch must not read as "the direct modem fails".
+      for (let copy = 1; copy <= DIRECT_FILE_COPIES && !stopped(); copy++) {
+        step(`real quiet file through the direct file sender (${copy} of ${DIRECT_FILE_COPIES})`);
+        try {
+          const r = await rt.sendDirectFile({ name: diagFileName(run), mime: 'application/octet-stream', bytes: diagFileBytes(run) });
+          tx.fileSent = true;
+          rt.linkLog.add('tx', `direct test file (${copy} of ${DIRECT_FILE_COPIES}) played through the direct file sender: ${r.seconds.toFixed(1)} s at ${r.sampleRate} Hz, level ${rt.amplitude.toFixed(2)} (playback completed; not proof of emission)`);
+        } catch (e) {
+          fail('direct test file', e);
+        }
+        await sleep(500);
       }
     };
     rt.linkLog.add('note', `transmit test run ${run} started: ${open.length + released.length} conditions × ${DIAG_COPIES}, high-frequency ${consent.hf ? 'included' : 'not included'}, audible ${consent.audible ? 'included' : 'not included'}, microphone ${mic ? 'listening' : 'not available (released phase only)'}`);
@@ -461,7 +473,7 @@ export class LinkDiagnostics {
       `Link settings: high-frequency compatibility ${prefs.allowHf ? 'ALLOWED' : 'not allowed'} · audible compatibility ${prefs.allowAudible ? 'ALLOWED' : 'not allowed'} · listens for audible control frames ${prefs.listenAudible || prefs.allowAudible ? 'yes' : 'no'} · microphone release ${prefs.micRelease} · wake-up pilot ${prefs.leadMs} ms · player ${prefs.direct ? 'direct file player' : 'platform player'}`,
       `Validated profile of this device: ${prefs.bootstrap ? `${profileLabel(prefs.bootstrap)} (${prefs.bootstrap.source}, ${new Date(prefs.bootstrap.at).toISOString()})` : 'none'}`,
       '',
-      `Microphone now: ${facts ? `${facts.label}${facts.fallback ? ' (selected input unavailable: default used)' : ''} · capture ${facts.contextRate} Hz (track ${facts.trackRate ?? '?'} Hz) · context ${facts.contextState} · echo cancellation ${String(facts.echoCancellation)} · noise suppression ${String(facts.noiseSuppression)} · automatic gain ${String(facts.autoGainControl)}` : 'not listening'}`,
+      `Microphone now: ${facts ? `${facts.label}${facts.fallback ? ' (selected input unavailable: default used)' : ''} · capture ${facts.contextRate} Hz (track ${facts.trackRate ?? '?'} Hz) · context ${facts.contextState} · echo cancellation ${String(facts.echoCancellation)} · noise suppression ${String(facts.noiseSuppression)} · automatic gain ${String(facts.autoGainControl)} · capture dropouts since this input was opened ${facts.dropped ? `${facts.dropped.frames} samples (${facts.dropped.ms} ms)` : 'not reported by this browser'}` : 'not listening'}`,
       `Decoder: ${pipe ? `${pipe.state} · samples from microphone ${pipe.micFrames} · samples at decoder ${pipe.decoderSamples ?? 'none'}` : 'not running'}`,
     ];
     if (node) {

@@ -10,9 +10,9 @@ The file-transfer modem, the V8.2 transfer path, cryptography and the maximum ou
 
 ### Added
 - **Fix connection** (Nearby; works without a connection):
-  - **Microphone:** selected input, live level, samples from the microphone, samples at the decoder, audio-context state, capture rate, processing the browser applied. "Live" is stated only from arriving samples, never from the permission. Microphone selection in Developer Mode; Windows troubleshooting text.
+  - **Microphone:** selected input, live level, samples from the microphone, samples at the decoder, audio-context state, capture rate, processing the browser applied, capture dropouts as the browser counts them. "Live" is stated only from arriving samples, never from the permission. Microphone selection in Developer Mode; Windows troubleshooting text.
   - **Receive test:** the device transmits nothing (no announcement, answer, acknowledgement, receipt, file answer or distance signal) while it measures. Result per band: no received energy / energy, no preamble / header rejected / payload not completed / CRC failed / complete valid frame / valid application frame; plus conclusions in plain words.
-  - **Transmit test:** quiet tones at 17.5–20.5 kHz, test frames on every quiet band with the microphone open and released, with 80/150/250/300 ms wake-up pilots, through the platform player and the direct file player, then one real quiet file through the direct sender. With separate consent: 15, 16, 17 kHz tones and the high-frequency compatibility bands; 3, 8, 12 kHz reference tones and audible test frames.
+  - **Transmit test:** quiet tones at 17.5–20.5 kHz, test frames on every quiet band with the microphone open and released, with 80/150/250/300 ms wake-up pilots, through the platform player and the direct file player, then a real quiet file through the direct sender (played twice, like every test frame). With separate consent: 15, 16, 17 kHz tones and the high-frequency compatibility bands; 3, 8, 12 kHz reference tones and audible test frames.
   - **Self-test:** the device plays quiet tones and frames and measures its own microphone.
   - **Output levels in use**, and a **copyable report** (build, device, levels, settings, link state, test results, event log; no message text, keys or audio).
 - **Direction-specific return profiles.** A profile is band + robust mode + microphone released while sending + wake-up pilot + player, one byte on the wire. Each direction of a link has its own.
@@ -41,7 +41,7 @@ The file-transfer modem, the V8.2 transfer path, cryptography and the maximum ou
 
 ### Tests
 - **Unit and simulation:** 687 of 687 pass in 45 files. The 628 tests of 9.3 pass unchanged. New: `v94link` (23, protocol simulation with a per-direction hardware model) and `v94diag` (36, real waveforms through the real receiver: every test frequency, every band, 44.1/48/32 kHz, low-pass paths, speakers that start late, damaged frames, the direct file sender, the shared receiver configuration, file answers on a validated band).
-- **Browser (headless Chromium, built app, fake microphone, muted output):** `npm run e2e:rx` (historical receive check) passes; new `npm run e2e:fix` passes 16 checks of the receive test and 8 of the transmit test and self-test.
+- **Browser (headless Chromium, built app, fake microphone, muted output):** `npm run e2e:rx` (historical receive check) passes; new `npm run e2e:fix` passes 16 checks of the receive test and 8 of the transmit test and self-test. In 6 of 27 runs one burst of the clean recording failed its CRC with no loss counted anywhere (see KNOWN_LIMITATIONS.md); the check reports that as a warning.
 - None of this is a physical test. See PHYSICAL_TESTING.md, "V9.4 procedure".
 
 ## 9.3.0 (2026-12-06), stabilisation release, not physically tested

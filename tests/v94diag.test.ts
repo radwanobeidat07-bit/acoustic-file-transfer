@@ -400,6 +400,17 @@ describe('V9.4 findings: each conclusion names its evidence, and stops where the
     const processed = diagnose(evidence({ mic: { processing: ['echoCancellation', 'noiseSuppression'] } }));
     expect(finding(processed, 'processing-on')!.text).toMatch(/echoCancellation, noiseSuppression stayed ON/);
     expect(finding(diagnose(evidence({ mic: { fallback: true } })), 'mic-fallback')).toBeTruthy();
+    // Capture dropouts counted by the browser are reported; none, or a browser that reports none, adds nothing.
+    const dropped = diagnose(evidence({ mic: { dropped: { frames: 960, ms: 20 } } }));
+    expect(finding(dropped, 'capture-dropouts')!.text).toMatch(/960 captured samples \(20 ms\) were not delivered/);
+    expect(finding(dropped, 'capture-dropouts')!.level).toBe('info');
+    expect(finding(diagnose(evidence({ mic: { dropped: { frames: 0, ms: 0 } } })), 'capture-dropouts')).toBeUndefined();
+    expect(finding(diagnose(evidence({ mic: { dropped: null } })), 'capture-dropouts')).toBeUndefined();
+    expect(finding(diagnose(evidence({})), 'capture-dropouts')).toBeUndefined();
+    // Breaks between the capture thread and the decoder (counted by the capture worklet).
+    const gaps = diagnose(evidence({ mic: { gaps: { count: 2, samples: 4800 } } }));
+    expect(finding(gaps, 'stream-gaps')!.text).toMatch(/interrupted 2 time\(s\) during the test \(4800 samples, 100 ms missing\)/);
+    expect(finding(diagnose(evidence({ mic: { gaps: { count: 0, samples: 0 } } })), 'stream-gaps')).toBeUndefined();
   });
 
   it('a working microphone and nothing else observed: says what was not observed and what would separate the causes', () => {

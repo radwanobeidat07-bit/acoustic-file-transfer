@@ -86,6 +86,25 @@ export interface InputFacts {
   noiseSuppression: unknown;
   autoGainControl: unknown;
   released: boolean;
+  /**
+   * V9.4: audio the system captured for this track but did not deliver to the page (frames, and
+   * their duration in ms), as the browser counts it (MediaStreamTrack.stats). A dropout breaks the
+   * frame it falls in. null: this browser does not report it. Counted from the start of the track.
+   */
+  dropped: { frames: number; ms: number } | null;
+}
+
+interface TrackAudioStats { deliveredFrames?: number; totalFrames?: number; deliveredFramesDuration?: number; totalFramesDuration?: number }
+
+function droppedOf(tr: MediaStreamTrack | undefined): { frames: number; ms: number } | null {
+  try {
+    const st = (tr as (MediaStreamTrack & { stats?: TrackAudioStats | null }) | undefined)?.stats;
+    if (!st || typeof st.totalFrames !== 'number' || typeof st.deliveredFrames !== 'number') return null;
+    const ms = typeof st.totalFramesDuration === 'number' && typeof st.deliveredFramesDuration === 'number' ? st.totalFramesDuration - st.deliveredFramesDuration : 0;
+    return { frames: Math.max(0, st.totalFrames - st.deliveredFrames), ms: Math.max(0, Math.round(ms)) };
+  } catch {
+    return null;
+  }
 }
 
 export interface DecoderConfig {
@@ -230,6 +249,7 @@ export class MicReceiver {
       noiseSuppression: st.noiseSuppression,
       autoGainControl: st.autoGainControl,
       released: this.isReleased,
+      dropped: droppedOf(tr),
     };
   }
 

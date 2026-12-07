@@ -56,7 +56,9 @@ it('writes the e2e transmit-test WAV (receive test input)', async () => {
   const released = phaseConditions(false, QUIET_ONLY, SR);
   for (const c of released) for (let copy = 0; copy < 2; copy++) parts.push(scale(playFrame(c, { copy, consent: QUIET_ONLY, run }), 0.1), silence(0.25, SR));
   const plan = await Q6Plan.create({ name: diagFileName(run), mime: 'application/octet-stream', bytes: diagFileBytes(run) }, { profile: getQ6Profile('q6-auto')!, maxFileSize: 1 << 20, compression: 'off', protection: V71_PROTECTION.reliability });
-  parts.push(silence(0.5, SR), scale(renderQ6ToSamples(plan, plan.bursts(), SR, 0.35, Q6_RENDER), 0.1), silence(0.8, SR));
+  // The transmit test plays the direct test file twice.
+  for (let copy = 0; copy < 2; copy++) parts.push(silence(0.5, SR), scale(renderQ6ToSamples(plan, plan.bursts(), SR, 0.35, Q6_RENDER), 0.1));
+  parts.push(silence(0.8, SR));
   parts.push(scale(renderApp({ kind: AppKind.Hello, secure: false, src: PHONE, dst: 0, chan: 0, id: 4242, payload: encodeHello({ op: HelloOp.Announce, caps: 0xff, name: 'E2E Phone', deviceId: null }) }, { sampleRate: SR, amplitude: 0.35, robust: true }), 0.1), silence(2, SR));
   const clean = concatF32(parts);
   const r = mulberry32(11);

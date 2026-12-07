@@ -141,6 +141,7 @@ export function FixConnection({ onClose }: { onClose: () => void }) {
         <Stat label="Level now">{level ? `${level.rmsDb.toFixed(0)} dBFS (peak ${level.peakDb.toFixed(0)})` : '—'}</Stat>
         <Stat label="Samples from microphone">{pipe ? pipe.micFrames.toLocaleString() : '—'}</Stat>
         <Stat label="Samples at decoder">{pipe?.decoderSamples != null ? Math.round(pipe.decoderSamples).toLocaleString() : '—'}</Stat>
+        <Stat label="Capture dropouts" title="Audio the system captured but did not deliver to this page since the input was opened, as the browser counts it. A dropout breaks the frame it falls in.">{facts ? (facts.dropped ? `${facts.dropped.frames.toLocaleString()} samples (${facts.dropped.ms} ms)` : 'not reported by this browser') : '—'}</Stat>
         <Stat label="Audio context">{facts?.contextState ?? '—'}</Stat>
         <Stat label="Capture rate">{facts ? `${facts.contextRate} Hz${facts.trackRate && facts.trackRate !== facts.contextRate ? ` (device ${facts.trackRate} Hz)` : ''}` : '—'}</Stat>
         <Stat label="Processing applied" title="What the browser reports for this microphone. The app asks for all three to be off.">
@@ -247,7 +248,7 @@ export function FixConnection({ onClose }: { onClose: () => void }) {
         </>
       ) : (
         <>
-          <p className="small">Plays quiet test tones, then short test frames on every quiet band, with this device’s microphone open and released, through both playback paths, and one real small quiet file. It expects no answer. Takes about {d.estimateSeconds({ hf, audible })} s.</p>
+          <p className="small">Plays quiet test tones, then short test frames on every quiet band, with this device’s microphone open and released, through both playback paths, and a real small quiet file (twice). It expects no answer. Takes about {d.estimateSeconds({ hf, audible })} s.</p>
           <label className="check"><input type="checkbox" checked={hf} onChange={(e) => setHf(e.target.checked)} /> <span>Also test 15–17 kHz tones and the high-frequency compatibility bands (15.25–18 kHz). <strong>Not silent:</strong> many people and pets can hear these.</span></label>
           <label className="check"><input type="checkbox" checked={audible} onChange={(e) => setAudible(e.target.checked)} /> <span>Also play audible reference tones (3, 8, 12 kHz) and audible test frames (2.25–3.75 kHz). <strong>Clearly audible</strong>, played at a reduced level.</span></label>
           <div className="buttons tight">

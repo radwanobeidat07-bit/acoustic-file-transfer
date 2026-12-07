@@ -26,7 +26,7 @@ Before starting: both badges read `v9.4 · <same build>`. Devices about one metr
 
 1. Laptop: Nearby → Fix connection → **1 · Microphone** → Start listening. Speak.
    - Expected: "Live: microphone samples arrive and the decoder is processing them", both sample counters rising, "Level now" rising when you speak.
-   - Note **Input**, **Capture rate** and **Processing applied**.
+   - Note **Input**, **Capture rate**, **Processing applied** and **Capture dropouts** (it should stay at 0, or say that the browser does not report it).
    - "Samples from microphone" stays at 0: Windows is not delivering this input to the browser (privacy setting, another application, wrong input).
    - "Microphone samples are not reaching the decoder.": a software defect in this app. Copy the report; nothing else in the procedure can work until this does.
    - Capture rate below 44 100 Hz: the quiet bands cannot be captured with this input. Follow "Samples arrive but nothing is decoded on this Windows computer" on the same screen.
@@ -35,7 +35,7 @@ Before starting: both badges read `v9.4 · <same build>`. Devices about one metr
 ### Part 2: the phone transmits, the laptop measures (observations 2–6)
 
 3. Laptop: **2 · Receive test** → Start receive test. From now on the laptop transmits nothing at all.
-4. Phone: Nearby → Fix connection → **3 · Transmit test**. Tick **"Also play audible reference tones (3, 8, 12 kHz) and audible test frames"**: these are clearly audible and are what tells a frequency problem from everything else. Leave the 15–17 kHz option unticked for the first run. Press Start transmit test and wait for "Transmit test finished" (the screen states the duration, a little over a minute).
+4. Phone: Nearby → Fix connection → **3 · Transmit test**. Every test frame and the test file are played twice, so a single lost frame does not change a conclusion. Tick **"Also play audible reference tones (3, 8, 12 kHz) and audible test frames"**: these are clearly audible and are what tells a frequency problem from everything else. Leave the 15–17 kHz option unticked for the first run. Press Start transmit test and wait for "Transmit test finished" (the screen states the duration, a little over a minute).
 5. Phone: when it has finished, press **Find devices** once (Nearby). The laptop will not answer, on purpose; it records what happened to the announcement.
 6. Laptop: **Stop and show the result**.
 

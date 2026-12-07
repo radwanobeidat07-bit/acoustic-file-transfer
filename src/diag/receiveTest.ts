@@ -81,11 +81,20 @@ export class BandTracker {
   rawMaxDb: number | null = null;
   clipped = 0;
   snapshots = 0;
+  /** Breaks in the audio stream between the capture thread and the decoder during the test (the capture worklet counts them). */
+  gaps = 0;
+  gapSamples = 0;
+  private gapBase: { gaps: number; lostSamples: number } | null = null;
 
   note(s: EngineSnapshot): void {
     const q = s.quiet6;
     if (!q) return;
     this.snapshots++;
+    if (s.input) {
+      this.gapBase ??= { ...s.input };
+      this.gaps = Math.max(0, s.input.gaps - this.gapBase.gaps);
+      this.gapSamples = Math.max(0, s.input.lostSamples - this.gapBase.lostSamples);
+    }
     if (Number.isFinite(q.rawRmsDb)) {
       this.rawMinDb = this.rawMinDb === null ? q.rawRmsDb : Math.min(this.rawMinDb, q.rawRmsDb);
       this.rawMaxDb = this.rawMaxDb === null ? q.rawRmsDb : Math.max(this.rawMaxDb, q.rawRmsDb);
@@ -242,6 +251,10 @@ export interface MicEvidence {
   rawMinDb: number | null;
   rawMaxDb: number | null;
   clipped: number;
+  /** Captured audio the system did not deliver during the test (browser's count); null or absent: not reported. */
+  dropped?: { frames: number; ms: number } | null;
+  /** Breaks in the stream between the capture thread and the decoder during the test (counted by the capture worklet). */
+  gaps?: { count: number; samples: number };
 }
 
 export interface AppEvidence {
@@ -337,6 +350,8 @@ export function diagnose(e: RxEvidence): Finding[] {
   if (m.fallback) add('info', 'mic-fallback', 'The selected microphone was not available: the system default input was used for this test.');
   if (m.processing.length) add('problem', 'processing-on', `The browser reports that ${m.processing.join(', ')} stayed ON for this microphone although raw audio was requested. Speech processing can remove the quiet range.`);
   add('ok', 'mic-live', `Microphone input is live and reaches the decoder (${m.label ?? 'default input'}, ${m.contextRate ?? '?'} Hz, level ${m.rawMinDb?.toFixed(0) ?? '?'} to ${m.rawMaxDb?.toFixed(0) ?? '?'} dBFS).`);
+  if (m.gaps && m.gaps.count > 0) add('info', 'stream-gaps', `The audio stream to the decoder was interrupted ${m.gaps.count} time(s) during the test (${m.gaps.samples} samples${m.contextRate ? `, ${Math.round((m.gaps.samples / m.contextRate) * 1000)} ms` : ''} missing): this device’s audio thread could not keep up. A gap breaks the frame it falls in, on any band.`);
+  if (m.dropped && m.dropped.frames > 0) add('info', 'capture-dropouts', `The browser reports that ${m.dropped.frames} captured samples (${m.dropped.ms} ms) were not delivered during the test (capture dropouts). A dropout breaks the frame it falls in, on any band: a few failed frames next to decoded ones can come from this alone.`);
   if (m.clipped > 0) add('info', 'clipping', `${m.clipped} input samples were at full scale (clipping): the source is too close or too loud for this microphone. Clipping distorts frames and can show up as weaker tones at other test frequencies: repeat the test further apart before relying on it.`);
 
   // ---- 2. tones
@@ -452,7 +467,7 @@ export function diagnose(e: RxEvidence): Finding[] {
   // ---- 5. direct file
   if (e.directFile === 'verified') add('ok', 'direct-file', 'A real quiet file sent through the direct file sender was received and verified (SHA-256 and contents). The direct modem works in this direction, independently of discovery.');
   else if (e.directFile === 'altered') add('problem', 'direct-file-altered', 'The direct test file arrived with a valid SHA-256 but unexpected contents.');
-  else add('info', 'direct-file-missing', 'The direct quiet test file (sent last, with the microphone released) has not been received.');
+  else add('info', 'direct-file-missing', 'The direct quiet test file (sent last, twice, with the microphone released) has not been received.');
 
   // ---- 6. application frames
   const rejected = (['malformed', 'auth-failed', 'replay'] as RxOutcome[]).filter((k) => (e.app.outcomes[k] ?? 0) > 0);
@@ -517,7 +532,7 @@ export function evidenceText(e: RxEvidence, findings: Finding[]): string {
   const lines: string[] = [
     `Receive test: ${e.seconds.toFixed(0)} s, receive-only mode (this device transmitted nothing)`,
     `Microphone: ${m.label ?? 'default input'}${m.fallback ? ' (selected input unavailable: default used)' : ''} · capture ${m.contextRate ?? '?'} Hz (track ${m.trackRate ?? '?'} Hz) · context ${m.contextState ?? '?'} · samples from microphone ${m.micFrames} · samples at decoder ${m.decoderSamples ?? 'none'} · decoder ${m.decoderState ?? '?'}`,
-    `Applied processing still on: ${m.processing.length ? m.processing.join(', ') : 'none reported'} · full-band level ${m.rawMinDb?.toFixed(1) ?? '—'} to ${m.rawMaxDb?.toFixed(1) ?? '—'} dBFS · clipped samples ${m.clipped}`,
+    `Applied processing still on: ${m.processing.length ? m.processing.join(', ') : 'none reported'} · full-band level ${m.rawMinDb?.toFixed(1) ?? '—'} to ${m.rawMaxDb?.toFixed(1) ?? '—'} dBFS · clipped samples ${m.clipped} · capture dropouts ${m.dropped ? `${m.dropped.frames} samples (${m.dropped.ms} ms)` : 'not reported by this browser'} · stream gaps before the decoder ${m.gaps ? `${m.gaps.count} (${m.gaps.samples} samples)` : 'not counted'}`,
     '',
     'Findings:',
     ...findings.map((f) => `  [${f.level === 'ok' ? 'OK' : f.level === 'problem' ? 'PROBLEM' : 'info'}] ${f.text}`),
