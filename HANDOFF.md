@@ -1,6 +1,6 @@
 # V9.4 handoff
 
-State: version **9.4.0**, committed locally on branch `release/v9.4`, on top of 9.3.0 (`79c62c0`, deployed). Recovery tag: `pre-v9.4-checkpoint` (= `79c62c0`, local). **Not pushed, not deployed.** Typecheck clean, production build OK, **687 of 687 automated tests pass** (45 files), browser checks pass. **Nothing in 9.4 has been tested between physical devices, and the cause of the reported failure is not established.**
+State: version **9.4.0** on `main`, on top of 9.3.0 (`79c62c0`). Pushed to `main` on 2026-12-07 at the user's request; Vercel builds the deployment from that push. Recovery tag: `pre-v9.4-checkpoint` (= `79c62c0`, pushed). Typecheck clean, production build OK, **687 of 687 automated tests pass** (45 files), browser checks pass. **Nothing in 9.4 has been tested between physical devices, and the cause of the reported failure is not established.**
 
 The report that started this release: after 9.3 the Android phone lists the Windows laptop as "One-way: return link unavailable", and the laptop lists no device. Laptop → phone works; phone → laptop does not.
 
@@ -64,7 +64,7 @@ The transmit test plays the same test frame through both players, with the micro
 
 **12. Physical tests that remain: all of them.** PHYSICAL_TESTING.md, "V9.4 procedure": eight observations, about ten minutes. Then the dependent functions (files with completion answers, messages, channels, private conversation, game, distance calibration).
 
-**13. Build identifier.** The build is the short git hash of the release commit, shown in the header as `v9.4 · <hash>` and at the top of every report. Read it with `git log -1 --format=%h release/v9.4`. A deployment built from that commit shows the same hash.
+**13. Build identifier.** The build is the short git hash of the release commit, shown in the header as `v9.4 · <hash>` and at the top of every report. Read it with `git log -1 --format=%h main`. A deployment built from that commit shows the same hash, and `/version.json` on the deployed site returns it. The code of 9.4.0 is commits `3786f9a` and `1b1ea9e`; the commit after them changes this document only.
 
 ## 2. What happens after the physical procedure
 
